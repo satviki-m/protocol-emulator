@@ -508,6 +508,14 @@ where needed, the real Tiny Tapeout/LibreLane flow.
 | **E8** | Power-up/deselect behaviour | Gate-level sim from power-up with X-propagation | Every flop defined by `rst_n` alone |
 | **E9** | **Proof feasibility**: solver time for P2/P3/P9 and one program proof (UART TX) | SymbiYosys with several solvers on the stub | Proofs finish within the CI budget; else simplify the engine |
 
+### Phase 0 results so far
+
+* **E9 (proof feasibility), control path: feasible.** An optimized engine stub is proved equivalent to a golden
+  model for *every* table (unbounded k-induction, z3) in 6 s / 11 s / 30 s / 99 s for 4 / 8 / 16 / 32 states.
+  Details, spec findings (invariants needed, table-stability precondition, self-arc semantics) in
+  [`experiments/E9-proof-feasibility.md`](experiments/E9-proof-feasibility.md). Stream blocks and program proofs
+  are still to be tested.
+
 Optimization techniques to apply:
 
 * **Area**: palette indirection for pin actions; single shared table write port;

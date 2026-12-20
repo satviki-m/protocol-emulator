@@ -11,3 +11,8 @@ test/sim_build
 test/__pycache__/
 test/results.xml
 test/gate_level_netlist.v
+
+# formal run outputs
+formal/**/e9_a*/
+formal/**/*.log
+formal/**/e9_a*.sby
