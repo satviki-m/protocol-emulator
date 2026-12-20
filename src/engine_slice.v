@@ -7,7 +7,7 @@ module engine_slice #(
     parameter ABITS = 2,
     parameter NS    = 1 << ABITS,
     parameter AW    = 4 + ABITS,
-    parameter W     = 3 * (4 + ABITS) + 21,
+    parameter W     = 3 * (4 + ABITS) + 24,
     // CRC / stuffing / NRZI pipeline (used by the send_* block ops). Defaults: CAN-15. The CRC settings are fixed per engine
     // instance for now (compile-time); stuffing and NRZI are switched at run time by `stuff_en` / `nrzi_en`.
     parameter CRC_WIDTH       = 15,
@@ -37,6 +37,7 @@ module engine_slice #(
     output reg             cs_n,
     output reg  [ABITS-1:0] state,
     output reg  [3:0]      c0,
+    output reg  [3:0]      c1,         // second counter (variable-length fields: set from a received length, counts bytes)
     output wire [4:0]      dwell_o,    // exposed for the proof only
     output wire [7:0]      sh_o,
     output wire [7:0]      rx_o
@@ -51,9 +52,9 @@ module engine_slice #(
 
   wire [W-1:0] cur = tbl[state*W +: W];
   // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4 rx_lsb (last sampled input bit), 5 arb_lost (last sampled bit != driven line),
-  // 6 stuff_due (stuffer wants a stuff bit next), 7 in_low (input pin is 0), 8 in_high (input pin is 1), 9..15 unused (0)
+  // 6 stuff_due (stuffer wants a stuff bit next), 7 in_low (input pin is 0), 8 in_high (input pin is 1), 9 c1_zero, 10..15 unused (0)
   wire pipe_stuff_due;
-  wire [15:0] cv = {7'd0, miso, !miso, pipe_stuff_due, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
+  wire [15:0] cv = {6'd0, (c1 == 4'd0), miso, !miso, pipe_stuff_due, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
 
   wire [AW-1:0] a0 = cur[0*AW +: AW];
   wire [AW-1:0] a1 = cur[1*AW +: AW];
@@ -69,6 +70,7 @@ module engine_slice #(
   wire [3:0]   nw_blk   = nw[3*AW+8 +: 4];
   wire [4:0]   nw_dwell = nw[3*AW+12 +: 5];
   wire [3:0]   nw_cval  = nw[3*AW+17 +: 4];
+  wire [2:0]   nw_c1op  = nw[3*AW+21 +: 3];
 
   // Pins at reset: state 0's pin actions apply (like entering state 0); unspecified pins default to line=1, sck=0, cs_n=1.
   wire [W-1:0] w0 = tbl[0 +: W];
@@ -128,7 +130,7 @@ module engine_slice #(
   wire resync_now      = resync_en && (miso != miso_q) && cur_is_recv && !evaluate;
 
   initial begin
-    state = 0; line = 1; sck = 0; cs_n = 1; c0 = 0; dwell_cnt = 0; sh = 0; sh_count = 0; rx = 0;
+    state = 0; line = 1; sck = 0; cs_n = 1; c0 = 0; c1 = 0; dwell_cnt = 0; sh = 0; sh_count = 0; rx = 0;
   end
 
   always @(posedge clk) begin
@@ -138,6 +140,7 @@ module engine_slice #(
       sck       <= r_sck;
       cs_n      <= r_cs;
       c0        <= 0;
+      c1        <= 0;
       sh        <= 0;
       sh_count  <= 0;
       rx        <= 0;
@@ -169,6 +172,14 @@ module engine_slice #(
           2'd1: c0 <= nw_cval;
           2'd2: if (!(is_recv_op && !rx_valid)) c0 <= c0 - 1'b1;        // in a receive state only data bits count
           2'd3: c0 <= c0 + 1'b1;
+          default: ;
+        endcase
+        case (nw_c1op)
+          3'd1: c1 <= nw_cval;
+          3'd2: c1 <= c1 - 1'b1;
+          3'd3: c1 <= c1 + 1'b1;
+          3'd4: c1 <= rx[3:0];                                          // `c1 = rx`: a length that was just received
+          3'd5: c1 <= sh[3:0];                                          // `c1 = sh`: a length the host just sent
           default: ;
         endcase
       end

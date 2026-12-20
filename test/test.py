@@ -21,7 +21,7 @@ HALF = 6                       # clocks per half period of the host's SPI clock
 
 # register addresses (see src/host_regs.v)
 ID, STATUS, SEL, CTRL, PER_LO, PER_HI, TBL_STATE, TBL_B0, TBL_COMMIT = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0D
-PIN_LINE, PIN_SCK, PIN_CS, PIN_IN, TX, RX, FIFO_STATUS, FIFO_CLEAR = 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
+PIN_LINE, PIN_SCK, PIN_CS, PIN_IN, TX, RX, FIFO_STATUS, FIFO_CLEAR, TBL_B6 = 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16
 CTRL_ENABLE, CTRL_STUFF, CTRL_NRZI, CTRL_OPEN_DRAIN, CTRL_RESYNC = 1, 2, 4, 8, 16
 
 
@@ -73,6 +73,7 @@ class Host:
             await self.write(TBL_STATE, state)
             for b in range(6):
                 await self.write(TBL_B0 + b, (word >> (8 * b)) & 0xFF)
+            await self.write(TBL_B6, (word >> 48) & 0xFF)
             await self.write(TBL_COMMIT, 0)
 
 
@@ -259,6 +260,24 @@ async def test_can_rx(dut):
     assert status & 1 == 0 or status & 2, f"corrupted frame was accepted, status {status:#x}"
 
 
+@cocotb.test()
+async def test_can_rx_variable_length(dut):
+    """Engine 0 receives CAN frames with 0, 3 and 8 data bytes (second counter counts the bytes)."""
+    host = await start(dut)
+    await host.load_program(0, "can_frame_rx_var")
+    await host.write(SEL, 0)
+    await host.write(PIN_IN, 12)
+    await host.write(PER_LO, 2)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
+    for identifier, data in ((0x155, []), (0x2A3, [0x11, 0x00, 0xFF]), (0x7FF, [0xFF] * 8), (0x000, [0x00, 0x80, 0x01, 0xAA, 0x55, 0x0F, 0xF0, 0x3C])):
+        bits, wire = can_frame.frame(identifier, data)
+        expected = can_frame.pack_bytes(bits[:16]) + [can_frame.pack_bytes(bits[11:19])[0]] + list(data)
+        await drive_bits(dut, wire)
+        got = [await host.read(RX) for _ in range(len(expected) + 1)]
+        assert got[:-1] == expected, f"id {identifier:#x} data {data}: got {[hex(v) for v in got]}, expected {[hex(v) for v in expected]}"
+        assert got[-1] == 0x01, f"status {got[-1]:#x}: CRC must be ok, no stuff error"
+
+
 async def can_bus(dut, other_bits, cycles, clocks_per_bit=16):
     """A wired-AND CAN bus on P11 = uio[0]: the engine pulls it low (open drain) and `other_bits` (if given) is another
     node that starts at the engine's SOF and drives one bit every `clocks_per_bit` clocks. Returns (SOF cycle, bus per clock)."""
@@ -294,7 +313,9 @@ async def can_tx_setup(dut):
 
 async def can_send(dut, host, identifier, data):
     bits, wire = can_frame.frame(identifier, data)
-    padded = bits[:27] + [0] * 5
+    header_and_data = bits[:19 + 8 * len(data)]                         # everything but the CRC
+    padded = header_and_data + [0] * (-len(header_and_data) % 8)
+    await host.write(TX, len(data))                                     # first byte: the number of data bytes
     for byte in can_frame.pack_bytes(padded):
         await host.write(TX, byte)
     return bits, wire
@@ -346,3 +367,21 @@ async def test_can_tx_loses_arbitration(dut):
     got = [bit_at(start_cycle, log, i) for i in range(len(other_wire))]
     assert got == other_wire, "the bus must carry the winner's frame untouched"
     assert await host.read(RX) == 2, "result: lost arbitration"
+
+
+@cocotb.test()
+async def test_can_tx_variable_length(dut):
+    """Engine 0 sends frames with 0, 3 and 8 data bytes one after another; each must match the model and be acknowledged."""
+    host = await can_tx_setup(dut)
+    for identifier, data in ((0x155, []), (0x2A3, [0x11, 0x00, 0xFF]), (0x7FF, [0xFF] * 8)):
+        await host.write(CTRL, 0)                                        # engine off while the host fills the FIFO
+        bits, wire = await can_send(dut, host, identifier, data)
+        n = len(wire)
+        ack_node = [1] * (n + 1) + [0]
+        bus = cocotb.start_soon(can_bus(dut, ack_node, 16 * (n + 20) + 400))
+        await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_OPEN_DRAIN)
+        start_cycle, log = await bus
+        got = [bit_at(start_cycle, log, i) for i in range(n)]
+        assert got == wire, f"id {identifier:#x} data {data}: wire differs"
+        assert bit_at(start_cycle, log, n + 1) == 0, "ACK slot"
+        assert await host.read(RX) == 0, "result: acknowledged"

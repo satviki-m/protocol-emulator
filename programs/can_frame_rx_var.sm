@@ -1,0 +1,36 @@
+# CAN standard-frame RECEIVER for any data length (0..8 bytes), through the receive pipeline (bit destuffing after 5 equal
+# bits, CRC-15 over SOF..CRC). Bit time = 8 ticks, resync on every edge. The second counter c1 counts the data bytes.
+# Bytes delivered to the host, in order:
+#   1, 2   the first 16 bits (SOF, ID[10:0], RTR, IDE, r0, DLC[3]) MSB first
+#   3      the last 8 bits received after 19 bits, i.e. bits 11..18; the DLC is in the low 4 bits
+#   then   the data bytes, then one status byte {stuff error, CRC ok}.
+# The CRC bits are checked but not delivered. DLC is used as is (CAN says 9..15 mean 8; a node that wants that adds a clamp).
+# Not modelled yet: the ACK slot, end-of-frame, error frames.
+program can_frame_rx_var
+  state IDLE  { dwell 0; rx_start;
+                on in_low -> HALF;  else -> IDLE }
+  state HALF  { dwell 1; c0 = 8;
+                else -> B1 }
+  state B1    { dwell 7; recv_data; c0--;
+                on c0_zero -> P1;  else -> B1 }
+  state P1    { dwell 0; push; c0 = 8;
+                else -> B2 }
+  state B2    { dwell 7; recv_data; c0--;
+                on c0_zero -> P2;  else -> B2 }
+  state P2    { dwell 0; push; c0 = 3;
+                else -> B3 }
+  state B3    { dwell 7; recv_data; c0--;
+                on c0_zero -> P3;  else -> B3 }
+  # the DLC is now in rx[3:0]: copy it into c1 and deliver byte 3; no data bytes means go straight to the CRC
+  state P3    { dwell 0; push; c1 = rx; c0 = 8;
+                on c1_zero -> CR;  else -> D }
+  state D     { dwell 7; recv_data; c0--;
+                on c0_zero -> DP;  else -> D }
+  state DP    { dwell 0; push; c1--; c0 = 8;
+                on c1_zero -> CR;  else -> D }
+  state CR    { dwell 0; c0 = 15;
+                else -> C }
+  state C     { dwell 7; recv_data; c0--;
+                on c0_zero -> ST;  else -> C }
+  state ST    { dwell 0; push_status;
+                else -> IDLE }

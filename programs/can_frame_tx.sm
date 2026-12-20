@@ -1,17 +1,22 @@
-# CAN standard-frame TRANSMITTER with arbitration and ACK check, for frames with one data byte (DLC = 1).
+# CAN standard-frame TRANSMITTER for any data length (0..8 bytes), with arbitration and ACK check.
 # Bit time = 8 ticks (send in the first half, sample the bus in the second half). The bus is wired-AND (open drain):
 # 0 = dominant, 1 = recessive; the engine's `line` pin must be set open-drain, and its input pin reads the same bus.
-# The host sends 4 bytes, MSB first: SOF(0) ID(11) RTR IDE r0 (3) DLC(4) DATA(8) = 27 bits (the rest of byte 4 is unused).
+# The host sends first one byte L = the number of data bytes (0..8, not put on the bus), then the frame bits MSB first:
+# SOF(0) ID(11) RTR IDE r0 (3) DLC(4) then the data bytes, packed back to back with the last byte padded with zeros.
 # The CRC-15 and the stuff bits are made by the pipeline. After the CRC the frame has no stuffing: CRC delimiter,
 # ACK slot (we send recessive, a receiver pulls it dominant), ACK delimiter and 7 EOF bits are driven by pin actions.
 # Result byte pushed to the host (the counter value): 0 = sent and acknowledged, 1 = sent but nobody acknowledged,
 # 2 = lost arbitration (the bus is released at once; a lost bit is detected when the sampled bus differs from the bit sent).
 # Arbitration is checked on SOF, the identifier and RTR (13 bits) and on stuff bits there; later bit errors are not checked.
+# Bytes the frame did not use (after a lost arbitration) are thrown away so no new frame starts in the middle of the bus.
 # Needs the engine configured with stuffing on, NRZI off, open-drain on, CRC-15 (see src/project.v, engine 0).
 program can_frame_tx
   state IDLE   { dwell 0; pins line=1;
-                 on tx_nonempty -> PULL;  else -> IDLE }
-  state PULL   { dwell 0; pull; c0 = 13;
+                 on tx_nonempty -> LEN;  else -> IDLE }
+  state LEN    { dwell 0; pull;
+                 else -> PULL }
+  # the length byte is in sh now: c1 takes it, and pull loads the first frame byte (it reads the old sh)
+  state PULL   { dwell 0; pull; c1 = sh; c0 = 13;
                  else -> A_S }
 
   # arbitration field: SOF + 11 ID bits + RTR = 13 bits, each sent then sampled
@@ -20,19 +25,35 @@ program can_frame_tx
   state A_M    { dwell 3; sample;
                  on arb_lost -> R2;  on stuff_due -> A_ST;  else -> A_S }
   state A_ML   { dwell 3; sample;
-                 on arb_lost -> R2;  on stuff_due -> A_ST;  else -> B_S1 }
+                 on arb_lost -> R2;  on stuff_due -> A_ST;  else -> H_S1 }
   state A_ST   { dwell 3; send_stuff;
                  else -> A_STM }
   state A_STM  { dwell 3; sample;
-                 on arb_lost -> R2;  on c0_zero -> B_S1;  else -> A_S }
+                 on arb_lost -> R2;  on c0_zero -> H_S1;  else -> A_S }
 
-  # control + data field: IDE r0 DLC(4) DATA(8) = 14 bits
-  state B_S1   { dwell 7; send_data; c0 = 13;
-                 on stuff_due -> B_ST;  else -> B_S }
-  state B_S    { dwell 7; send_data; c0--;
-                 on stuff_due -> B_ST;  on c0_zero -> C1;  else -> B_S }
-  state B_ST   { dwell 7; send_stuff;
-                 on c0_zero -> C1;  else -> B_S }
+  # IDE r0 DLC(4) = 6 bits: first bit, four more in a loop, last bit; after the last one the data length decides
+  state H_S1   { dwell 7; send_data; c0 = 4;
+                 on stuff_due -> H_ST;  else -> H_S }
+  state H_S    { dwell 7; send_data; c0--;
+                 on stuff_due -> H_ST;  on c0_zero -> HL;  else -> H_S }
+  state H_ST   { dwell 7; send_stuff;
+                 on c0_zero -> HL;  else -> H_S }
+  state HL     { dwell 7; send_data;
+                 on stuff_due -> HL_ST;  on c1_zero -> C1;  else -> D1 }
+  state HL_ST  { dwell 7; send_stuff;
+                 on c1_zero -> C1;  else -> D1 }
+
+  # data bytes: first bit, six in a loop, last bit; c1 counts the bytes still to send
+  state D1     { dwell 7; send_data; c0 = 6;
+                 on stuff_due -> D_ST;  else -> D_S }
+  state D_S    { dwell 7; send_data; c0--;
+                 on stuff_due -> D_ST;  on c0_zero -> D_L;  else -> D_S }
+  state D_ST   { dwell 7; send_stuff;
+                 on c0_zero -> D_L;  else -> D_S }
+  state D_L    { dwell 7; send_data; c1--;
+                 on stuff_due -> DL_ST;  on c1_zero -> C1;  else -> D1 }
+  state DL_ST  { dwell 7; send_stuff;
+                 on c1_zero -> C1;  else -> D1 }
 
   # CRC field: 15 bits
   state C1     { dwell 7; send_crc; c0 = 14;
@@ -62,7 +83,7 @@ program can_frame_tx
   state RP     { dwell 0; push_c0;
                  else -> CHK }
 
-  # throw away host bytes the frame did not use (after a lost arbitration), so no new frame starts mid-bus
+  # throw away host bytes the frame did not use (after a lost arbitration)
   state CHK    { dwell 0;
                  on tx_nonempty -> DRAIN;  else -> IDLE }
   state DRAIN  { dwell 0; pull;

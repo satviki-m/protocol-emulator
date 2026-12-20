@@ -8,7 +8,7 @@
 //  0x04  PERIOD_LO   RW      tick period in clocks, low byte   (0 or 1 = a tick every clock)
 //  0x05  PERIOD_HI   RW      ... high byte
 //  0x06  TBL_STATE   RW      state number to write
-//  0x07..0x0C TBL_B0..TBL_B5 RW  staging bytes of the table word (B0 = bits 7:0, ...)
+//  0x07..0x0C TBL_B0..TBL_B5 RW  staging bytes of the table word (B0 = bits 7:0, ...); 0x16 TBL_B6 is the 7th (bits 55:48)
 //  0x0D  TBL_COMMIT  W       copy the staging bytes into table[SEL][TBL_STATE]; ignored while the engine is enabled
 //  0x0E  PIN_LINE    RW      pin number driven by the `line` signal (31 = none)
 //  0x0F  PIN_SCK     RW      ... `sck`
@@ -22,7 +22,7 @@
 module host_regs #(
     parameter N  = 2,
     parameter AB = 4,                      // state address bits
-    parameter W  = 45                      // table word width (must be <= 48)
+    parameter W  = 51                      // table word width (must be <= 56)
 ) (
     input  wire         clk,
     input  wire         rst_n,
@@ -58,7 +58,7 @@ module host_regs #(
   localparam [6:0] A_ID = 7'h00, A_STATUS = 7'h01, A_SEL = 7'h02, A_CTRL = 7'h03, A_PER_LO = 7'h04, A_PER_HI = 7'h05,
                    A_TBL_STATE = 7'h06, A_TBL_B0 = 7'h07, A_TBL_COMMIT = 7'h0D,
                    A_PIN_LINE = 7'h0E, A_PIN_SCK = 7'h0F, A_PIN_CS = 7'h10, A_PIN_IN = 7'h11,
-                   A_TX = 7'h12, A_RX = 7'h13, A_FIFO_STATUS = 7'h14, A_FIFO_CLEAR = 7'h15;
+                   A_TX = 7'h12, A_RX = 7'h13, A_FIFO_STATUS = 7'h14, A_FIFO_CLEAR = 7'h15, A_TBL_B6 = 7'h16;
 
   reg [4:0]  ctrl      [0:N-1];
   reg [15:0] per       [0:N-1];
@@ -68,7 +68,7 @@ module host_regs #(
   reg [4:0]  pin_in    [0:N-1];
   reg [7:0]  sel;
   reg [AB-1:0] tbl_state;
-  reg [47:0] staging;
+  reg [55:0] staging;
 
   wire [7:0] s = sel;                       // index of the selected engine (out of range: no engine)
   wire sel_ok = (s < N);
@@ -79,7 +79,7 @@ module host_regs #(
     if (!rst_n) begin
       sel <= 8'd0;
       tbl_state <= {AB{1'b0}};
-      staging <= 48'd0;
+      staging <= 56'd0;
       for (i = 0; i < N; i = i + 1) begin
         ctrl[i] <= 5'd0;  per[i] <= 16'd1;
         pin_line[i] <= 5'd31;  pin_sck[i] <= 5'd31;  pin_cs[i] <= 5'd31;  pin_in[i] <= 5'd31;
@@ -94,6 +94,7 @@ module host_regs #(
         A_TBL_B0 + 7'd3: staging[31:24] <= wdata;
         A_TBL_B0 + 7'd4: staging[39:32] <= wdata;
         A_TBL_B0 + 7'd5: staging[47:40] <= wdata;
+        A_TBL_B6: staging[55:48] <= wdata;
         default: ;
       endcase
       if (sel_ok) case (addr)
@@ -154,6 +155,7 @@ module host_regs #(
       A_TBL_B0 + 7'd3: rdata = staging[31:24];
       A_TBL_B0 + 7'd4: rdata = staging[39:32];
       A_TBL_B0 + 7'd5: rdata = staging[47:40];
+      A_TBL_B6: rdata = staging[55:48];
       A_PIN_LINE:   rdata = {3'd0, sel_ok ? pin_line[s] : 5'd31};
       A_PIN_SCK:    rdata = {3'd0, sel_ok ? pin_sck[s]  : 5'd31};
       A_PIN_CS:     rdata = {3'd0, sel_ok ? pin_cs[s]   : 5'd31};

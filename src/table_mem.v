@@ -4,7 +4,7 @@
 `default_nettype none
 module table_mem #(
     parameter NS = 16,
-    parameter W  = 45,
+    parameter W  = 51,
     parameter AB = 4                        // address bits, NS = 2^AB
 ) (
     input  wire            clk,

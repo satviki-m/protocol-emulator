@@ -13,12 +13,13 @@ Word layout (LSB first), AW = 4 + ABITS. Must match formal/uart_tx/engine_slice.
                8 send_raw, 9 send_data, 10 send_crc, 11 send_stuff  (through the CRC / stuffing / NRZI pipeline),
                12 recv_raw, 13 recv_data, 14 rx_start, 15 push_status  (receive pipeline)
   dwell   [5]
-  ctr_val [4]  value loaded by `c0 = N` (ctr_op 1)
+  ctr_val [4]  value loaded by `c0 = N` (ctr_op 1) or `c1 = N` (c1_op 1)
+  c1_op   [3]  second counter: 0 none, 1 load ctr_val, 2 dec, 3 inc, 4 load the low 4 bits of rx (`c1 = rx`), 5 load the low 4 bits of sh (`c1 = sh`)
 """
 import re
 import sys
 
-CONDS = {"always": 0, "c0_zero": 1, "tx_nonempty": 2, "never": 3, "rx_lsb": 4, "arb_lost": 5, "stuff_due": 6, "in_low": 7, "in_high": 8}
+CONDS = {"always": 0, "c0_zero": 1, "tx_nonempty": 2, "never": 3, "rx_lsb": 4, "arb_lost": 5, "stuff_due": 6, "in_low": 7, "in_high": 8, "c1_zero": 9}
 BLK = {"pull": 1, "shift_out": 2, "shift_out_msb": 3, "sample": 4, "push": 5, "push_c0": 6,
        "send_raw": 8, "send_data": 9, "send_crc": 10, "send_stuff": 11,
        "recv_raw": 12, "recv_data": 13, "rx_start": 14, "push_status": 15}
@@ -35,7 +36,7 @@ def parse(text):
         name, body = raw
         if name in states:
             raise CompileError(f"duplicate state {name}")
-        st = dict(dwell=0, pin=0, blk=0, ctr=0, cval=0, arcs=[], default=None)
+        st = dict(dwell=0, pin=0, blk=0, ctr=0, c1=0, cval=0, arcs=[], default=None)
         for item in [i.strip() for i in body.split(";") if i.strip()]:
             if m := re.fullmatch(r"dwell\s+(\d+)", item):
                 st["dwell"] = int(m.group(1))
@@ -51,8 +52,25 @@ def parse(text):
             elif m := re.fullmatch(r"c0\s*=\s*(\d+)", item):
                 if int(m.group(1)) > 15:
                     raise CompileError(f"{name}: counter value {m.group(1)} does not fit in 4 bits")
+                if st["c1"] == 1 and st["cval"] != int(m.group(1)):
+                    raise CompileError(f"{name}: c0 and c1 are both loaded, but with different values (they share one value field)")
                 st["ctr"] = 1
                 st["cval"] = int(m.group(1))
+            elif m := re.fullmatch(r"c1\s*=\s*(\d+)", item):
+                if int(m.group(1)) > 15:
+                    raise CompileError(f"{name}: counter value {m.group(1)} does not fit in 4 bits")
+                if st["ctr"] == 1 and st["cval"] != int(m.group(1)):
+                    raise CompileError(f"{name}: c0 and c1 are both loaded, but with different values (they share one value field)")
+                st["c1"] = 1
+                st["cval"] = int(m.group(1))
+            elif item == "c1 = sh":
+                st["c1"] = 5
+            elif item == "c1 = rx":
+                st["c1"] = 4
+            elif item == "c1--":
+                st["c1"] = 2
+            elif item == "c1++":
+                st["c1"] = 3
             elif item == "c0--":
                 st["ctr"] = 2
             elif item == "c0++":
@@ -107,7 +125,7 @@ def encode(order, states, abits):
     aw = 4 + abits
     idx = {n: i for i, n in enumerate(order)}
     base = 3 * aw
-    width = base + 21
+    width = base + 24
     words = []
     for n in order:
         st = states[n]
@@ -121,6 +139,7 @@ def encode(order, states, abits):
         w |= st["blk"] << (base + 8)
         w |= st["dwell"] << (base + 12)
         w |= st["cval"] << (base + 17)
+        w |= st["c1"] << (base + 21)
         words.append(w)
     return width, words
 

@@ -4,7 +4,7 @@
 `default_nettype none
 module engine_block #(
     parameter AB = 4,                                  // state address bits: 2^AB states
-    parameter W  = 3 * (4 + AB) + 21,                  // table word width, see sw/compiler/smc.py
+    parameter W  = 3 * (4 + AB) + 24,                  // table word width, see sw/compiler/smc.py
     // CRC / stuffing settings of this engine (fixed at build time for now)
     parameter CRC_WIDTH       = 15,
     parameter [CRC_WIDTH-1:0] CRC_POLY = 15'h4599,

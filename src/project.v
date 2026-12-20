@@ -21,7 +21,7 @@ module tt_um_protocol_emulator (
 );
   localparam N  = 2;            // engines
   localparam AB = 5;            // 32 states per engine
-  localparam W  = 3 * (4 + AB) + 21;
+  localparam W  = 3 * (4 + AB) + 24;
 
   // ---- host link: ui_in[0] = SCK, ui_in[1] = CS_N, ui_in[2] = MOSI, uo_out[0] = MISO, uo_out[1] = IRQ ----
   wire [6:0] bus_addr;
