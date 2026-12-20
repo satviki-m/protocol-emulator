@@ -1,0 +1,12 @@
+# Flag watcher: pushes the result byte 5 to the host each time the watched input falls from 1 to 0, then waits for it to
+# rise again. Point the engine's input pin at another engine's output pin (P5..P10) to count that engine's events, e.g.
+# the start bit of a UART frame it transmits.
+program flag_watch
+  state IDLE  { dwell 0;
+                on in_low -> SEEN;  else -> IDLE }
+  state SEEN  { dwell 0; c0 = 5;
+                else -> PUSH }
+  state PUSH  { dwell 0; push_c0;
+                else -> WAIT }
+  state WAIT  { dwell 0;
+                on in_high -> IDLE;  else -> WAIT }

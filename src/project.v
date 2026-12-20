@@ -49,13 +49,14 @@ module tt_um_protocol_emulator (
       .busy(busy), .rx_head(rx_head), .fifo_flags(fifo_flags));
 
   // ---- engines ----
-  wire [N-1:0] eng_in, eng_line, eng_sck, eng_cs_n;
+  wire [N*2-1:0] eng_in;                          // two input values per engine
+  wire [N-1:0] eng_line, eng_sck, eng_cs_n;
   genvar e;
   generate
     for (e = 0; e < N; e = e + 1) begin : engines
-      // Engine 0 has a CAN-style pipeline (CRC-15, stuff after 5 equal bits);
-      // engine 1 has a USB-style one (CRC-5, stuff a zero after 6 ones). UART/SPI/I2C run on either.
-      if (e == 0) begin : can_style
+      // Even engines have a CAN-style pipeline (CRC-15, stuff after 5 equal bits);
+      // odd engines have a USB-style one (CRC-5, stuff a zero after 6 ones). UART/SPI/I2C run on either.
+      if (e % 2 == 0) begin : can_style
         engine_block #(.AB(AB), .W(W), .CRC_WIDTH(15), .CRC_POLY(15'h4599), .CRC_INIT(15'h0000), .CRC_INVERT(0), .CRC_RESIDUE(15'h0000),
                        .STUFF_LIMIT(5), .STUFF_ONLY_ONES(0)) blk (
             .clk(clk), .rst_n(rst_n), .enable(enable[e]), .stuff_en(stuff_en[e]), .nrzi_en(nrzi_en[e]), .resync_en(resync_en[e]),

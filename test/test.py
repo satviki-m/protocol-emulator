@@ -419,3 +419,26 @@ async def test_usb_token_rx_waits_for_eop(dut):
         lines(1)
         await ClockCycles(dut.clk, 40)
         assert await host.read(RX) == 0x01, "status after EOP: CRC ok, no stuff error"
+
+
+@cocotb.test()
+async def test_engine_watches_other_engine(dut):
+    """Engine 1 reads engine 0's output pin P5 inside the chip: it reports each start bit of the UART frames engine 0 sends."""
+    host = await start(dut)
+    await host.load_program(0, "uart_tx")
+    await host.load_program(1, "flag_watch")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 5)                   # P5 = uo_out[2], an output-only pin
+    await host.write(PER_LO, 2)
+    await host.write(TX, 0xFF)                      # a byte of ones: the line is low only during the start bit
+    await host.write(TX, 0xFF)
+    await host.write(SEL, 1)
+    await host.write(PIN_IN, 5)                     # engine 1 watches P5
+    await host.write(PER_LO, 2)
+    await host.write(CTRL, CTRL_ENABLE)
+    await host.write(SEL, 0)
+    await host.write(CTRL, CTRL_ENABLE)
+    await ClockCycles(dut.clk, 16 * 10 * 3)
+    await host.write(SEL, 1)
+    assert [await host.read(RX), await host.read(RX)] == [5, 5], "one report per start bit"
+    assert int(await host.read(FIFO_STATUS)) & 4, "and no more"

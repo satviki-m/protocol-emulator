@@ -4,7 +4,8 @@
 //                                 P5..P10  = uo_out[2..7]  outputs only
 //                                 P11..P18 = uio[0..7]     inputs or outputs
 // Each engine has three output signals (line, sck, cs_n) and one input (in). The host gives every signal a pin
-// number; 31 (or anything above 18) means "not connected". If two signals pick the same pin the one with the
+// number; 31 (or anything above 18) means "not connected". An input that names P5..P10 reads what the chip drives on
+// that pin, which lets one engine watch another engine's output (a shared flag). If two signals pick the same pin the one with the
 // lower index wins (engine 0 line, engine 0 sck, engine 0 cs_n, engine 1 line, ...).
 // Open drain (per engine, for I2C and similar): a 1 on `line` or `sck` releases the pin instead of driving it high.
 // That only works on the bidirectional pins P11..P18; on P5..P10 a 1 is simply driven.
@@ -27,8 +28,9 @@ module pin_matrix #(
 );
   localparam K = N * 3;                    // number of output signals
 
-  // value seen on each pin number 0..18 (P5..P10 are outputs: read as 1)
-  wire [18:0] pin_level = {uio_in, 6'b111111, pins_in_low};
+  // value seen on each pin number 0..18. P5..P10 are output-only pins: an engine that reads one sees the value the chip
+  // drives there, so one engine's output can be another engine's input (a flag between engines, no wires needed).
+  wire [18:0] pin_level = {uio_in, pins_out_mid, pins_in_low};
 
   genvar e, p;
   generate
