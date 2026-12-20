@@ -100,27 +100,16 @@ async def test_host_interface(dut):
     assert await host.read(TBL_B0) == 0xA5
 
 
-@cocotb.test()
-async def test_uart_tx(dut):
-    """Program a UART transmitter over SPI, send 0x55 and 0xA3, and decode them from the pin."""
-    host = await start(dut)
-    await host.load_program(0, "uart_tx")
-    await host.write(SEL, 0)
-    await host.write(PIN_LINE, 11)                  # P11 = uio[0]
-    await host.write(PER_LO, 2)                     # a tick every 2 clocks: a bit is 8 ticks = 16 clocks
-    await host.write(CTRL, CTRL_ENABLE)
-    await host.write(TX, 0x55)
-    await host.write(TX, 0xA3)
-
-    async def wait_start_bit():
-        for _ in range(4000):
+async def uart_receiver(dut, count):
+    """Decode `count` UART frames (8N1, 16 clocks per bit) from pin P11 = uio[0]."""
+    received = []
+    for _ in range(count):
+        for _ in range(20000):                      # wait for the start bit
             await RisingEdge(dut.clk)
             if int(dut.uio_oe.value) & 1 and not (int(dut.uio_out.value) & 1):
-                return
-        raise AssertionError("no start bit seen")
-
-    for expected in (0x55, 0xA3):
-        await wait_start_bit()
+                break
+        else:
+            raise AssertionError("no start bit seen")
         await ClockCycles(dut.clk, 8)               # middle of the start bit
         assert not (int(dut.uio_out.value) & 1)
         value = 0
@@ -129,8 +118,24 @@ async def test_uart_tx(dut):
             value |= (int(dut.uio_out.value) & 1) << i      # LSB first
         await ClockCycles(dut.clk, 16)
         assert int(dut.uio_out.value) & 1, "stop bit must be high"
-        assert value == expected, f"sent {expected:#04x}, decoded {value:#04x}"
-        await ClockCycles(dut.clk, 16)
+        received.append(value)
+    return received
+
+
+@cocotb.test()
+async def test_uart_tx(dut):
+    """Program a UART transmitter over SPI, send 0x55 and 0xA3, and decode them from the pin."""
+    host = await start(dut)
+    await host.load_program(0, "uart_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)                  # P11 = uio[0]
+    await host.write(PER_LO, 2)                     # a tick every 2 clocks: a bit is 8 ticks = 16 clocks
+    await host.write(TX, 0x55)
+    await host.write(TX, 0xA3)
+    receiver = cocotb.start_soon(uart_receiver(dut, 2))     # listening before the engine starts
+    await host.write(CTRL, CTRL_ENABLE)
+    received = await receiver
+    assert received == [0x55, 0xA3], [hex(v) for v in received]
 
 
 @cocotb.test()
