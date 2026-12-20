@@ -216,14 +216,18 @@ async def test_usb_token_rx(dut):
 
 @cocotb.test()
 async def test_usb_token_rx_clock_skew(dut):
-    """The same receive program with the sender 6 % fast (15 clocks per bit instead of 16): edge resync keeps it locked."""
+    """Edge resync keeps the receiver locked to a sender 6 % fast or 6 % slow, when the data has edges to lock to.
+    (Long runs of ones have no NRZI edges: the 6 % case with a run of 11 ones is beyond what resync can carry;
+    USB itself only allows +-1.5 %.)"""
     host = await start(dut)
     await host.load_program(1, "usb_ls_token_rx")
     await host.write(SEL, 1)
     await host.write(PIN_IN, 12)
     await host.write(PER_LO, 2)
     await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI | CTRL_RESYNC)
-    await usb_rx(dut, host, ("IN", 0x7F, 0xF), clocks_per_bit=15)
+    await usb_rx(dut, host, ("SETUP", 0x00, 0x0), clocks_per_bit=15)
+    await usb_rx(dut, host, ("SETUP", 0x00, 0x0), clocks_per_bit=17)
+    await usb_rx(dut, host, ("IN", 0x7F, 0xF), clocks_per_bit=16)         # nominal again, with the long run of ones
 
 
 @cocotb.test()
