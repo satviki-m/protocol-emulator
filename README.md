@@ -518,8 +518,9 @@ where needed, the real Tiny Tapeout/LibreLane flow.
 
 * **Level 3 slice: a UART TX program proof works on the real RTL.** `programs/uart_tx.sm` is compiled by
   `sw/compiler/smc.py` (with graph checks) and proved against a wire-level spec monitor for every byte sequence and tick
-  pattern; mutation and cover checks confirm it is not vacuous. The cost: frame-long properties need strengthening
-  invariants tied to the monitor position, which must be **generated automatically** from the table before I2C/CAN.
+  pattern; mutation and cover checks confirm it is not vacuous. Frame-long properties need strengthening
+  invariants tied to the monitor position; these are now **generated automatically** from the compiled table
+  (`sw/compiler/invgen.py`). Branching, data-dependent programs (I2C, CAN) are the next open case.
   See the second half of [`experiments/E9-proof-feasibility.md`](experiments/E9-proof-feasibility.md).
 
 Optimization techniques to apply:

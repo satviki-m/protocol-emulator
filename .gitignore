@@ -20,3 +20,4 @@ formal/uart_tx/table.vh
 formal/uart_tx/uart_tx/
 formal/uart_tx/uart_tx_cover/
 formal/uart_tx/run.log
+formal/uart_tx/invariants.vh

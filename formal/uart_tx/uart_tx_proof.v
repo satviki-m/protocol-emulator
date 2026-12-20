@@ -67,15 +67,13 @@ module uart_tx_proof (
     if (pop)     assert (tx_valid);      // only takes a byte that was offered
     if (pop)     assert (!active);       // never starts a frame inside a frame
 
-    // ---- inductive-strengthening invariants (engine state <-> monitor position) ----
-    // states: IDLE=0 START=1 DATA=2 STOP=3
-    if (!active)              assert (state == 2'd0);
-    if (active && k < 7'd8)   assert (state == 2'd1 && c0 == 4'd8 && sh == byte_q);
-    if (active && k >= 7'd8 && k < 7'd72)
-                              assert (state == 2'd2 && c0 == 4'd7 - bitno && sh == (byte_q >> (bitno + 1'b1)));
-    if (active && k >= 7'd72) assert (state == 2'd3 && c0 == 4'd0);
-    if (active)               assert (k <= 7'd79 && dw == 5'd7 - {2'b00, k[2:0]});
   end
+
+  // Inductive-strengthening invariants: GENERATED from the compiled table (sw/compiler/invgen.py).
+  // They only help the induction; they are proved like any other assertion.
+  `include "invariants.vh"
+  // The frame length the program really has must equal the spec's (10 bits x 8 ticks).
+  always @* assert (FRAME == 80);
 
 `ifdef COVER
   // Non-vacuity check: with ticks every cycle and byte 0xA5 always offered, a full frame must be reachable.

@@ -4,5 +4,6 @@
 set -e
 cd "$(dirname "$0")"
 python ../../sw/compiler/smc.py ../../programs/uart_tx.sm table.vh
+python ../../sw/compiler/invgen.py ../../programs/uart_tx.sm invariants.vh
 ${1:-yowasp-sby} -f uart_tx.sby
 ${1:-yowasp-sby} -f uart_tx_cover.sby   # non-vacuity: a full frame is reachable

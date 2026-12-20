@@ -14,3 +14,4 @@ prep -top uart_tx_proof
 engine_slice.v
 uart_tx_proof.v
 table.vh
+invariants.vh
