@@ -522,6 +522,9 @@ where needed, the real Tiny Tapeout/LibreLane flow.
   invariants tied to the monitor position; these are now **generated automatically** from the compiled table
   (`sw/compiler/invgen.py`). Branching, data-dependent programs (I2C, CAN) are the next open case.
   See the second half of [`experiments/E9-proof-feasibility.md`](experiments/E9-proof-feasibility.md).
+* **SPI master (mode 0) is proved too**, with the same generated-invariant flow and an independent pin-level
+  monitor (MSB first, MOSI stable across every rising edge, the received byte equals the MISO values actually seen).
+  Nine mutants are all rejected. UART needs 4 states and SPI 6, so 32 states per engine is likely oversized (E1/E2).
 
 Optimization techniques to apply:
 

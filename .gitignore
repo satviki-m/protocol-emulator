@@ -21,3 +21,8 @@ formal/uart_tx/uart_tx/
 formal/uart_tx/uart_tx_cover/
 formal/uart_tx/run.log
 formal/uart_tx/invariants.vh
+formal/spi_master/table.vh
+formal/spi_master/invariants.vh
+formal/spi_master/spi_prove/
+formal/spi_master/spi_cover/
+formal/spi_master/run.log

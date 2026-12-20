@@ -8,14 +8,15 @@ every arc target exists, every state has a default arc, no unreachable states.
 Word layout (LSB first), AW = 4 + ABITS. Must match formal/uart_tx/engine_slice.v:
   arc0, arc1, arc2        each AW bits = {cond[3:0], next[ABITS-1:0]}; arc2's cond is ignored
   ctr_op  [2]  0 none, 1 load 8, 2 dec, 3 inc
-  pin_act [3]  0 hold, 1 line low, 2 line high
-  blk_op  [3]  0 none, 1 pull, 2 shift_out
+  pin_act [6]  line[1:0], sck[3:2], cs[5:4]; each 0 hold, 1 low, 2 high
+  blk_op  [3]  0 none, 1 pull, 2 shift_out (LSB first), 3 shift_out_msb, 4 sample (MISO into rx), 5 push (rx to host)
   dwell   [5]
 """
 import re
 import sys
 
 CONDS = {"always": 0, "c0_zero": 1, "tx_nonempty": 2, "never": 3}
+BLK = {"pull": 1, "shift_out": 2, "shift_out_msb": 3, "sample": 4, "push": 5}
 
 
 class CompileError(Exception):
@@ -33,12 +34,15 @@ def parse(text):
         for item in [i.strip() for i in body.split(";") if i.strip()]:
             if m := re.fullmatch(r"dwell\s+(\d+)", item):
                 st["dwell"] = int(m.group(1))
-            elif m := re.fullmatch(r"pins\s+line\s*=\s*([01])", item):
-                st["pin"] = 1 if m.group(1) == "0" else 2
-            elif item == "pull":
-                st["blk"] = 1
-            elif item == "shift_out":
-                st["blk"] = 2
+            elif item.startswith("pins "):
+                for tok in item.split()[1:]:
+                    m = re.fullmatch(r"(line|sck|cs)=([01])", tok)
+                    if not m:
+                        raise CompileError(f"{name}: bad pin action '{tok}'")
+                    sh = {"line": 0, "sck": 2, "cs": 4}[m.group(1)]
+                    st["pin"] |= (1 if m.group(2) == "0" else 2) << sh
+            elif item in BLK:
+                st["blk"] = BLK[item]
             elif re.fullmatch(r"c0\s*=\s*8", item):
                 st["ctr"] = 1
             elif item == "c0--":
@@ -95,7 +99,7 @@ def encode(order, states, abits):
     aw = 4 + abits
     idx = {n: i for i, n in enumerate(order)}
     base = 3 * aw
-    width = base + 13
+    width = base + 16
     words = []
     for n in order:
         st = states[n]
@@ -106,8 +110,8 @@ def encode(order, states, abits):
             w |= ((c << abits) | idx[t]) << (k * aw)
         w |= st["ctr"] << base
         w |= st["pin"] << (base + 2)
-        w |= st["blk"] << (base + 5)
-        w |= st["dwell"] << (base + 8)
+        w |= st["blk"] << (base + 8)
+        w |= st["dwell"] << (base + 11)
         words.append(w)
     return width, words
 

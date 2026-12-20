@@ -1,0 +1,17 @@
+[options]
+mode cover
+depth 90
+
+[engines]
+smtbmc z3
+
+[script]
+read_verilog -formal engine_slice.v
+read_verilog -formal -DCOVER spi_proof.v
+prep -top spi_proof
+
+[files]
+../common/engine_slice.v
+spi_proof.v
+table.vh
+invariants.vh

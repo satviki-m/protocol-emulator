@@ -14,15 +14,17 @@ module uart_tx_proof (
     input wire       tx_valid,
     input wire [7:0] tx_data
 );
-  wire pop, line;
+  wire pop, line, sck, cs_n, rx_push;
+  wire [7:0] rx_data, rx_o;
   wire [ABITS-1:0] state;
   wire [3:0] c0;
   wire [4:0] dw;
   wire [7:0] sh;
 
   engine_slice #(.ABITS(ABITS)) dut (.clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE),
-                                     .tx_valid(tx_valid), .tx_data(tx_data),
-                                     .pop(pop), .line(line), .state(state), .c0(c0), .dwell_o(dw), .sh_o(sh));
+                                     .tx_valid(tx_valid), .tx_data(tx_data), .miso(1'b0),
+                                     .pop(pop), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .cs_n(cs_n),
+                                     .state(state), .c0(c0), .dwell_o(dw), .sh_o(sh), .rx_o(rx_o));
 
   // ---------- environment assumptions (the host FIFO) ----------
   reg first = 1'b1;

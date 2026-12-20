@@ -134,3 +134,52 @@ of the program, so a buggy program yields self-consistent invariants but still f
 
 **Next:** extend the generator to branching traces (a first target is the SPI controller, which is data-independent
 in control flow but has more parameters than UART), then I2C master for the data-dependent case.
+
+---
+
+# Level 3: SPI controller (mode 0)
+
+Files: `programs/spi_master_mode0.sm`, `formal/spi_master/` (`spi_proof.v`, `run.sh`), shared engine `formal/common/engine_slice.v`.
+
+The slice engine and compiler were extended for this (three output pins `line`/`sck`/`cs`, a MISO input, an 8-bit RX
+shifter, `shift_out_msb`, `sample`, `push`). The UART proof was re-run on the extended engine and still passes.
+
+**What is proved** (every byte sequence, every MISO behaviour, every tick pattern; unbounded k-induction, base depth 8):
+- CS_n is low for exactly the 72 ticks around a frame and high otherwise; SCK idles low;
+- SCK rises exactly 8 times, each high phase 4 ticks; MOSI carries the byte MSB first, is stable across every
+  rising edge and changes only while SCK is low;
+- the byte handed to the host (once per frame, at the end of the last high phase) equals the 8 MISO values actually
+  present at the rising edges, first sample = MSB;
+- the engine only takes a byte it was offered and never starts a frame inside a frame.
+
+The monitor is written from the SPI mode-0 definition and observes the **pins** (it captures MISO at each observed
+SCK rising edge itself), not the engine's internal receive register, so it is independent of the program.
+
+**Result.** PASS (induction closes in under a second). Cover check reaches a full frame (byte 0xA5, MISO high,
+`rx = 0xFF`) at step 69.
+
+**Mutation check** (compile, generate invariants, prove; none may pass):
+
+| Mutation | Result |
+|----------|--------|
+| High phase 3 ticks instead of 4 | FAIL |
+| Sample MISO on the falling edge (CPHA=1 style) | FAIL |
+| Never sample MISO | not proved |
+| CS released one phase early | not proved |
+| MOSI changes while SCK is high | FAIL |
+| LSB first instead of MSB first | FAIL |
+| RX shift register order bug (RTL) | not proved |
+| Program never finishes (`on never`) | rejected by `invgen.py` (no frame end) |
+| One generated invariant corrupted | not proved |
+
+**Findings**
+1. The generator needed one extension for SPI: the monitor-side bookkeeping flag `pushed` is also an induction
+   invariant (`pushed == (k >= push_k)`), so it is generated too. The monitor interface contract (names `byte_q`,
+   `rxm_eff`, `pushed`, `k`, `active`) is now a documented part of the toolchain.
+2. The generator handled SPI without further changes because its control flow is data independent, as UART's is.
+   The data-dependent case (I2C ACK/NACK, CAN arbitration) is still unsolved.
+3. The compiler grew to ~6 states with 16 control bits per word (37-bit words for ABITS=3); this is the first real
+   data point for the table-memory sizing in README section 12 (see below).
+
+**Table size data point.** UART: 4 states x 34 bits. SPI mode 0: 6 states x 37 bits. Both fit in 8 states, well under
+the planned 32 states per engine, which supports shrinking the per-engine table (E1/E2).

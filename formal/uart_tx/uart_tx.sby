@@ -11,7 +11,7 @@ read_verilog -formal uart_tx_proof.v
 prep -top uart_tx_proof
 
 [files]
-engine_slice.v
+../common/engine_slice.v
 uart_tx_proof.v
 table.vh
 invariants.vh
