@@ -8,16 +8,14 @@ module engine_slice #(
     parameter NS    = 1 << ABITS,
     parameter AW    = 4 + ABITS,
     parameter W     = 3 * (4 + ABITS) + 21,
-    // CRC / stuffing / NRZI pipeline (used by the send_* block ops). Defaults: CAN-15. Enables are constants for now;
-    // in the full chip they come from the engine's configuration register.
+    // CRC / stuffing / NRZI pipeline (used by the send_* block ops). Defaults: CAN-15. The CRC settings are fixed per engine
+    // instance for now (compile-time); stuffing and NRZI are switched at run time by `stuff_en` / `nrzi_en`.
     parameter CRC_WIDTH       = 15,
     parameter [CRC_WIDTH-1:0] CRC_POLY = 15'h4599,
     parameter [CRC_WIDTH-1:0] CRC_INIT = 15'h0000,
     parameter CRC_INVERT      = 0,
     parameter STUFF_LIMIT     = 5,
-    parameter STUFF_ONLY_ONES = 0,
-    parameter STUFF_EN        = 0,
-    parameter NRZI_EN         = 0
+    parameter STUFF_ONLY_ONES = 0
 ) (
     input  wire            clk,
     input  wire            rst_n,
@@ -26,6 +24,8 @@ module engine_slice #(
     input  wire            tx_valid,   // host has a byte ready
     input  wire [7:0]      tx_data,
     input  wire            miso,
+    input  wire            stuff_en,   // pipeline switches (from the engine's control register)
+    input  wire            nrzi_en,
     output wire            pop,        // engine consumes tx_data this cycle
     output wire            bit_sent,   // a send_* op runs this cycle (observation point for the checks)
     output wire            rx_push,    // engine hands rx_data to the host this cycle
@@ -90,7 +90,7 @@ module engine_slice #(
   tx_pipeline #(.CRC_WIDTH(CRC_WIDTH), .CRC_POLY(CRC_POLY), .CRC_INIT(CRC_INIT), .CRC_INVERT(CRC_INVERT),
                 .STUFF_LIMIT(STUFF_LIMIT), .STUFF_ONLY_ONES(STUFF_ONLY_ONES)) pipe (
       .clk(clk), .rst_n(rst_n), .restart(pull_now), .send(pipe_send), .kind(nw_blk[1:0]), .data_bit(data_bit_now),
-      .stuff_en(STUFF_EN != 0), .nrzi_en(NRZI_EN != 0), .level(pipe_level), .stuff_due(pipe_stuff_due));
+      .stuff_en(stuff_en), .nrzi_en(nrzi_en), .level(pipe_level), .stuff_due(pipe_stuff_due));
   assign pop     = rst_n && (pull_now || refill);
   assign rx_push = rst_n && evaluate && (nw_blk == 4'd5);
 

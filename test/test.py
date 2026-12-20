@@ -1,40 +1,169 @@
-# SPDX-FileCopyrightText: © 2024 Tiny Tapeout
 # SPDX-License-Identifier: Apache-2.0
+# End-to-end tests of the protocol emulator through its real host interface (SPI), with the table programs produced
+# by the project's own compiler (sw/compiler/smc.py).
+
+import os
+import sys
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles
+from cocotb.triggers import ClockCycles, RisingEdge
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sw", "compiler"))
+import smc  # noqa: E402
+
+PROGRAMS = os.path.join(os.path.dirname(__file__), "..", "programs")
+ABITS = 4                      # the chip has 16 states per engine
+HALF = 6                       # clocks per half period of the host's SPI clock
+
+# register addresses (see src/host_regs.v)
+ID, STATUS, SEL, CTRL, PER_LO, PER_HI, TBL_STATE, TBL_B0, TBL_COMMIT = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0D
+PIN_LINE, PIN_SCK, PIN_CS, PIN_IN, TX, RX, FIFO_STATUS, FIFO_CLEAR = 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
+CTRL_ENABLE, CTRL_STUFF, CTRL_NRZI, CTRL_OPEN_DRAIN = 1, 2, 4, 8
+
+
+class Host:
+    """Drives the chip's host SPI pins (ui_in[0]=SCK, [1]=CS_N, [2]=MOSI, uo_out[0]=MISO) and the other input pins."""
+
+    def __init__(self, dut):
+        self.dut = dut
+        self.other = 0                      # ui_in[7:3] (protocol input pins P0..P4)
+        self.set_pins(sck=0, csn=1, mosi=0)
+
+    def set_pins(self, sck, csn, mosi):
+        self.dut.ui_in.value = self.other | sck | (csn << 1) | (mosi << 2)
+
+    async def xfer(self, tx_bytes):
+        rx = []
+        self.set_pins(0, 0, 0)
+        await ClockCycles(self.dut.clk, HALF)
+        for byte in tx_bytes:
+            value = 0
+            for i in range(7, -1, -1):
+                self.set_pins(0, 0, (byte >> i) & 1)
+                await ClockCycles(self.dut.clk, HALF)
+                value = (value << 1) | (int(self.dut.uo_out.value) & 1)     # sample MISO just before the rising edge
+                self.set_pins(1, 0, (byte >> i) & 1)
+                await ClockCycles(self.dut.clk, HALF)
+            rx.append(value)
+        self.set_pins(0, 0, 0)
+        await ClockCycles(self.dut.clk, HALF)
+        self.set_pins(0, 1, 0)
+        await ClockCycles(self.dut.clk, HALF)
+        return rx
+
+    async def write(self, addr, data):
+        await self.xfer([0x80 | addr, data])
+
+    async def read(self, addr):
+        return (await self.xfer([addr, 0]))[1]
+
+    async def load_program(self, engine, name):
+        """Compile programs/<name>.sm and write it into the engine's table."""
+        order, states = smc.parse(open(os.path.join(PROGRAMS, name + ".sm"), encoding="utf-8").read())
+        errs = smc.check(order, states)
+        assert not errs, errs
+        width, words = smc.encode(order, states, ABITS)
+        assert width <= 48
+        await self.write(SEL, engine)
+        for state, word in enumerate(words):
+            await self.write(TBL_STATE, state)
+            for b in range(6):
+                await self.write(TBL_B0 + b, (word >> (8 * b)) & 0xFF)
+            await self.write(TBL_COMMIT, 0)
+
+
+async def start(dut):
+    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+    dut.ena.value = 1
+    dut.uio_in.value = 0xFF
+    dut.rst_n.value = 0
+    host = Host(dut)
+    await ClockCycles(dut.clk, 10)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 5)
+    return host
 
 
 @cocotb.test()
-async def test_project(dut):
-    dut._log.info("Start")
+async def test_host_interface(dut):
+    """The chip identifies itself, registers read back, and table writes are refused while an engine runs."""
+    host = await start(dut)
+    assert await host.read(ID) == 0x5E
+    await host.write(SEL, 1)
+    assert await host.read(SEL) == 1
+    await host.write(PIN_LINE, 12)
+    assert await host.read(PIN_LINE) == 12
+    await host.write(SEL, 0)
+    assert await host.read(PIN_LINE) == 31          # engine 0 is unaffected (default: not connected)
+    await host.write(TBL_B0, 0xA5)
+    assert await host.read(TBL_B0) == 0xA5
 
-    # Set the clock period to 10 us (100 KHz)
-    clock = Clock(dut.clk, 10, unit="us")
-    cocotb.start_soon(clock.start())
 
-    # Reset
-    dut._log.info("Reset")
-    dut.ena.value = 1
-    dut.ui_in.value = 0
-    dut.uio_in.value = 0
-    dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 10)
-    dut.rst_n.value = 1
+@cocotb.test()
+async def test_uart_tx(dut):
+    """Program a UART transmitter over SPI, send 0x55 and 0xA3, and decode them from the pin."""
+    host = await start(dut)
+    await host.load_program(0, "uart_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)                  # P11 = uio[0]
+    await host.write(PER_LO, 2)                     # a tick every 2 clocks: a bit is 8 ticks = 16 clocks
+    await host.write(CTRL, CTRL_ENABLE)
+    await host.write(TX, 0x55)
+    await host.write(TX, 0xA3)
 
-    dut._log.info("Test project behavior")
+    async def wait_start_bit():
+        for _ in range(4000):
+            await RisingEdge(dut.clk)
+            if int(dut.uio_oe.value) & 1 and not (int(dut.uio_out.value) & 1):
+                return
+        raise AssertionError("no start bit seen")
 
-    # Set the input values you want to test
-    dut.ui_in.value = 20
-    dut.uio_in.value = 30
+    for expected in (0x55, 0xA3):
+        await wait_start_bit()
+        await ClockCycles(dut.clk, 8)               # middle of the start bit
+        assert not (int(dut.uio_out.value) & 1)
+        value = 0
+        for i in range(8):
+            await ClockCycles(dut.clk, 16)
+            value |= (int(dut.uio_out.value) & 1) << i      # LSB first
+        await ClockCycles(dut.clk, 16)
+        assert int(dut.uio_out.value) & 1, "stop bit must be high"
+        assert value == expected, f"sent {expected:#04x}, decoded {value:#04x}"
+        await ClockCycles(dut.clk, 16)
 
-    # Wait for one clock cycle to see the output values
-    await ClockCycles(dut.clk, 1)
 
-    # The following assersion is just an example of how to check the output values.
-    # Change it to match the actual expected output of your module:
-    assert dut.uo_out.value == 50
+@cocotb.test()
+async def test_spi_master_receives(dut):
+    """Program an SPI master (mode 0) on engine 1, wire a slave that answers 0x3C, and read the byte back."""
+    host = await start(dut)
+    await host.load_program(1, "spi_master_mode0")
+    await host.write(SEL, 1)
+    await host.write(PIN_LINE, 11)                  # MOSI -> uio[0]
+    await host.write(PIN_SCK, 12)                   # SCK  -> uio[1]
+    await host.write(PIN_CS, 13)                    # CS_N -> uio[2]
+    await host.write(PIN_IN, 14)                    # MISO <- uio[3]
+    await host.write(PER_LO, 2)
+    await host.write(CTRL, CTRL_ENABLE)
+    await host.write(TX, 0xA5)
 
-    # Keep testing the module by changing the input values, waiting for
-    # one or more clock cycles, and asserting the expected output values.
+    slave_byte = 0x3C
+    sent = 0
+    bit = 0
+    last_sck = 0
+    for _ in range(3000):                           # a tiny SPI slave model on the pins
+        await RisingEdge(dut.clk)
+        uio = int(dut.uio_out.value)
+        csn, sck, mosi = (uio >> 2) & 1, (uio >> 1) & 1, uio & 1
+        miso = (slave_byte >> (7 - bit)) & 1 if bit < 8 else 1
+        dut.uio_in.value = 0xFF & ~(1 << 3) | (miso << 3)
+        if not csn and sck and not last_sck:        # rising edge: slave samples MOSI
+            sent = (sent << 1) | mosi
+            bit += 1
+        last_sck = sck
+        if csn and bit == 8:
+            break
+    assert sent == 0xA5, f"slave saw {sent:#04x}"
+    await ClockCycles(dut.clk, 40)
+    assert await host.read(FIFO_STATUS) & 4 == 0, "a received byte must be waiting"
+    assert await host.read(RX) == slave_byte

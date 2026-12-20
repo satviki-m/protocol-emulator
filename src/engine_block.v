@@ -1,0 +1,72 @@
+// engine_block: one complete engine = tick generator + state table + transmit/receive FIFOs + the engine itself.
+// The host configures it through host_regs; the pin side is three output signals and one input.
+// While `enable` is 0 the engine is held in reset (table writes are only accepted then).
+`default_nettype none
+module engine_block #(
+    parameter AB = 4,                                  // state address bits: 2^AB states
+    parameter W  = 3 * (4 + AB) + 21,                  // table word width, see sw/compiler/smc.py
+    // CRC / stuffing settings of this engine (fixed at build time for now)
+    parameter CRC_WIDTH       = 15,
+    parameter [CRC_WIDTH-1:0] CRC_POLY = 15'h4599,
+    parameter [CRC_WIDTH-1:0] CRC_INIT = 15'h0000,
+    parameter CRC_INVERT      = 0,
+    parameter STUFF_LIMIT     = 5,
+    parameter STUFF_ONLY_ONES = 0
+) (
+    input  wire          clk,
+    input  wire          rst_n,
+    // configuration from the host registers
+    input  wire          enable,
+    input  wire          stuff_en,
+    input  wire          nrzi_en,
+    input  wire [15:0]   period,
+    input  wire          tbl_we,
+    input  wire [AB-1:0] tbl_waddr,
+    input  wire [W-1:0]  tbl_wdata,
+    input  wire          tx_push,
+    input  wire [7:0]    tx_byte,
+    input  wire          rx_pop,
+    input  wire          fifo_clear,
+    // status to the host registers
+    output wire          busy,
+    output wire [7:0]    rx_head,
+    output wire [3:0]    fifo_flags,                   // {rx_full, rx_empty, tx_full, tx_empty}
+    // pins
+    input  wire          pin_in,
+    output wire          line,
+    output wire          sck,
+    output wire          cs_n
+);
+  wire engine_rst_n = rst_n && enable;
+
+  wire tick;
+  tick_gen ticker (.clk(clk), .rst_n(rst_n), .run(enable), .period(period), .tick(tick));
+
+  wire [(1<<AB)*W-1:0] tbl;
+  table_mem #(.NS(1 << AB), .W(W), .AB(AB)) table_store (
+      .clk(clk), .we(tbl_we), .waddr(tbl_waddr), .wdata(tbl_wdata), .tbl(tbl));
+
+  // transmit FIFO: host -> engine
+  wire [7:0] tx_data;
+  wire       tx_empty, tx_full, pop;
+  byte_fifo tx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(tx_push), .din(tx_byte),
+                     .pop(pop), .dout(tx_data), .empty(tx_empty), .full(tx_full));
+
+  // receive FIFO: engine -> host
+  wire       rx_push, rx_empty, rx_full;
+  wire [7:0] rx_data;
+  byte_fifo rx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(rx_push), .din(rx_data),
+                     .pop(rx_pop), .dout(rx_head), .empty(rx_empty), .full(rx_full));
+
+  wire [AB-1:0] state;
+  engine_slice #(.ABITS(AB), .CRC_WIDTH(CRC_WIDTH), .CRC_POLY(CRC_POLY), .CRC_INIT(CRC_INIT), .CRC_INVERT(CRC_INVERT),
+                 .STUFF_LIMIT(STUFF_LIMIT), .STUFF_ONLY_ONES(STUFF_ONLY_ONES)) engine (
+      .clk(clk), .rst_n(engine_rst_n), .tick(tick), .tbl(tbl),
+      .tx_valid(!tx_empty), .tx_data(tx_data), .miso(pin_in), .stuff_en(stuff_en), .nrzi_en(nrzi_en),
+      .pop(pop), .bit_sent(), .rx_push(rx_push), .rx_data(rx_data),
+      .line(line), .sck(sck), .cs_n(cs_n),
+      .state(state), .c0(), .dwell_o(), .sh_o(), .rx_o());
+
+  assign busy       = enable && (state != 0);
+  assign fifo_flags = {rx_full, rx_empty, tx_full, tx_empty};
+endmodule

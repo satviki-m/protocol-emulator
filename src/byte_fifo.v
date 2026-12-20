@@ -1,0 +1,37 @@
+// byte_fifo: a small first-in first-out queue of bytes (8 deep by default).
+// `dout` always shows the oldest byte (valid when !empty). `push` while full and `pop` while empty are ignored.
+`default_nettype none
+module byte_fifo #(
+    parameter DEPTH_BITS = 3                 // depth = 2^DEPTH_BITS bytes
+) (
+    input  wire       clk,
+    input  wire       rst_n,
+    input  wire       clear,                 // throw everything away
+    input  wire       push,
+    input  wire [7:0] din,
+    input  wire       pop,
+    output wire [7:0] dout,
+    output wire       empty,
+    output wire       full
+);
+  localparam DEPTH = 1 << DEPTH_BITS;
+  reg [7:0]          mem [0:DEPTH-1];
+  reg [DEPTH_BITS:0] wr, rd;                 // one extra bit tells "full" from "empty"
+
+  assign empty = (wr == rd);
+  assign full  = (wr - rd) == DEPTH;
+  assign dout  = mem[rd[DEPTH_BITS-1:0]];
+
+  always @(posedge clk) begin
+    if (!rst_n || clear) begin
+      wr <= 0;
+      rd <= 0;
+    end else begin
+      if (push && !full) begin
+        mem[wr[DEPTH_BITS-1:0]] <= din;
+        wr <= wr + 1'b1;
+      end
+      if (pop && !empty) rd <= rd + 1'b1;
+    end
+  end
+endmodule

@@ -26,11 +26,11 @@ read_verilog -formal usb_token_proof.v
 prep -top usb_token_proof
 
 [files]
-../common/engine_slice.v
-../../rtl/blocks/crc_serial.v
-../../rtl/blocks/stuff_tracker.v
-../../rtl/blocks/nrzi_encoder.v
-../../rtl/blocks/tx_pipeline.v
+../../src/engine_slice.v
+../../src/crc_serial.v
+../../src/stuff_tracker.v
+../../src/nrzi_encoder.v
+../../src/tx_pipeline.v
 usb_token_proof.v
 table.vh
 vector.vh

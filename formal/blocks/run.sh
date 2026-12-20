@@ -1,9 +1,9 @@
 #!/bin/sh
-# Stream-block checks. Usage: ./run.sh [SBY_BIN]   Block RTL lives in ../../rtl/blocks.
+# Stream-block checks. Usage: ./run.sh [SBY_BIN]   Block RTL lives in ../../src.
 set -e
 cd "$(dirname "$0")"
 SBY=${1:-yowasp-sby}
-B=../../rtl/blocks
+B=../../src
 run() {  # name top params mode depth files...
   name=$1; top=$2; params=$3; mode=$4; depth=$5; shift 5
   { echo "[options]"; echo "mode $mode"; echo "depth $depth"; echo

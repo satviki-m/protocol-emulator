@@ -36,8 +36,8 @@ jobs:
         run: |
           set -e
           d=$(mktemp -d)
-          cp formal/common/engine_slice.v formal/i2c_master/i2c_proof.v formal/i2c_master/i2c_prove.sby rtl/blocks/*.v "$d/"
-          sed -i 's#\.\./common/##; s#\.\./\.\./rtl/blocks/##' "$d/i2c_prove.sby"
+          cp src/engine_slice.v formal/i2c_master/i2c_proof.v formal/i2c_master/i2c_prove.sby src/*.v "$d/"
+          sed -i 's#\.\./common/##; s#\.\./\.\./src/##' "$d/i2c_prove.sby"
           sed 's/on rx_lsb -> ERR;  else -> OK/on rx_lsb -> OK;  else -> ERR/' programs/i2c_master_write1.sm > "$d/p.sm"
           python3 sw/compiler/smc.py "$d/p.sm" "$d/table.vh"
           python3 sw/compiler/invgen.py --count-rises "$d/p.sm" "$d/invariants.vh"

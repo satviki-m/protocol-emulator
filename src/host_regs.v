@@ -1,0 +1,164 @@
+// host_regs: the register map the host sees over SPI. Every per-engine register belongs to the engine chosen in SEL.
+//
+//  addr  name        access  meaning
+//  0x00  ID          R       0x5E
+//  0x01  STATUS      R       bit e = engine e is mid-frame (its state is not state 0)
+//  0x02  SEL         RW      selected engine
+//  0x03  CTRL        RW      bit0 enable (also releases reset), bit1 stuffing, bit2 NRZI, bit3 open drain
+//  0x04  PERIOD_LO   RW      tick period in clocks, low byte   (0 or 1 = a tick every clock)
+//  0x05  PERIOD_HI   RW      ... high byte
+//  0x06  TBL_STATE   RW      state number to write
+//  0x07..0x0C TBL_B0..TBL_B5 RW  staging bytes of the table word (B0 = bits 7:0, ...)
+//  0x0D  TBL_COMMIT  W       copy the staging bytes into table[SEL][TBL_STATE]; ignored while the engine is enabled
+//  0x0E  PIN_LINE    RW      pin number driven by the `line` signal (31 = none)
+//  0x0F  PIN_SCK     RW      ... `sck`
+//  0x10  PIN_CS      RW      ... `cs_n`
+//  0x11  PIN_IN      RW      pin number the engine's input reads
+//  0x12  TX_DATA     W       push a byte into the engine's transmit FIFO
+//  0x13  RX_DATA     R       pop a byte from the engine's receive FIFO (0 if empty)
+//  0x14  FIFO_STATUS R       bit0 tx empty, bit1 tx full, bit2 rx empty, bit3 rx full
+//  0x15  FIFO_CLEAR  W       empty both FIFOs of the selected engine
+`default_nettype none
+module host_regs #(
+    parameter N  = 2,
+    parameter AB = 4,                      // state address bits
+    parameter W  = 45                      // table word width (must be <= 48)
+) (
+    input  wire         clk,
+    input  wire         rst_n,
+    // bus from the SPI slave
+    input  wire [6:0]   addr,
+    input  wire [7:0]   wdata,
+    input  wire         wr_pulse,
+    input  wire         rd_pulse,
+    output reg  [7:0]   rdata,
+    // per-engine configuration (outputs, packed)
+    output wire [N-1:0]     enable,
+    output wire [N-1:0]     stuff_en,
+    output wire [N-1:0]     nrzi_en,
+    output wire [N-1:0]     open_drain,
+    output wire [N*16-1:0]  period,
+    output wire [N*3*5-1:0] out_pin,
+    output wire [N*5-1:0]   in_pin,
+    // table writes
+    output wire [N-1:0]     tbl_we,
+    output wire [AB-1:0]    tbl_waddr,
+    output wire [W-1:0]     tbl_wdata,
+    // FIFO access to the selected engine
+    output wire [N-1:0]     tx_push,
+    output wire [N-1:0]     rx_pop,
+    output wire [N-1:0]     fifo_clear,
+    output wire [7:0]       tx_byte,
+    // status from the engines
+    input  wire [N-1:0]     busy,
+    input  wire [N*8-1:0]   rx_head,       // each engine's oldest received byte
+    input  wire [N*4-1:0]   fifo_flags     // per engine: {rx_full, rx_empty, tx_full, tx_empty}
+);
+  localparam [6:0] A_ID = 7'h00, A_STATUS = 7'h01, A_SEL = 7'h02, A_CTRL = 7'h03, A_PER_LO = 7'h04, A_PER_HI = 7'h05,
+                   A_TBL_STATE = 7'h06, A_TBL_B0 = 7'h07, A_TBL_COMMIT = 7'h0D,
+                   A_PIN_LINE = 7'h0E, A_PIN_SCK = 7'h0F, A_PIN_CS = 7'h10, A_PIN_IN = 7'h11,
+                   A_TX = 7'h12, A_RX = 7'h13, A_FIFO_STATUS = 7'h14, A_FIFO_CLEAR = 7'h15;
+
+  reg [3:0]  ctrl      [0:N-1];
+  reg [15:0] per       [0:N-1];
+  reg [4:0]  pin_line  [0:N-1];
+  reg [4:0]  pin_sck   [0:N-1];
+  reg [4:0]  pin_cs    [0:N-1];
+  reg [4:0]  pin_in    [0:N-1];
+  reg [7:0]  sel;
+  reg [AB-1:0] tbl_state;
+  reg [47:0] staging;
+
+  wire [7:0] s = sel;                       // index of the selected engine (out of range: no engine)
+  wire sel_ok = (s < N);
+
+  // ---- writes ----
+  integer i;
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      sel <= 8'd0;
+      tbl_state <= {AB{1'b0}};
+      staging <= 48'd0;
+      for (i = 0; i < N; i = i + 1) begin
+        ctrl[i] <= 4'd0;  per[i] <= 16'd1;
+        pin_line[i] <= 5'd31;  pin_sck[i] <= 5'd31;  pin_cs[i] <= 5'd31;  pin_in[i] <= 5'd31;
+      end
+    end else if (wr_pulse) begin
+      case (addr)
+        A_SEL:       sel <= wdata;
+        A_TBL_STATE: tbl_state <= wdata[AB-1:0];
+        A_TBL_B0 + 7'd0: staging[7:0]   <= wdata;
+        A_TBL_B0 + 7'd1: staging[15:8]  <= wdata;
+        A_TBL_B0 + 7'd2: staging[23:16] <= wdata;
+        A_TBL_B0 + 7'd3: staging[31:24] <= wdata;
+        A_TBL_B0 + 7'd4: staging[39:32] <= wdata;
+        A_TBL_B0 + 7'd5: staging[47:40] <= wdata;
+        default: ;
+      endcase
+      if (sel_ok) case (addr)
+        A_CTRL:     ctrl[s]     <= wdata[3:0];
+        A_PER_LO:   per[s][7:0] <= wdata;
+        A_PER_HI:   per[s][15:8] <= wdata;
+        A_PIN_LINE: pin_line[s] <= wdata[4:0];
+        A_PIN_SCK:  pin_sck[s]  <= wdata[4:0];
+        A_PIN_CS:   pin_cs[s]   <= wdata[4:0];
+        A_PIN_IN:   pin_in[s]   <= wdata[4:0];
+        default: ;
+      endcase
+    end
+  end
+
+  // ---- actions that are pulses to other modules ----
+  genvar e;
+  generate
+    for (e = 0; e < N; e = e + 1) begin : per_engine
+      wire mine = sel_ok && (s == e);
+      assign enable[e]     = ctrl[e][0];
+      assign stuff_en[e]   = ctrl[e][1];
+      assign nrzi_en[e]    = ctrl[e][2];
+      assign open_drain[e] = ctrl[e][3];
+      assign period[e*16 +: 16] = per[e];
+      assign out_pin[(e*3+0)*5 +: 5] = pin_line[e];
+      assign out_pin[(e*3+1)*5 +: 5] = pin_sck[e];
+      assign out_pin[(e*3+2)*5 +: 5] = pin_cs[e];
+      assign in_pin[e*5 +: 5]        = pin_in[e];
+      assign tbl_we[e]     = wr_pulse && mine && (addr == A_TBL_COMMIT) && !ctrl[e][0];   // only while disabled
+      assign tx_push[e]    = wr_pulse && mine && (addr == A_TX);
+      assign rx_pop[e]     = rd_pulse && mine && (addr == A_RX);
+      assign fifo_clear[e] = wr_pulse && mine && (addr == A_FIFO_CLEAR);
+    end
+  endgenerate
+  assign tbl_waddr = tbl_state;
+  assign tbl_wdata = staging[W-1:0];
+  assign tx_byte   = wdata;
+
+  // ---- reads ----
+  wire [3:0] sel_ctrl  = sel_ok ? ctrl[s] : 4'd0;
+  wire [15:0] sel_per  = sel_ok ? per[s]  : 16'd0;
+  wire [7:0] sel_rx    = sel_ok ? rx_head[s*8 +: 8] : 8'd0;
+  wire [3:0] sel_flags = sel_ok ? fifo_flags[s*4 +: 4] : 4'b0101;
+  always @* begin
+    case (addr)
+      A_ID:         rdata = 8'h5E;
+      A_STATUS:     rdata = {{(8-N){1'b0}}, busy};
+      A_SEL:        rdata = sel;
+      A_CTRL:       rdata = {4'd0, sel_ctrl};
+      A_PER_LO:     rdata = sel_per[7:0];
+      A_PER_HI:     rdata = sel_per[15:8];
+      A_TBL_STATE:  rdata = {{(8-AB){1'b0}}, tbl_state};
+      A_TBL_B0 + 7'd0: rdata = staging[7:0];
+      A_TBL_B0 + 7'd1: rdata = staging[15:8];
+      A_TBL_B0 + 7'd2: rdata = staging[23:16];
+      A_TBL_B0 + 7'd3: rdata = staging[31:24];
+      A_TBL_B0 + 7'd4: rdata = staging[39:32];
+      A_TBL_B0 + 7'd5: rdata = staging[47:40];
+      A_PIN_LINE:   rdata = {3'd0, sel_ok ? pin_line[s] : 5'd31};
+      A_PIN_SCK:    rdata = {3'd0, sel_ok ? pin_sck[s]  : 5'd31};
+      A_PIN_CS:     rdata = {3'd0, sel_ok ? pin_cs[s]   : 5'd31};
+      A_PIN_IN:     rdata = {3'd0, sel_ok ? pin_in[s]   : 5'd31};
+      A_RX:         rdata = sel_flags[2] ? 8'd0 : sel_rx;      // flags[2] = rx empty
+      A_FIFO_STATUS: rdata = {4'd0, sel_flags[3], sel_flags[2], sel_flags[1], sel_flags[0]};
+      default:      rdata = 8'd0;
+    endcase
+  end
+endmodule
