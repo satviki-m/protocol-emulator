@@ -560,9 +560,20 @@ where needed, the real Tiny Tapeout/LibreLane flow.
   11,000 generic cells in Yosys, up from 7,000: a cost to review in E1/E2): arbitration on SOF, ID and RTR (sent, then
   sampled; a mismatch releases the bus), CRC and stuff bits from the pipeline, then CRC delimiter, ACK slot (checked),
   ACK delimiter and EOF by pin actions, and a result code pushed to the host (0 acknowledged, 1 no ACK, 2 lost arbitration;
-  new block op `push_c0`). Tested in the cocotb suite on a wired-AND bus model against `can_frame.py`. Not yet done:
-  variable-length CAN data (needs a second counter), error frames, USB EOP, formal proofs of the receive pipeline and
-  of the CAN transmit program against the engine.
+  new block op `push_c0`). Tested in the cocotb suite on a wired-AND bus model against `can_frame.py`.
+  **Second counter, second input, flags, runtime CRC** (all in the cocotb suite): a second 4-bit counter `c1` (`c1 = N`,
+  `c1 = rx` to take a length just received, `c1 = sh` to take a length the host just sent, `c1--`, `c1++`, condition
+  `c1_zero`) makes CAN data length variable: `can_frame_rx_var.sm` and `can_frame_tx.sm` handle 0..8 data bytes (the table
+  word is now 51 bits, the host stages it in 7 bytes). A second input pin per engine (`PIN_IN2`, conditions `se0`,
+  `in2_low`, `in2_high`) lets `usb_ls_token_rx_eop.sm` wait for the USB end of packet. An engine can read another engine's
+  output pin on P5..P10 inside the chip (a shared flag; `flag_watch.sm`). The CRC (width up to 16, polynomial, start value,
+  residue, inverted or not) is set per engine through registers 0x18..0x1F, resetting to CAN-15 on even engines and USB-5 on
+  odd ones; the stuffing rule is still fixed per engine. A receive FIFO that fills up now sets a sticky overflow bit in
+  FIFO_STATUS (the FIFOs are 8 bytes deep, so a host must read while a long frame arrives). The chip is about 13,000 generic
+  cells in Yosys with two engines; four engines (`N` in `src/project.v`) would be about 26,000, so two is the default until
+  the hardening run says what fits. Stream-block proofs, UART/SPI/I2C proofs and the USB token check still pass with the
+  runtime CRC. Not yet done: error frames, formal proofs of the receive pipeline against the engine and of the CAN
+  programs, a hardening run for real area and timing.
 
 Optimization techniques to apply:
 
