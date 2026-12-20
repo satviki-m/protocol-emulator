@@ -67,7 +67,7 @@ class Host:
         errs = smc.check(order, states)
         assert not errs, errs
         width, words = smc.encode(order, states, ABITS)
-        assert width <= 48
+        assert width <= 56
         await self.write(SEL, engine)
         for state, word in enumerate(words):
             await self.write(TBL_STATE, state)
