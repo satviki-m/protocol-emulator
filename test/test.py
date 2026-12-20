@@ -416,10 +416,13 @@ async def test_usb_token_rx_waits_for_eop(dut):
     await host.write(PIN_IN, 12)                    # D-: J = 1
     await host.write(PIN_IN2, 13)                   # D+
     await host.write(PER_LO, 2)
-    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI | CTRL_RESYNC)
 
     def lines(minus):                               # D- = minus, D+ = the opposite (J: D- high, K: D- low)
         dut.uio_in.value = 0xF9 | (minus << 1) | ((1 - minus) << 2)
+
+    lines(1)                                        # idle J before the engine starts (all-ones would look like K)
+    await ClockCycles(dut.clk, 10)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI | CTRL_RESYNC)
 
     for pid, addr, endp in (("IN", 0x7F, 0xF), ("SETUP", 0x00, 0x0)):
         _, levels = usb_token.token(pid, addr, endp)
@@ -473,7 +476,7 @@ async def test_debug_can_rx_zero_frame(dut):
     await host.write(PIN_IN, 12)
     await host.write(PER_LO, 2)
     await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
-    engine = dut.engines[0].can_style.blk.engine
+    engine = dut.user_project.engines[0].can_style.blk.engine
     log = []
 
     async def monitor():
