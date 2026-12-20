@@ -32,7 +32,7 @@ module engine_block #(
     // status to the host registers
     output wire          busy,
     output wire [7:0]    rx_head,
-    output wire [3:0]    fifo_flags,                   // {rx_full, rx_empty, tx_full, tx_empty}
+    output wire [4:0]    fifo_flags,                   // {rx_overflow, rx_full, rx_empty, tx_full, tx_empty}
     // pins
     input  wire          pin_in,
     input  wire          pin_in2,                      // second input (USB: the other data line)
@@ -62,13 +62,13 @@ module engine_block #(
   wire [7:0] tx_data;
   wire       tx_empty, tx_full, pop;
   byte_fifo tx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(tx_push), .din(tx_byte),
-                     .pop(pop), .dout(tx_data), .empty(tx_empty), .full(tx_full));
+                     .pop(pop), .dout(tx_data), .empty(tx_empty), .full(tx_full), .overflow());
 
   // receive FIFO: engine -> host
-  wire       rx_push, rx_empty, rx_full;
+  wire       rx_push, rx_empty, rx_full, rx_overflow;
   wire [7:0] rx_data;
   byte_fifo rx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(rx_push), .din(rx_data),
-                     .pop(rx_pop), .dout(rx_head), .empty(rx_empty), .full(rx_full));
+                     .pop(rx_pop), .dout(rx_head), .empty(rx_empty), .full(rx_full), .overflow(rx_overflow));
 
   wire [AB-1:0] state;
   engine_slice #(.ABITS(AB), .CRC_WIDTH(CRC_WIDTH), .CRC_POLY(CRC_POLY), .CRC_INIT(CRC_INIT), .CRC_INVERT(CRC_INVERT), .CRC_RESIDUE(CRC_RESIDUE),
@@ -80,5 +80,5 @@ module engine_block #(
       .state(state), .c0(), .dwell_o(), .sh_o(), .rx_o());
 
   assign busy       = enable && (state != 0);
-  assign fifo_flags = {rx_full, rx_empty, tx_full, tx_empty};
+  assign fifo_flags = {rx_overflow, rx_full, rx_empty, tx_full, tx_empty};
 endmodule

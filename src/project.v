@@ -40,7 +40,7 @@ module tt_um_protocol_emulator (
   wire [W-1:0]      tbl_wdata;
   wire [7:0]        tx_byte;
   wire [N*8-1:0]    rx_head;
-  wire [N*4-1:0]    fifo_flags;
+  wire [N*5-1:0]    fifo_flags;
   host_regs #(.N(N), .AB(AB), .W(W)) regs (
       .clk(clk), .rst_n(rst_n), .addr(bus_addr), .wdata(bus_wdata), .wr_pulse(bus_wr), .rd_pulse(bus_rd), .rdata(bus_rdata),
       .enable(enable), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .open_drain(open_drain), .resync_en(resync_en), .period(period),
@@ -62,7 +62,7 @@ module tt_um_protocol_emulator (
             .clk(clk), .rst_n(rst_n), .enable(enable[e]), .stuff_en(stuff_en[e]), .nrzi_en(nrzi_en[e]), .resync_en(resync_en[e]),
             .period(period[e*16 +: 16]), .tbl_we(tbl_we[e]), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
             .tx_push(tx_push[e]), .tx_byte(tx_byte), .rx_pop(rx_pop[e]), .fifo_clear(fifo_clear[e]),
-            .busy(busy[e]), .rx_head(rx_head[e*8 +: 8]), .fifo_flags(fifo_flags[e*4 +: 4]),
+            .busy(busy[e]), .rx_head(rx_head[e*8 +: 8]), .fifo_flags(fifo_flags[e*5 +: 5]),
             .pin_in(eng_in[e*2]), .pin_in2(eng_in[e*2+1]), .line(eng_line[e]), .sck(eng_sck[e]), .cs_n(eng_cs_n[e]));
       end else begin : usb_style
         engine_block #(.AB(AB), .W(W), .CRC_WIDTH(5), .CRC_POLY(5'h05), .CRC_INIT(5'h1F), .CRC_INVERT(1), .CRC_RESIDUE(5'b01100),
@@ -70,7 +70,7 @@ module tt_um_protocol_emulator (
             .clk(clk), .rst_n(rst_n), .enable(enable[e]), .stuff_en(stuff_en[e]), .nrzi_en(nrzi_en[e]), .resync_en(resync_en[e]),
             .period(period[e*16 +: 16]), .tbl_we(tbl_we[e]), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
             .tx_push(tx_push[e]), .tx_byte(tx_byte), .rx_pop(rx_pop[e]), .fifo_clear(fifo_clear[e]),
-            .busy(busy[e]), .rx_head(rx_head[e*8 +: 8]), .fifo_flags(fifo_flags[e*4 +: 4]),
+            .busy(busy[e]), .rx_head(rx_head[e*8 +: 8]), .fifo_flags(fifo_flags[e*5 +: 5]),
             .pin_in(eng_in[e*2]), .pin_in2(eng_in[e*2+1]), .line(eng_line[e]), .sck(eng_sck[e]), .cs_n(eng_cs_n[e]));
       end
     end
@@ -93,7 +93,7 @@ module tt_um_protocol_emulator (
   assign uo_out[1]   = |(~fifo_rx_empty);         // IRQ: some engine has received data waiting
   generate
     for (e = 0; e < N; e = e + 1) begin : irq
-      assign fifo_rx_empty[e] = fifo_flags[e*4 + 2];
+      assign fifo_rx_empty[e] = fifo_flags[e*5 + 2];
     end
   endgenerate
 

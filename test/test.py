@@ -267,12 +267,12 @@ async def test_can_rx_variable_length(dut):
     await host.load_program(0, "can_frame_rx_var")
     await host.write(SEL, 0)
     await host.write(PIN_IN, 12)
-    await host.write(PER_LO, 2)
+    await host.write(PER_LO, 8)                     # 64 clocks per bit: slow enough for the host to empty the 8-byte FIFO
     await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
     for identifier, data in ((0x155, []), (0x2A3, [0x11, 0x00, 0xFF]), (0x7FF, [0xFF] * 8), (0x000, [0x00, 0x80, 0x01, 0xAA, 0x55, 0x0F, 0xF0, 0x3C])):
         bits, wire = can_frame.frame(identifier, data)
         expected = can_frame.pack_bytes(bits[:16]) + [can_frame.pack_bytes(bits[11:19])[0]] + list(data)
-        driver = cocotb.start_soon(drive_bits(dut, wire))          # the receive FIFO is only 8 bytes deep: read while the frame arrives
+        driver = cocotb.start_soon(drive_bits(dut, wire, clocks_per_bit=64))          # the receive FIFO is only 8 bytes deep: read while the frame arrives
         got = []
         while len(got) < len(expected) + 1:
             if int(await host.read(FIFO_STATUS)) & 4:
@@ -468,34 +468,18 @@ async def test_engine_watches_other_engine(dut):
 
 
 @cocotb.test()
-async def test_debug_can_rx_zero_frame(dut):
-    """TEMPORARY diagnostic: the failing frame again, with a log of every receive-FIFO push and every byte the host reads."""
+async def test_rx_fifo_overflow_flag(dut):
+    """Receive more than 8 bytes without reading: the extra ones are lost and FIFO_STATUS bit 4 says so until FIFO_CLEAR."""
     host = await start(dut)
     await host.load_program(0, "can_frame_rx_var")
     await host.write(SEL, 0)
     await host.write(PIN_IN, 12)
     await host.write(PER_LO, 2)
     await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
-    blk = dut.user_project.engines[0].can_style.blk
-    pushes = []
-
-    async def monitor():
-        while True:
-            await RisingEdge(dut.clk)
-            if int(blk.rx_push.value):
-                pushes.append(f"{int(blk.rx_data.value):02x}{'F' if int(blk.rx_fifo.full.value) else ''}")
-
-    cocotb.start_soon(monitor())
-    bits, wire = can_frame.frame(0x000, [0x00, 0x80, 0x01, 0xAA, 0x55, 0x0F, 0xF0, 0x3C])
-    driver = cocotb.start_soon(drive_bits(dut, wire))
-    got = []
-    for _ in range(60):                                      # bounded: never hang CI
-        if len(got) == 12 and int(await host.read(FIFO_STATUS)) & 4:
-            break
-        if int(await host.read(FIFO_STATUS)) & 4:
-            await ClockCycles(dut.clk, 40)
-        else:
-            got.append(f"{await host.read(RX):02x}")
-    await driver
-    dut._log.info("DBGPUSH " + " ".join(pushes))
-    dut._log.info("DBGREAD " + " ".join(got))
+    assert not int(await host.read(FIFO_STATUS)) & 16
+    bits, wire = can_frame.frame(0x2A3, [0x11, 0x22, 0x33, 0x44, 0x55, 0x66])      # 3 + 6 + 1 = 10 bytes
+    await drive_bits(dut, wire)
+    status = int(await host.read(FIFO_STATUS))
+    assert status & 8 and status & 16, f"FIFO must be full and overflowed, status {status:#x}"
+    await host.write(FIFO_CLEAR, 0)
+    assert int(await host.read(FIFO_STATUS)) & 16 == 0, "FIFO_CLEAR must clear the overflow flag"

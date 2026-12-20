@@ -17,7 +17,7 @@
 //  0x16  TBL_B6, 0x17  PIN_IN2  second input pin of the engine (condition `se0` = both inputs low; USB end of packet)
 //  0x12  TX_DATA     W       push a byte into the engine's transmit FIFO
 //  0x13  RX_DATA     R       pop a byte from the engine's receive FIFO (0 if empty)
-//  0x14  FIFO_STATUS R       bit0 tx empty, bit1 tx full, bit2 rx empty, bit3 rx full
+//  0x14  FIFO_STATUS R       bit0 tx empty, bit1 tx full, bit2 rx empty, bit3 rx full, bit4 rx overflow (a received byte was lost because the FIFO was full; sticky until FIFO_CLEAR)
 //  0x15  FIFO_CLEAR  W       empty both FIFOs of the selected engine
 `default_nettype none
 module host_regs #(
@@ -54,7 +54,7 @@ module host_regs #(
     // status from the engines
     input  wire [N-1:0]     busy,
     input  wire [N*8-1:0]   rx_head,       // each engine's oldest received byte
-    input  wire [N*4-1:0]   fifo_flags     // per engine: {rx_full, rx_empty, tx_full, tx_empty}
+    input  wire [N*5-1:0]   fifo_flags     // per engine: {rx_overflow, rx_full, rx_empty, tx_full, tx_empty}
 );
   localparam [6:0] A_ID = 7'h00, A_STATUS = 7'h01, A_SEL = 7'h02, A_CTRL = 7'h03, A_PER_LO = 7'h04, A_PER_HI = 7'h05,
                    A_TBL_STATE = 7'h06, A_TBL_B0 = 7'h07, A_TBL_COMMIT = 7'h0D,
@@ -143,7 +143,7 @@ module host_regs #(
   wire [4:0] sel_ctrl  = sel_ok ? ctrl[s] : 5'd0;
   wire [15:0] sel_per  = sel_ok ? per[s]  : 16'd0;
   wire [7:0] sel_rx    = sel_ok ? rx_head[s*8 +: 8] : 8'd0;
-  wire [3:0] sel_flags = sel_ok ? fifo_flags[s*4 +: 4] : 4'b0101;
+  wire [4:0] sel_flags = sel_ok ? fifo_flags[s*5 +: 5] : 5'b00101;
   always @* begin
     case (addr)
       A_ID:         rdata = 8'h5E;
@@ -166,7 +166,7 @@ module host_regs #(
       A_PIN_IN:     rdata = {3'd0, sel_ok ? pin_in[s]   : 5'd31};
       A_PIN_IN2:    rdata = {3'd0, sel_ok ? pin_in2[s]  : 5'd31};
       A_RX:         rdata = sel_flags[2] ? 8'd0 : sel_rx;      // flags[2] = rx empty
-      A_FIFO_STATUS: rdata = {4'd0, sel_flags[3], sel_flags[2], sel_flags[1], sel_flags[0]};
+      A_FIFO_STATUS: rdata = {3'd0, sel_flags};
       default:      rdata = 8'd0;
     endcase
   end
