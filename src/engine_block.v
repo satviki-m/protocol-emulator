@@ -35,6 +35,7 @@ module engine_block #(
     output wire [3:0]    fifo_flags,                   // {rx_full, rx_empty, tx_full, tx_empty}
     // pins
     input  wire          pin_in,
+    input  wire          pin_in2,                      // second input (USB: the other data line)
     output wire          line,
     output wire          sck,
     output wire          cs_n
@@ -42,9 +43,13 @@ module engine_block #(
   wire engine_rst_n = rst_n && enable;
 
   // The input pin is asynchronous to the chip clock: two flip-flops before the engine sees it.
-  reg [1:0] pin_sync_ff;
-  always @(posedge clk) pin_sync_ff <= {pin_sync_ff[0], pin_in};
-  wire pin_sync = pin_sync_ff[1];
+  reg [1:0] pin_sync_ff, pin2_sync_ff;
+  always @(posedge clk) begin
+    pin_sync_ff  <= {pin_sync_ff[0],  pin_in};
+    pin2_sync_ff <= {pin2_sync_ff[0], pin_in2};
+  end
+  wire pin_sync  = pin_sync_ff[1];
+  wire pin2_sync = pin2_sync_ff[1];
 
   wire tick;
   tick_gen ticker (.clk(clk), .rst_n(rst_n), .run(enable), .period(period), .tick(tick));
@@ -69,7 +74,7 @@ module engine_block #(
   engine_slice #(.ABITS(AB), .CRC_WIDTH(CRC_WIDTH), .CRC_POLY(CRC_POLY), .CRC_INIT(CRC_INIT), .CRC_INVERT(CRC_INVERT), .CRC_RESIDUE(CRC_RESIDUE),
                  .STUFF_LIMIT(STUFF_LIMIT), .STUFF_ONLY_ONES(STUFF_ONLY_ONES)) engine (
       .clk(clk), .rst_n(engine_rst_n), .tick(tick), .tbl(tbl),
-      .tx_valid(!tx_empty), .tx_data(tx_data), .miso(pin_sync), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .resync_en(resync_en),
+      .tx_valid(!tx_empty), .tx_data(tx_data), .miso(pin_sync), .miso2(pin2_sync), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .resync_en(resync_en),
       .pop(pop), .bit_sent(), .rx_push(rx_push), .rx_data(rx_data),
       .line(line), .sck(sck), .cs_n(cs_n),
       .state(state), .c0(), .dwell_o(), .sh_o(), .rx_o());

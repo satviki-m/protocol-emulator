@@ -21,7 +21,7 @@ HALF = 6                       # clocks per half period of the host's SPI clock
 
 # register addresses (see src/host_regs.v)
 ID, STATUS, SEL, CTRL, PER_LO, PER_HI, TBL_STATE, TBL_B0, TBL_COMMIT = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0D
-PIN_LINE, PIN_SCK, PIN_CS, PIN_IN, TX, RX, FIFO_STATUS, FIFO_CLEAR, TBL_B6 = 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16
+PIN_LINE, PIN_SCK, PIN_CS, PIN_IN, TX, RX, FIFO_STATUS, FIFO_CLEAR, TBL_B6, PIN_IN2 = 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17
 CTRL_ENABLE, CTRL_STUFF, CTRL_NRZI, CTRL_OPEN_DRAIN, CTRL_RESYNC = 1, 2, 4, 8, 16
 
 
@@ -385,3 +385,37 @@ async def test_can_tx_variable_length(dut):
         assert got == wire, f"id {identifier:#x} data {data}: wire differs"
         assert bit_at(start_cycle, log, n + 1) == 0, "ACK slot"
         assert await host.read(RX) == 0, "result: acknowledged"
+
+
+@cocotb.test()
+async def test_usb_token_rx_waits_for_eop(dut):
+    """With both data lines wired (P12 = D-, P13 = D+) the receiver pushes the status byte only after SE0 (end of packet)."""
+    host = await start(dut)
+    await host.load_program(1, "usb_ls_token_rx_eop")
+    await host.write(SEL, 1)
+    await host.write(PIN_IN, 12)                    # D-: J = 1
+    await host.write(PIN_IN2, 13)                   # D+
+    await host.write(PER_LO, 2)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI | CTRL_RESYNC)
+
+    def lines(minus):                               # D- = minus, D+ = the opposite (J: D- high, K: D- low)
+        dut.uio_in.value = 0xF9 | (minus << 1) | ((1 - minus) << 2)
+
+    for pid, addr, endp in (("IN", 0x7F, 0xF), ("SETUP", 0x00, 0x0)):
+        _, levels = usb_token.token(pid, addr, endp)
+        expected = can_frame.pack_bytes(usb_token.token.logical)[:4]
+        lines(1)
+        await ClockCycles(dut.clk, 60)
+        for level in levels:
+            lines(level)
+            await ClockCycles(dut.clk, 16)
+        lines(1)                                    # idle J for a while: no end of packet yet
+        await ClockCycles(dut.clk, 24)
+        got = [await host.read(RX) for _ in range(4)]
+        assert got == expected, f"{pid}: got {[hex(v) for v in got]}, expected {[hex(v) for v in expected]}"
+        assert int(await host.read(FIFO_STATUS)) & 4, "the status byte must wait for the end of packet"
+        dut.uio_in.value = 0xF9                     # SE0: both lines low for two bit times
+        await ClockCycles(dut.clk, 32)
+        lines(1)
+        await ClockCycles(dut.clk, 40)
+        assert await host.read(RX) == 0x01, "status after EOP: CRC ok, no stuff error"

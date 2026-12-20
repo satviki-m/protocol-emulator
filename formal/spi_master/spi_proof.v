@@ -25,7 +25,7 @@ module spi_proof (
   wire [4:0] dw;
 
   engine_slice #(.ABITS(ABITS)) dut (.clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE), .stuff_en(1'b0), .nrzi_en(1'b0), .resync_en(1'b0),
-      .tx_valid(tx_valid), .tx_data(tx_data), .miso(miso),
+      .tx_valid(tx_valid), .tx_data(tx_data), .miso(miso), .miso2(1'b1),
       .pop(pop), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .cs_n(cs_n),
       .state(state), .c0(c0), .dwell_o(dw), .sh_o(sh), .rx_o(rx_o));
 

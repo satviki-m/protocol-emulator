@@ -16,8 +16,8 @@ module pin_matrix #(
     input  wire [N*3-1:0]   out_val,       // current value of each of those signals
     input  wire [N-1:0]     out_en,        // engine enabled: its outputs may drive pins
     input  wire [N-1:0]     out_od,        // open-drain mode
-    input  wire [N*5-1:0]   in_pin,        // pin number each engine reads its input from
-    output wire [N-1:0]     in_val,        // what each engine reads
+    input  wire [N*10-1:0]  in_pin,        // pin numbers each engine reads its two inputs from (input 1, then input 2)
+    output wire [N*2-1:0]   in_val,        // what each engine reads
     // chip pins
     input  wire [4:0]       pins_in_low,   // P0..P4
     input  wire [7:0]       uio_in,        // P11..P18
@@ -33,8 +33,10 @@ module pin_matrix #(
   genvar e, p;
   generate
     for (e = 0; e < N; e = e + 1) begin : read_side
-      wire [4:0] sel = in_pin[e*5 +: 5];
-      assign in_val[e] = (sel <= 5'd18) ? pin_level[sel] : 1'b1;      // unconnected input reads 1 (idle high)
+      wire [4:0] sel1 = in_pin[e*10 +: 5];
+      wire [4:0] sel2 = in_pin[e*10+5 +: 5];
+      assign in_val[e*2]   = (sel1 <= 5'd18) ? pin_level[sel1] : 1'b1;      // unconnected input reads 1 (idle high)
+      assign in_val[e*2+1] = (sel2 <= 5'd18) ? pin_level[sel2] : 1'b1;
     end
 
     for (p = 5; p <= 18; p = p + 1) begin : write_side

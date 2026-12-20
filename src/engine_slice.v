@@ -25,6 +25,7 @@ module engine_slice #(
     input  wire            tx_valid,   // host has a byte ready
     input  wire [7:0]      tx_data,
     input  wire            miso,
+    input  wire            miso2,      // second input pin (USB: the other data line)
     input  wire            stuff_en,   // pipeline switches (from the engine's control register)
     input  wire            nrzi_en,
     input  wire            resync_en,  // receive states re-align their sampling point on every input edge
@@ -52,9 +53,9 @@ module engine_slice #(
 
   wire [W-1:0] cur = tbl[state*W +: W];
   // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4 rx_lsb (last sampled input bit), 5 arb_lost (last sampled bit != driven line),
-  // 6 stuff_due (stuffer wants a stuff bit next), 7 in_low (input pin is 0), 8 in_high (input pin is 1), 9 c1_zero, 10..15 unused (0)
+  // 6 stuff_due (stuffer wants a stuff bit next), 7 in_low (input pin is 0), 8 in_high (input pin is 1), 9 c1_zero, 10 se0 (both inputs low), 11 in2_low, 12 in2_high, 13..15 unused (0)
   wire pipe_stuff_due;
-  wire [15:0] cv = {6'd0, (c1 == 4'd0), miso, !miso, pipe_stuff_due, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
+  wire [15:0] cv = {3'd0, miso2, !miso2, (!miso && !miso2), (c1 == 4'd0), miso, !miso, pipe_stuff_due, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
 
   wire [AW-1:0] a0 = cur[0*AW +: AW];
   wire [AW-1:0] a1 = cur[1*AW +: AW];

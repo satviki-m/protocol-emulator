@@ -14,6 +14,7 @@
 //  0x0F  PIN_SCK     RW      ... `sck`
 //  0x10  PIN_CS      RW      ... `cs_n`
 //  0x11  PIN_IN      RW      pin number the engine's input reads
+//  0x16  TBL_B6, 0x17  PIN_IN2  second input pin of the engine (condition `se0` = both inputs low; USB end of packet)
 //  0x12  TX_DATA     W       push a byte into the engine's transmit FIFO
 //  0x13  RX_DATA     R       pop a byte from the engine's receive FIFO (0 if empty)
 //  0x14  FIFO_STATUS R       bit0 tx empty, bit1 tx full, bit2 rx empty, bit3 rx full
@@ -40,7 +41,7 @@ module host_regs #(
     output wire [N-1:0]     resync_en,
     output wire [N*16-1:0]  period,
     output wire [N*3*5-1:0] out_pin,
-    output wire [N*5-1:0]   in_pin,
+    output wire [N*10-1:0]  in_pin,         // per engine: input pin 1 (low 5 bits), input pin 2
     // table writes
     output wire [N-1:0]     tbl_we,
     output wire [AB-1:0]    tbl_waddr,
@@ -58,7 +59,7 @@ module host_regs #(
   localparam [6:0] A_ID = 7'h00, A_STATUS = 7'h01, A_SEL = 7'h02, A_CTRL = 7'h03, A_PER_LO = 7'h04, A_PER_HI = 7'h05,
                    A_TBL_STATE = 7'h06, A_TBL_B0 = 7'h07, A_TBL_COMMIT = 7'h0D,
                    A_PIN_LINE = 7'h0E, A_PIN_SCK = 7'h0F, A_PIN_CS = 7'h10, A_PIN_IN = 7'h11,
-                   A_TX = 7'h12, A_RX = 7'h13, A_FIFO_STATUS = 7'h14, A_FIFO_CLEAR = 7'h15, A_TBL_B6 = 7'h16;
+                   A_TX = 7'h12, A_RX = 7'h13, A_FIFO_STATUS = 7'h14, A_FIFO_CLEAR = 7'h15, A_TBL_B6 = 7'h16, A_PIN_IN2 = 7'h17;
 
   reg [4:0]  ctrl      [0:N-1];
   reg [15:0] per       [0:N-1];
@@ -66,6 +67,7 @@ module host_regs #(
   reg [4:0]  pin_sck   [0:N-1];
   reg [4:0]  pin_cs    [0:N-1];
   reg [4:0]  pin_in    [0:N-1];
+  reg [4:0]  pin_in2   [0:N-1];
   reg [7:0]  sel;
   reg [AB-1:0] tbl_state;
   reg [55:0] staging;
@@ -82,7 +84,7 @@ module host_regs #(
       staging <= 56'd0;
       for (i = 0; i < N; i = i + 1) begin
         ctrl[i] <= 5'd0;  per[i] <= 16'd1;
-        pin_line[i] <= 5'd31;  pin_sck[i] <= 5'd31;  pin_cs[i] <= 5'd31;  pin_in[i] <= 5'd31;
+        pin_line[i] <= 5'd31;  pin_sck[i] <= 5'd31;  pin_cs[i] <= 5'd31;  pin_in[i] <= 5'd31;  pin_in2[i] <= 5'd31;
       end
     end else if (wr_pulse) begin
       case (addr)
@@ -105,6 +107,7 @@ module host_regs #(
         A_PIN_SCK:  pin_sck[s]  <= wdata[4:0];
         A_PIN_CS:   pin_cs[s]   <= wdata[4:0];
         A_PIN_IN:   pin_in[s]   <= wdata[4:0];
+        A_PIN_IN2:  pin_in2[s]  <= wdata[4:0];
         default: ;
       endcase
     end
@@ -124,7 +127,8 @@ module host_regs #(
       assign out_pin[(e*3+0)*5 +: 5] = pin_line[e];
       assign out_pin[(e*3+1)*5 +: 5] = pin_sck[e];
       assign out_pin[(e*3+2)*5 +: 5] = pin_cs[e];
-      assign in_pin[e*5 +: 5]        = pin_in[e];
+      assign in_pin[e*10 +: 5]       = pin_in[e];
+      assign in_pin[e*10+5 +: 5]     = pin_in2[e];
       assign tbl_we[e]     = wr_pulse && mine && (addr == A_TBL_COMMIT) && !ctrl[e][0];   // only while disabled
       assign tx_push[e]    = wr_pulse && mine && (addr == A_TX);
       assign rx_pop[e]     = rd_pulse && mine && (addr == A_RX);
@@ -160,6 +164,7 @@ module host_regs #(
       A_PIN_SCK:    rdata = {3'd0, sel_ok ? pin_sck[s]  : 5'd31};
       A_PIN_CS:     rdata = {3'd0, sel_ok ? pin_cs[s]   : 5'd31};
       A_PIN_IN:     rdata = {3'd0, sel_ok ? pin_in[s]   : 5'd31};
+      A_PIN_IN2:    rdata = {3'd0, sel_ok ? pin_in2[s]  : 5'd31};
       A_RX:         rdata = sel_flags[2] ? 8'd0 : sel_rx;      // flags[2] = rx empty
       A_FIFO_STATUS: rdata = {4'd0, sel_flags[3], sel_flags[2], sel_flags[1], sel_flags[0]};
       default:      rdata = 8'd0;
