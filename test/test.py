@@ -16,7 +16,7 @@ import usb_token  # noqa: E402
 import can_frame  # noqa: E402
 
 PROGRAMS = os.path.join(os.path.dirname(__file__), "..", "programs")
-ABITS = 4                      # the chip has 16 states per engine
+ABITS = 5                      # the chip has 32 states per engine
 HALF = 6                       # clocks per half period of the host's SPI clock
 
 # register addresses (see src/host_regs.v)
@@ -257,3 +257,92 @@ async def test_can_rx(dut):
     await drive_bits(dut, bad)
     status = [await host.read(RX) for _ in range(7)][6]
     assert status & 1 == 0 or status & 2, f"corrupted frame was accepted, status {status:#x}"
+
+
+async def can_bus(dut, other_bits, cycles, clocks_per_bit=16):
+    """A wired-AND CAN bus on P11 = uio[0]: the engine pulls it low (open drain) and `other_bits` (if given) is another
+    node that starts at the engine's SOF and drives one bit every `clocks_per_bit` clocks. Returns (SOF cycle, bus per clock)."""
+    log, start = [], None
+    for cycle in range(cycles):
+        await RisingEdge(dut.clk)
+        engine = 0 if (int(dut.uio_oe.value) & 1 and not int(dut.uio_out.value) & 1) else 1
+        if start is None and engine == 0:
+            start = cycle
+        other = 1
+        if other_bits is not None and start is not None:
+            index = (cycle - start) // clocks_per_bit
+            other = other_bits[index] if index < len(other_bits) else 1
+        bus = engine & other
+        dut.uio_in.value = 0xFE | bus
+        log.append(bus)
+    return start, log
+
+
+def bit_at(start, log, index, clocks_per_bit=16):
+    return log[start + clocks_per_bit * index + clocks_per_bit // 2]       # the middle of bit `index`
+
+
+async def can_tx_setup(dut):
+    host = await start(dut)
+    await host.load_program(0, "can_frame_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)
+    await host.write(PIN_IN, 11)                    # the same pin: the bus
+    await host.write(PER_LO, 2)
+    return host
+
+
+async def can_send(dut, host, identifier, data):
+    bits, wire = can_frame.frame(identifier, data)
+    padded = bits[:27] + [0] * 5
+    for byte in can_frame.pack_bytes(padded):
+        await host.write(TX, byte)
+    return bits, wire
+
+
+@cocotb.test()
+async def test_can_tx_acknowledged(dut):
+    """Engine 0 sends a CAN frame; the bus shows exactly the model's stuffed frame, then the ACK slot is pulled dominant."""
+    host = await can_tx_setup(dut)
+    bits, wire = await can_send(dut, host, 0x123, [0xA5])
+    n = len(wire)
+    ack_node = [1] * (n + 1) + [0]                  # a receiver pulls the ACK slot (the bit after the CRC delimiter) dominant
+    bus = cocotb.start_soon(can_bus(dut, ack_node, 16 * (n + 20) + 400))
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_OPEN_DRAIN)
+    start_cycle, log = await bus
+    assert start_cycle is not None, "no SOF"
+    got = [bit_at(start_cycle, log, i) for i in range(n)]
+    assert got == wire, f"wire differs:\n got  {got}\n want {wire}"
+    assert bit_at(start_cycle, log, n) == 1, "CRC delimiter"
+    assert bit_at(start_cycle, log, n + 1) == 0, "ACK slot"
+    assert [bit_at(start_cycle, log, n + 2 + i) for i in range(8)] == [1] * 8, "ACK delimiter + EOF"
+    assert await host.read(RX) == 0, "result: acknowledged"
+
+
+@cocotb.test()
+async def test_can_tx_not_acknowledged(dut):
+    """Nobody pulls the ACK slot: the engine reports result 1."""
+    host = await can_tx_setup(dut)
+    bits, wire = await can_send(dut, host, 0x123, [0xA5])
+    n = len(wire)
+    bus = cocotb.start_soon(can_bus(dut, None, 16 * (n + 20) + 400))
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_OPEN_DRAIN)
+    start_cycle, log = await bus
+    got = [bit_at(start_cycle, log, i) for i in range(n)]
+    assert got == wire
+    assert bit_at(start_cycle, log, n + 1) == 1, "ACK slot stays recessive"
+    assert await host.read(RX) == 1, "result: not acknowledged"
+
+
+@cocotb.test()
+async def test_can_tx_loses_arbitration(dut):
+    """Another node sends a frame with a lower identifier at the same time: the engine backs off and reports result 2."""
+    host = await can_tx_setup(dut)
+    await can_send(dut, host, 0x123, [0xA5])
+    other_bits, other_wire = can_frame.frame(0x103, [0x55])
+    bus = cocotb.start_soon(can_bus(dut, other_wire, 16 * (len(other_wire) + 20) + 400))
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_OPEN_DRAIN)
+    start_cycle, log = await bus
+    got = [bit_at(start_cycle, log, i) for i in range(len(other_wire))]
+    assert got == other_wire, "the bus must carry the winner's frame untouched"
+    assert await host.read(RX) == 2, "result: lost arbitration"

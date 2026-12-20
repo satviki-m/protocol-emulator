@@ -94,7 +94,7 @@ module engine_slice #(
       .clk(clk), .rst_n(rst_n), .restart(pull_now), .send(pipe_send), .kind(nw_blk[1:0]), .data_bit(data_bit_now),
       .stuff_en(stuff_en), .nrzi_en(nrzi_en), .level(pipe_level), .stuff_due(pipe_stuff_due));
   assign pop     = rst_n && (pull_now || refill);
-  assign rx_push = rst_n && evaluate && (nw_blk == 4'd5 || nw_blk == 4'd15);
+  assign rx_push = rst_n && evaluate && (nw_blk == 4'd5 || nw_blk == 4'd6 || nw_blk == 4'd15);
 
   // ---- recv_* block ops: the input pin goes through NRZI decode -> stuff-bit removal -> CRC check ----
   //   recv_raw (12)     take a bit (not part of the CRC);  recv_data (13)  take a bit that is part of the CRC
@@ -114,7 +114,8 @@ module engine_slice #(
   always @(posedge clk)
     if (!rst_n || rx_start_now) stuff_error_seen <= 1'b0;
     else if (recv_now && rx_err) stuff_error_seen <= 1'b1;
-  assign rx_data = (nw_blk == 4'd15) ? {6'd0, stuff_error_seen, rx_crc_ok} : rx;
+  assign rx_data = (nw_blk == 4'd15) ? {6'd0, stuff_error_seen, rx_crc_ok} :
+                   (nw_blk == 4'd6)  ? {4'd0, c0} : rx;            // push_status / push_c0 / push
 
   // ---- resync: an input edge inside a receive state restarts the wait for the next sample at the middle of the bit ----
   // (a state of dwell D samples every D+1 ticks; edges come at bit boundaries, half a bit after the sample. The wait is

@@ -556,8 +556,13 @@ where needed, the real Tiny Tapeout/LibreLane flow.
   bits, and an optional per-engine resync re-aligns the sampling point on every input edge. Programs: `usb_ls_token_rx.sm`
   (11 states), `can_frame_rx.sm` (fixed one-byte data frames, 15 states). Tested end to end in the cocotb suite against the
   Python models `sw/model/usb_token.py` and `sw/model/can_frame.py` (stuffed frames, a 6 % fast sender, a corrupted CRC).
-  Not yet done: CAN transmit program and ACK slot, variable-length CAN data, EOP, arbitration timing, a formal proof of the
-  receive pipeline against the engine.
+  **CAN transmit** (`programs/can_frame_tx.sm`, 21 states, so the chip now has 32 states per engine: 48-bit words, about
+  11,000 generic cells in Yosys, up from 7,000: a cost to review in E1/E2): arbitration on SOF, ID and RTR (sent, then
+  sampled; a mismatch releases the bus), CRC and stuff bits from the pipeline, then CRC delimiter, ACK slot (checked),
+  ACK delimiter and EOF by pin actions, and a result code pushed to the host (0 acknowledged, 1 no ACK, 2 lost arbitration;
+  new block op `push_c0`). Tested in the cocotb suite on a wired-AND bus model against `can_frame.py`. Not yet done:
+  variable-length CAN data (needs a second counter), error frames, USB EOP, formal proofs of the receive pipeline and
+  of the CAN transmit program against the engine.
 
 Optimization techniques to apply:
 

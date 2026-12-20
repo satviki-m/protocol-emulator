@@ -9,7 +9,7 @@ Word layout (LSB first), AW = 4 + ABITS. Must match formal/uart_tx/engine_slice.
   arc0, arc1, arc2        each AW bits = {cond[3:0], next[ABITS-1:0]}; arc2's cond is ignored
   ctr_op  [2]  0 none, 1 load 8, 2 dec, 3 inc
   pin_act [6]  line[1:0], sck[3:2], cs[5:4]; each 0 hold, 1 low, 2 high
-  blk_op  [4]  0 none, 1 pull, 2 shift_out (LSB first), 3 shift_out_msb, 4 sample (MISO into rx), 5 push (rx to host),
+  blk_op  [4]  0 none, 1 pull, 2 shift_out (LSB first), 3 shift_out_msb, 4 sample (MISO into rx), 5 push (rx to host), 6 push_c0 (the counter value, as a result code),
                8 send_raw, 9 send_data, 10 send_crc, 11 send_stuff  (through the CRC / stuffing / NRZI pipeline),
                12 recv_raw, 13 recv_data, 14 rx_start, 15 push_status  (receive pipeline)
   dwell   [5]
@@ -19,7 +19,7 @@ import re
 import sys
 
 CONDS = {"always": 0, "c0_zero": 1, "tx_nonempty": 2, "never": 3, "rx_lsb": 4, "arb_lost": 5, "stuff_due": 6, "in_low": 7, "in_high": 8}
-BLK = {"pull": 1, "shift_out": 2, "shift_out_msb": 3, "sample": 4, "push": 5,
+BLK = {"pull": 1, "shift_out": 2, "shift_out_msb": 3, "sample": 4, "push": 5, "push_c0": 6,
        "send_raw": 8, "send_data": 9, "send_crc": 10, "send_stuff": 11,
        "recv_raw": 12, "recv_data": 13, "rx_start": 14, "push_status": 15}
 

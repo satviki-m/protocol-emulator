@@ -1,0 +1,63 @@
+# CAN standard-frame TRANSMITTER with arbitration and ACK check, for frames with one data byte (DLC = 1).
+# Bit time = 8 ticks (send in the first half, sample the bus in the second half). The bus is wired-AND (open drain):
+# 0 = dominant, 1 = recessive; the engine's `line` pin must be set open-drain, and its input pin reads the same bus.
+# The host sends 4 bytes, MSB first: SOF(0) ID(11) RTR IDE r0 (3) DLC(4) DATA(8) = 27 bits (the rest of byte 4 is unused).
+# The CRC-15 and the stuff bits are made by the pipeline. After the CRC the frame has no stuffing: CRC delimiter,
+# ACK slot (we send recessive, a receiver pulls it dominant), ACK delimiter and 7 EOF bits are driven by pin actions.
+# Result byte pushed to the host (the counter value): 0 = sent and acknowledged, 1 = sent but nobody acknowledged,
+# 2 = lost arbitration (the bus is released at once; a lost bit is detected when the sampled bus differs from the bit sent).
+# Arbitration is checked on SOF, the identifier and RTR (13 bits) and on stuff bits there; later bit errors are not checked.
+# Needs the engine configured with stuffing on, NRZI off, open-drain on, CRC-15 (see src/project.v, engine 0).
+program can_frame_tx
+  state IDLE   { dwell 0; pins line=1;
+                 on tx_nonempty -> PULL;  else -> IDLE }
+  state PULL   { dwell 0; pull; c0 = 13;
+                 else -> A_S }
+
+  # arbitration field: SOF + 11 ID bits + RTR = 13 bits, each sent then sampled
+  state A_S    { dwell 3; send_data; c0--;
+                 on c0_zero -> A_ML;  else -> A_M }
+  state A_M    { dwell 3; sample;
+                 on arb_lost -> R2;  on stuff_due -> A_ST;  else -> A_S }
+  state A_ML   { dwell 3; sample;
+                 on arb_lost -> R2;  on stuff_due -> A_ST;  else -> B_S1 }
+  state A_ST   { dwell 3; send_stuff;
+                 else -> A_STM }
+  state A_STM  { dwell 3; sample;
+                 on arb_lost -> R2;  on c0_zero -> B_S1;  else -> A_S }
+
+  # control + data field: IDE r0 DLC(4) DATA(8) = 14 bits
+  state B_S1   { dwell 7; send_data; c0 = 13;
+                 on stuff_due -> B_ST;  else -> B_S }
+  state B_S    { dwell 7; send_data; c0--;
+                 on stuff_due -> B_ST;  on c0_zero -> C1;  else -> B_S }
+  state B_ST   { dwell 7; send_stuff;
+                 on c0_zero -> C1;  else -> B_S }
+
+  # CRC field: 15 bits
+  state C1     { dwell 7; send_crc; c0 = 14;
+                 on stuff_due -> C_ST;  else -> C }
+  state C      { dwell 7; send_crc; c0--;
+                 on stuff_due -> C_ST;  on c0_zero -> DELIM;  else -> C }
+  state C_ST   { dwell 7; send_stuff;
+                 on c0_zero -> DELIM;  else -> C }
+
+  # CRC delimiter, ACK slot, ACK delimiter, EOF: recessive from us, not stuffed
+  state DELIM  { dwell 7; pins line=1;
+                 else -> ACK_S }
+  state ACK_S  { dwell 3; pins line=1;
+                 else -> ACK_M }
+  state ACK_M  { dwell 3; sample;
+                 on rx_lsb -> R1;  else -> ACKD }
+  state ACKD   { dwell 7; pins line=1; c0 = 7;
+                 else -> EOF }
+  state EOF    { dwell 7; c0--;
+                 on c0_zero -> RP;  else -> EOF }
+
+  # results
+  state R1     { dwell 0; c0 = 1;
+                 else -> RP }
+  state R2     { dwell 0; pins line=1; c0 = 2;
+                 else -> RP }
+  state RP     { dwell 0; push_c0;
+                 else -> IDLE }
