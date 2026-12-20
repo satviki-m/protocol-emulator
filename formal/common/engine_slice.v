@@ -37,8 +37,8 @@ module engine_slice #(
   assign rx_data = rx;
 
   wire [W-1:0] cur = tbl[state*W +: W];
-  // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4 rx_lsb (last sampled input bit), 5..15 unused (0)
-  wire [15:0] cv = {11'd0, rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
+  // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4 rx_lsb (last sampled input bit), 5 arb_lost (last sampled bit != driven line), 6..15 unused (0)
+  wire [15:0] cv = {10'd0, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
 
   wire [AW-1:0] a0 = cur[0*AW +: AW];
   wire [AW-1:0] a1 = cur[1*AW +: AW];

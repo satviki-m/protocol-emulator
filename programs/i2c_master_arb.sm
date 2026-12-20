@@ -1,0 +1,28 @@
+# I2C master with arbitration: one byte written then STOP; loses arbitration (releases the bus) if a data bit it drove high reads back low. Half period = 4 ticks (dwell 3). No clock stretching.
+# SDA (line) and SCL (sck) are open drain: 0 = drive low, 1 = release. The ACK bit is sampled on the 9th clock.
+# The branch on the ACK bit is data dependent: ACK takes a longer path (OK, GAP) than NACK (ERR).
+program i2c_master_arb
+  state IDLE   { dwell 0; pins sck=1 line=1;
+                 on tx_nonempty -> STARTC;  else -> IDLE }
+  state STARTC { dwell 3; pins line=0; pull; c0 = 8;
+                 else -> LOW }
+  state LOW    { dwell 3; pins sck=0; shift_out_msb; c0--;
+                 else -> HIGH }
+  state HIGH   { dwell 3; pins sck=1; sample;
+                 on arb_lost -> LOST;  on c0_zero -> ACKLOW;  else -> LOW }
+  state LOST   { dwell 3; pins sck=1 line=1; push;
+                 else -> IDLE }
+  state ACKLOW { dwell 3; pins sck=0 line=1;
+                 else -> ACKHIGH }
+  state ACKHIGH{ dwell 3; pins sck=1; sample;
+                 on rx_lsb -> ERR;  else -> OK }
+  state OK     { dwell 3; pins sck=0 line=0; push;
+                 else -> GAP }
+  state GAP    { dwell 3;
+                 else -> STOP1 }
+  state ERR    { dwell 3; pins sck=0 line=0; push;
+                 else -> STOP1 }
+  state STOP1  { dwell 3; pins sck=1;
+                 else -> STOP2 }
+  state STOP2  { dwell 3; pins line=1;
+                 else -> IDLE }

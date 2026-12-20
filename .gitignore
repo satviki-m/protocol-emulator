@@ -31,3 +31,8 @@ formal/i2c_master/invariants.vh
 formal/i2c_master/i2c_prove/
 formal/i2c_master/i2c_cover/
 formal/i2c_master/run.log
+formal/i2c_arb/table.vh
+formal/i2c_arb/invariants.vh
+formal/i2c_arb/i2c_arb_prove/
+formal/i2c_arb/i2c_arb_cover/
+formal/i2c_arb/*.log
