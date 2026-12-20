@@ -469,29 +469,31 @@ async def test_engine_watches_other_engine(dut):
 
 @cocotb.test()
 async def test_debug_can_rx_zero_frame(dut):
-    """TEMPORARY diagnostic: log the engine registers at every push while receiving the all-zero-ID, 8-byte frame."""
+    """TEMPORARY diagnostic: the failing frame again, with a log of every receive-FIFO push and every byte the host reads."""
     host = await start(dut)
     await host.load_program(0, "can_frame_rx_var")
     await host.write(SEL, 0)
     await host.write(PIN_IN, 12)
     await host.write(PER_LO, 2)
     await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
-    engine = dut.user_project.engines[0].can_style.blk.engine
-    log = []
+    blk = dut.user_project.engines[0].can_style.blk
+    pushes = []
 
     async def monitor():
-        prev_state = None
         while True:
             await RisingEdge(dut.clk)
-            state = int(engine.state.value)
-            if state != prev_state:
-                log.append(f"t={cocotb.utils.get_sim_time('ns')} state={state} c0={int(engine.c0.value)} c1={int(engine.c1.value)} rx={int(engine.rx.value):02x} pin={int(dut.uio_in.value) >> 1 & 1}")
-                prev_state = state
+            if int(blk.rx_push.value):
+                pushes.append(f"{int(blk.rx_data.value):02x}{'F' if int(blk.rx_fifo.full.value) else ''}")
 
     cocotb.start_soon(monitor())
     bits, wire = can_frame.frame(0x000, [0x00, 0x80, 0x01, 0xAA, 0x55, 0x0F, 0xF0, 0x3C])
-    dut._log.info("wire: " + "".join(str(b) for b in wire))
     driver = cocotb.start_soon(drive_bits(dut, wire))
+    got = []
+    while len(got) < 12:
+        if int(await host.read(FIFO_STATUS)) & 4:
+            await ClockCycles(dut.clk, 40)
+        else:
+            got.append(f"{await host.read(RX):02x}")
     await driver
-    for line in log[:90]:
-        dut._log.info("DBG " + line)
+    dut._log.info("DBGPUSH " + " ".join(pushes))
+    dut._log.info("DBGREAD " + " ".join(got))
