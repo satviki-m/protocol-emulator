@@ -489,7 +489,9 @@ async def test_debug_can_rx_zero_frame(dut):
     bits, wire = can_frame.frame(0x000, [0x00, 0x80, 0x01, 0xAA, 0x55, 0x0F, 0xF0, 0x3C])
     driver = cocotb.start_soon(drive_bits(dut, wire))
     got = []
-    while len(got) < 12:
+    for _ in range(60):                                      # bounded: never hang CI
+        if len(got) == 12 and int(await host.read(FIFO_STATUS)) & 4:
+            break
         if int(await host.read(FIFO_STATUS)) & 4:
             await ClockCycles(dut.clk, 40)
         else:
