@@ -510,8 +510,8 @@ where needed, the real Tiny Tapeout/LibreLane flow.
 
 ### Phase 0 results so far
 
-* **Baseline flow (placeholder design on `686120c`):** `test`, `docs`, `gds` and `gl_test` pass; `precheck` was still
-  running at the time of checking. `gds` took **57 min** for a 79-cell design at 8x4 (0.07 % utilization, ~95K fill
+* **Baseline flow (placeholder design on `686120c`):** `test`, `docs`, `gds`, `gl_test` and **`precheck` (all 10 checks) pass**,
+  which meets the first Phase 0 gate (empty 8x4 design through the full flow). Whole run: 1 h 21 min. `gds` took **57 min** for a 79-cell design at 8x4 (0.07 % utilization, ~95K fill
   cells), so the flow time is dominated by die size, not logic. Budget for iteration time and the 6 h CI limit
   (risk table). The `viewer` job fails only because GitHub Pages is not enabled for the repo.
 * **E9 (proof feasibility), control path: feasible.** An optimized engine stub is proved equivalent to a golden
