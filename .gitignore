@@ -16,3 +16,7 @@ test/gate_level_netlist.v
 formal/**/e9_a*/
 formal/**/*.log
 formal/**/e9_a*.sby
+formal/uart_tx/table.vh
+formal/uart_tx/uart_tx/
+formal/uart_tx/uart_tx_cover/
+formal/uart_tx/run.log

@@ -1,0 +1,10 @@
+# UART 8N1 transmitter. One bit = 8 ticks (dwell 7 means the state lasts 8 ticks).
+program uart_tx
+  state IDLE  { dwell 0; pins line=1;
+                on tx_nonempty -> START;  else -> IDLE }
+  state START { dwell 7; pins line=0; pull; c0 = 8;
+                else -> DATA }
+  state DATA  { dwell 7; shift_out; c0--;
+                on c0_zero -> STOP;  else -> DATA }
+  state STOP  { dwell 7; pins line=1;
+                else -> IDLE }

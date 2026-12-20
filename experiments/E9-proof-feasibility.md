@@ -54,3 +54,46 @@ venv-formal/Scripts/pip install yowasp-yosys z3-solver
 SymbiYosys expects `yosys`, `yosys-smtbmc` and `yosys-witness` on PATH. YoWASP names them `yowasp-*`, so add three
 one-line `.cmd` shims (`yosys.cmd` -> `yowasp-yosys %*`, etc.) and put `venv-formal/bin` (for `z3.exe`) on PATH.
 `abc pdr` is not available this way (no `yosys-abc`); the CI image or Docker has it.
+
+---
+
+# Level 3 slice: UART TX program proof on the RTL
+
+Files: `programs/uart_tx.sm`, `sw/compiler/smc.py`, `formal/uart_tx/` (`engine_slice.v`, `uart_tx_proof.v`, `run.sh`).
+
+**What is proved.** The UART 8N1 TX table, compiled from `uart_tx.sm`, is run on the real slice-engine RTL
+(table fixed as constants, host FIFO and tick pattern free) against a wire-level spec monitor, for every byte
+sequence and every tick pattern, by unbounded k-induction (depth 8 base case):
+- after a byte is taken, the line is low for 8 ticks, then the 8 data bits LSB first (8 ticks each), then high for 8 ticks;
+- outside a frame the line is high;
+- the engine only takes a byte that was offered, and never starts a frame inside a frame.
+
+The compiler also runs graph checks (totality, targets exist, reachability) before anything is loaded.
+
+**Result.** PASS, induction closes in under a second. Cover check reaches a complete 0xA5 frame at step 81, so the
+proof is not vacuous.
+
+**Mutation check** (each planted bug must stop the proof from passing):
+
+| Mutation | Result |
+|----------|--------|
+| START dwell 7 to 6 (short start bit) | FAIL, counterexample |
+| default arc IDLE condition swapped | FAIL, counterexample |
+| STOP dwell 7 to 6 (short stop bit) | not proved (induction step fails) |
+| shifter sends MSB first | not proved (induction step fails) |
+
+The last two show "unknown" rather than a concrete trace because the bug only shows 80+ ticks into a frame,
+beyond the depth-8 base case. Either way the proof does not pass.
+
+**Findings**
+1. **Frame-long properties need strengthening invariants that tie engine state to the monitor position**
+   (state, `c0`, shifter contents and dwell counter as functions of the tick count `k`). Without them the
+   first attempt (depth 40, no invariants) ran past 4 minutes in the base case alone. With them the proof closes
+   instantly. Writing these by hand per protocol will not scale to I2C or CAN.
+   **Implication for the plan:** generate the invariants automatically from the compiled table (each state
+   plus its dwell implies a bound on its counters), or prove frame properties as bounded checks plus per-state
+   local properties. This is the main open problem for Level 3.
+2. The proof is in **tick time**. Mapping ticks to clock time depends on the tick generator (P4), which is proved
+   separately.
+3. The compiler and engine already agree on a word layout; that layout needs a single source of truth
+   (generated header) before the real RTL exists.
