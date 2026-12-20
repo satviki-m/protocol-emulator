@@ -1,7 +1,7 @@
 # Tiny Tapeout project information
 project:
   title:        "Protocol Emulator"      # Project title
-  author:       ""      # TODO: your name
+  author:       "SP"      # Author shown on the datasheet
   discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
   description:  "Reprogrammable protocol emulator: extended state machines plus a stream-block toolkit"
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
