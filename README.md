@@ -510,6 +510,10 @@ where needed, the real Tiny Tapeout/LibreLane flow.
 
 ### Phase 0 results so far
 
+* **Baseline flow (placeholder design on `686120c`):** `test`, `docs`, `gds` and `gl_test` pass; `precheck` was still
+  running at the time of checking. `gds` took **57 min** for a 79-cell design at 8x4 (0.07 % utilization, ~95K fill
+  cells), so the flow time is dominated by die size, not logic. Budget for iteration time and the 6 h CI limit
+  (risk table). The `viewer` job fails only because GitHub Pages is not enabled for the repo.
 * **E9 (proof feasibility), control path: feasible.** An optimized engine stub is proved equivalent to a golden
   model for *every* table (unbounded k-induction, z3) in 6 s / 11 s / 30 s / 99 s for 4 / 8 / 16 / 32 states.
   Details, spec findings (invariants needed, table-stability precondition, self-arc semantics) in
