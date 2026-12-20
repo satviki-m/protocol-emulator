@@ -22,14 +22,17 @@ module frame_proof #(
   wire sending = started && !done && !(all_sent && !stuff_due);
   wire restart = !started;
 
-  tx_pipeline #(.CRC_WIDTH(CW), .CRC_POLY(POLY), .CRC_INIT(INIT), .CRC_INVERT(INVERT), .STUFF_LIMIT(LIMIT), .STUFF_ONLY_ONES(ONLY_ONES)) tx (
+  tx_pipeline #(.STUFF_LIMIT(LIMIT), .STUFF_ONLY_ONES(ONLY_ONES)) tx (
       .clk(clk), .rst_n(rst_n), .restart(restart), .send(sending), .kind(kind), .data_bit(d),
-      .stuff_en(1'b1), .nrzi_en(NRZI != 0), .level(level), .stuff_due(stuff_due));
+      .stuff_en(1'b1), .nrzi_en(NRZI != 0),
+      .crc_width(CW), .crc_poly(POLY), .crc_init(INIT), .crc_invert(INVERT != 0),
+      .level(level), .stuff_due(stuff_due));
 
   wire data_valid, data_bit, stuff_error, crc_ok;
-  rx_pipeline #(.CRC_WIDTH(CW), .CRC_POLY(POLY), .CRC_INIT(INIT), .CRC_RESIDUE(RESIDUE), .STUFF_LIMIT(LIMIT), .STUFF_ONLY_ONES(ONLY_ONES)) rx (
+  rx_pipeline #(.STUFF_LIMIT(LIMIT), .STUFF_ONLY_ONES(ONLY_ONES)) rx (
       .clk(clk), .rst_n(rst_n), .restart(restart), .step(sending), .level(level),
       .stuff_en(1'b1), .nrzi_en(NRZI != 0), .crc_en(1'b1),
+      .crc_width(CW), .crc_poly(POLY), .crc_init(INIT), .crc_residue(RESIDUE),
       .data_valid(data_valid), .data_bit(data_bit), .stuff_error(stuff_error), .crc_ok(crc_ok));
 
   always @(posedge clk) begin

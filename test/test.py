@@ -22,6 +22,7 @@ HALF = 6                       # clocks per half period of the host's SPI clock
 # register addresses (see src/host_regs.v)
 ID, STATUS, SEL, CTRL, PER_LO, PER_HI, TBL_STATE, TBL_B0, TBL_COMMIT = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0D
 PIN_LINE, PIN_SCK, PIN_CS, PIN_IN, TX, RX, FIFO_STATUS, FIFO_CLEAR, TBL_B6, PIN_IN2 = 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17
+CRC_WIDTH, CRC_POLY, CRC_INIT, CRC_RESIDUE, CRC_INVERT = 0x18, 0x19, 0x1B, 0x1D, 0x1F
 CTRL_ENABLE, CTRL_STUFF, CTRL_NRZI, CTRL_OPEN_DRAIN, CTRL_RESYNC = 1, 2, 4, 8, 16
 
 
@@ -483,3 +484,72 @@ async def test_rx_fifo_overflow_flag(dut):
     assert status & 8 and status & 16, f"FIFO must be full and overflowed, status {status:#x}"
     await host.write(FIFO_CLEAR, 0)
     assert int(await host.read(FIFO_STATUS)) & 16 == 0, "FIFO_CLEAR must clear the overflow flag"
+
+
+def stuffed(bits):
+    """CAN bit stuffing: after 5 equal bits insert the opposite bit (the stuff bit starts the next run)."""
+    wire, last, run = [], None, 0
+    for b in bits:
+        wire.append(b)
+        run = run + 1 if b == last else 1
+        last = b
+        if run == 5:
+            wire.append(1 - b)
+            last, run = 1 - b, 1
+    return wire
+
+
+def crc_generic(bits, width, poly, init):
+    crc = init
+    for b in bits:
+        top = (crc >> (width - 1)) & 1
+        crc = (crc << 1) & ((1 << width) - 1)
+        if top ^ b:
+            crc ^= poly
+    return crc
+
+
+@cocotb.test()
+async def test_runtime_crc_settings(dut):
+    """The CRC registers: read back, then reprogram engine 0 to another 15-bit polynomial and start value and receive
+    a frame the model built with those settings; the same frame must fail with the default CRC."""
+    host = await start(dut)
+    await host.write(SEL, 0)
+    assert await host.read(CRC_WIDTH) == 15 and await host.read(CRC_POLY) == 0x99 and await host.read(CRC_POLY + 1) == 0x45
+    await host.write(SEL, 1)
+    assert await host.read(CRC_WIDTH) == 5 and await host.read(CRC_INIT) == 0x1F and await host.read(CRC_INVERT) == 1
+    await host.write(SEL, 0)
+    await host.load_program(0, "can_frame_rx_var")
+    await host.write(PIN_IN, 12)
+    await host.write(PER_LO, 8)
+
+    poly, init = 0x0805, 0x2AAA
+    body = [0] + [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1] + [0, 0, 0] + [0, 0, 0, 1] + [1, 0, 1, 1, 0, 0, 1, 1]   # SOF, ID, RTR IDE r0, DLC=1, one byte
+    crc = crc_generic(body, 15, poly, init)
+    bits = body + [(crc >> i) & 1 for i in range(14, -1, -1)]
+    wire = stuffed(bits)
+
+    async def receive():
+        driver = cocotb.start_soon(drive_bits(dut, wire, clocks_per_bit=64))
+        got = []
+        for _ in range(80):
+            if len(got) == 5:
+                break
+            if int(await host.read(FIFO_STATUS)) & 4:
+                await ClockCycles(dut.clk, 40)
+            else:
+                got.append(await host.read(RX))
+        await driver
+        return got
+
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
+    assert (await receive())[-1] & 1 == 0, "default CRC settings must reject a frame made with another polynomial"
+    await host.write(CTRL, 0)
+    await host.write(FIFO_CLEAR, 0)
+    await host.write(CRC_POLY, poly & 0xFF)
+    await host.write(CRC_POLY + 1, poly >> 8)
+    await host.write(CRC_INIT, init & 0xFF)
+    await host.write(CRC_INIT + 1, init >> 8)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
+    got = await receive()
+    assert got[-1] == 0x01, f"programmed CRC settings must accept the frame, got {[hex(v) for v in got]}"

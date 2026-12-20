@@ -2,33 +2,37 @@
 //
 // Feed the message bits in the order they go on the wire. The register shifts left; the bit that falls out of the
 // top is XORed with the incoming bit, and when that is 1 the polynomial is XORed in.
-//   CAN-15 : WIDTH 15, POLY 15'h4599, INIT 0       (message bits MSB first)
-//   USB-5  : WIDTH  5, POLY  5'h05,   INIT 5'h1F   (data bits LSB first; the register is sent inverted, MSB first)
-//   USB-16 : WIDTH 16, POLY 16'h8005, INIT 16'hFFFF (same convention)
+// Width (1..16), polynomial and start value are inputs, so the same hardware serves any CRC up to 16 bits:
+//   CAN-15 : width 15, poly 15'h4599, init 0       (message bits MSB first)
+//   USB-5  : width  5, poly  5'h05,   init 5'h1F   (data bits LSB first; the register is sent inverted, MSB first)
+//   USB-16 : width 16, poly 16'h8005, init 16'hFFFF (same convention)
 // To check a received frame, keep feeding bits through the CRC field too: a good frame leaves a fixed residue
 // in the register (0 for CAN; 5'b01100 for USB-5; 16'h800D for USB-16).
+// `poly` and `init` only use their low `width` bits. Change them only while no frame is in progress.
 `default_nettype none
-module crc_serial #(
-    parameter WIDTH = 15,
-    parameter [WIDTH-1:0] POLY = 15'h4599,
-    parameter [WIDTH-1:0] INIT = 15'h0000
-) (
-    input  wire             clk,
-    input  wire             rst_n,
-    input  wire             restart,   // reload INIT (start of a new frame)
-    input  wire             step,      // shift in bit_in
-    input  wire             drain,     // shift the register left without feedback (sends the CRC out, MSB first)
-    input  wire             bit_in,
-    output reg  [WIDTH-1:0] crc
+module crc_serial (
+    input  wire        clk,
+    input  wire        rst_n,
+    input  wire        restart,   // reload init (start of a new frame)
+    input  wire        step,      // shift in bit_in
+    input  wire        drain,     // shift the register left without feedback (sends the CRC out, MSB first)
+    input  wire        bit_in,
+    input  wire [4:0]  width,     // 1..16
+    input  wire [15:0] poly,
+    input  wire [15:0] init,
+    output reg  [15:0] crc
 );
-  wire feedback = crc[WIDTH-1] ^ bit_in;
+  wire [15:0] mask    = 16'hFFFF >> (5'd16 - width);        // the low `width` bits
+  wire        top     = crc[width - 5'd1];
+  wire        feedback = top ^ bit_in;
+  wire [15:0] shifted = {crc[14:0], 1'b0} & mask;
 
   always @(posedge clk) begin
     if (!rst_n || restart)
-      crc <= INIT;
+      crc <= init & mask;
     else if (drain)
-      crc <= {crc[WIDTH-2:0], 1'b0};
+      crc <= shifted;
     else if (step)
-      crc <= {crc[WIDTH-2:0], 1'b0} ^ (feedback ? POLY : {WIDTH{1'b0}});
+      crc <= shifted ^ (feedback ? (poly & mask) : 16'd0);
   end
 endmodule

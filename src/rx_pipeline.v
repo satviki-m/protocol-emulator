@@ -4,13 +4,9 @@
 //
 // Feed one received bit per `step`. `data_valid` says the bit is a real data/CRC bit (not a stuff bit).
 // While `crc_en` is 1 every valid bit, including the received CRC bits, goes through the CRC register; at the end
-// of a good frame the register holds CRC_RESIDUE (`crc_ok` = 1).
+// of a good frame the register holds crc_residue (`crc_ok` = 1).
 `default_nettype none
 module rx_pipeline #(
-    parameter CRC_WIDTH = 15,
-    parameter [CRC_WIDTH-1:0] CRC_POLY = 15'h4599,
-    parameter [CRC_WIDTH-1:0] CRC_INIT = 15'h0000,
-    parameter [CRC_WIDTH-1:0] CRC_RESIDUE = 15'h0000,
     parameter STUFF_LIMIT     = 5,
     parameter STUFF_ONLY_ONES = 0
 ) (
@@ -22,6 +18,10 @@ module rx_pipeline #(
     input  wire stuff_en,
     input  wire nrzi_en,
     input  wire crc_en,
+    input  wire [4:0]  crc_width,    // CRC settings (see crc_serial); crc_residue is what a good frame leaves in the register
+    input  wire [15:0] crc_poly,
+    input  wire [15:0] crc_init,
+    input  wire [15:0] crc_residue,
     output wire data_valid,
     output wire data_bit,
     output wire stuff_error,
@@ -44,9 +44,10 @@ module rx_pipeline #(
   assign stuff_error = error;
 
   // 3. CRC over every valid bit
-  wire [CRC_WIDTH-1:0] crc;
-  crc_serial #(.WIDTH(CRC_WIDTH), .POLY(CRC_POLY), .INIT(CRC_INIT)) crc_unit (
+  wire [15:0] crc;
+  crc_serial crc_unit (
       .clk(clk), .rst_n(rst_n), .restart(restart), .drain(1'b0),
-      .step(data_valid && crc_en), .bit_in(data_bit), .crc(crc));
-  assign crc_ok = (crc == CRC_RESIDUE);
+      .step(data_valid && crc_en), .bit_in(data_bit),
+      .width(crc_width), .poly(crc_poly), .init(crc_init), .crc(crc));
+  assign crc_ok = (crc == (crc_residue & (16'hFFFF >> (5'd16 - crc_width))));
 endmodule
