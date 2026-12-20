@@ -6,12 +6,20 @@ depth 8
 smtbmc z3
 
 [script]
+read_verilog -formal crc_serial.v
+read_verilog -formal stuff_tracker.v
+read_verilog -formal nrzi_encoder.v
+read_verilog -formal tx_pipeline.v
 read_verilog -formal engine_slice.v
 read_verilog -formal spi_proof.v
 prep -top spi_proof
 
 [files]
 ../common/engine_slice.v
+../../rtl/blocks/crc_serial.v
+../../rtl/blocks/stuff_tracker.v
+../../rtl/blocks/nrzi_encoder.v
+../../rtl/blocks/tx_pipeline.v
 spi_proof.v
 table.vh
 invariants.vh

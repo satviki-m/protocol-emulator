@@ -81,7 +81,7 @@ def simulate(order, states):
             elif ns["blk"] == 4:
                 sn["samples"] += 1
             if ns["ctr"] == 1:
-                sn["c0"] = 8
+                sn["c0"] = ns["cval"]
             elif ns["ctr"] == 2:
                 sn["c0"] = (sn["c0"] - 1) & 15
             elif ns["ctr"] == 3:

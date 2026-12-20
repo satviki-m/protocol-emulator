@@ -1,0 +1,46 @@
+// Check: USB low-speed token transmitter (programs/usb_ls_token_tx.sm) on the real engine RTL + tx_pipeline.
+// The expected line level for every bit time comes from sw/model/usb_token.py (written from the USB rules, not from
+// the RTL or the program). The host offers the 4 bytes in order; every cycle is a tick.
+// Checked, for the given token: every bit time is exactly 8 ticks apart, the level after bit n equals the model's
+// level n (SYNC, PID, data, CRC5, stuff bits, NRZI), nothing extra is sent, and the line is back to idle (J) at the end.
+// This is a test on concrete vectors (bounded model check), not a proof for all tokens.
+`default_nettype none
+`include "table.vh"
+`include "vector.vh"
+module usb_token_proof (input wire clk, input wire rst_n);
+  reg first = 1'b1;  always @(posedge clk) first <= 1'b0;
+  always @* if (first) assume (!rst_n); else assume (rst_n);
+
+  reg [2:0] npop = 3'd0;
+  wire [7:0] tx_data = HOST_BYTES[31 - 8*npop -: 8];
+  wire pop, bit_sent, rx_push, line, sck, cs_n;
+  wire [7:0] rx_data, sh_o, rx_o;
+  wire [ABITS-1:0] state;  wire [3:0] c0;  wire [4:0] dw;
+
+  engine_slice #(.ABITS(ABITS), .CRC_WIDTH(5), .CRC_POLY(5'h05), .CRC_INIT(5'h1F), .CRC_INVERT(1),
+                 .STUFF_LIMIT(6), .STUFF_ONLY_ONES(1), .STUFF_EN(1), .NRZI_EN(1)) dut (
+      .clk(clk), .rst_n(rst_n), .tick(1'b1), .tbl(TABLE), .tx_valid(npop < 3'd4), .tx_data(tx_data), .miso(1'b1),
+      .pop(pop), .bit_sent(bit_sent), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .cs_n(cs_n),
+      .state(state), .c0(c0), .dwell_o(dw), .sh_o(sh_o), .rx_o(rx_o));
+
+  reg [7:0] n = 8'd0;          // bit times sent so far
+  reg [7:0] g = 8'd0;          // cycles since the last one
+  reg [9:0] cyc = 10'd0;
+  always @(posedge clk) if (rst_n) begin
+    cyc <= cyc + 10'd1;
+    if (pop) npop <= npop + 3'd1;
+    if (bit_sent) begin n <= n + 8'd1; g <= 8'd0; end else if (g != 8'hFF) g <= g + 8'd1;
+  end
+
+  always @* if (!first && rst_n) begin
+    if (bit_sent) assert (n < NBITS);                          // nothing extra is sent
+    if (bit_sent && n != 0) assert (g == 8'd7);                // bit times are 8 ticks apart
+    if (n != 0 && !(n == NBITS && g >= 8'd8)) assert (line == EXPECT[n - 1]);   // the level held until the next bit time (or the idle return after the last)
+    if (npop > 4) assert (0);                                  // a token needs exactly 4 host bytes
+    if (cyc == 10'd300) begin
+      assert (n == NBITS);                                     // the whole frame was sent
+      assert (line == 1'b1 && state == 0);                     // and the line is back to idle
+    end
+  end
+  always @* if (!first) cover (n == NBITS);
+endmodule

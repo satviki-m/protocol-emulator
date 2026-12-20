@@ -9,14 +9,17 @@ Word layout (LSB first), AW = 4 + ABITS. Must match formal/uart_tx/engine_slice.
   arc0, arc1, arc2        each AW bits = {cond[3:0], next[ABITS-1:0]}; arc2's cond is ignored
   ctr_op  [2]  0 none, 1 load 8, 2 dec, 3 inc
   pin_act [6]  line[1:0], sck[3:2], cs[5:4]; each 0 hold, 1 low, 2 high
-  blk_op  [3]  0 none, 1 pull, 2 shift_out (LSB first), 3 shift_out_msb, 4 sample (MISO into rx), 5 push (rx to host)
+  blk_op  [4]  0 none, 1 pull, 2 shift_out (LSB first), 3 shift_out_msb, 4 sample (MISO into rx), 5 push (rx to host),
+               8 send_raw, 9 send_data, 10 send_crc, 11 send_stuff  (through the CRC / stuffing / NRZI pipeline)
   dwell   [5]
+  ctr_val [4]  value loaded by `c0 = N` (ctr_op 1)
 """
 import re
 import sys
 
-CONDS = {"always": 0, "c0_zero": 1, "tx_nonempty": 2, "never": 3, "rx_lsb": 4, "arb_lost": 5}
-BLK = {"pull": 1, "shift_out": 2, "shift_out_msb": 3, "sample": 4, "push": 5}
+CONDS = {"always": 0, "c0_zero": 1, "tx_nonempty": 2, "never": 3, "rx_lsb": 4, "arb_lost": 5, "stuff_due": 6}
+BLK = {"pull": 1, "shift_out": 2, "shift_out_msb": 3, "sample": 4, "push": 5,
+       "send_raw": 8, "send_data": 9, "send_crc": 10, "send_stuff": 11}
 
 
 class CompileError(Exception):
@@ -30,7 +33,7 @@ def parse(text):
         name, body = raw
         if name in states:
             raise CompileError(f"duplicate state {name}")
-        st = dict(dwell=0, pin=0, blk=0, ctr=0, arcs=[], default=None)
+        st = dict(dwell=0, pin=0, blk=0, ctr=0, cval=0, arcs=[], default=None)
         for item in [i.strip() for i in body.split(";") if i.strip()]:
             if m := re.fullmatch(r"dwell\s+(\d+)", item):
                 st["dwell"] = int(m.group(1))
@@ -43,8 +46,11 @@ def parse(text):
                     st["pin"] |= (1 if m.group(2) == "0" else 2) << sh
             elif item in BLK:
                 st["blk"] = BLK[item]
-            elif re.fullmatch(r"c0\s*=\s*8", item):
+            elif m := re.fullmatch(r"c0\s*=\s*(\d+)", item):
+                if int(m.group(1)) > 15:
+                    raise CompileError(f"{name}: counter value {m.group(1)} does not fit in 4 bits")
                 st["ctr"] = 1
+                st["cval"] = int(m.group(1))
             elif item == "c0--":
                 st["ctr"] = 2
             elif item == "c0++":
@@ -99,7 +105,7 @@ def encode(order, states, abits):
     aw = 4 + abits
     idx = {n: i for i, n in enumerate(order)}
     base = 3 * aw
-    width = base + 16
+    width = base + 21
     words = []
     for n in order:
         st = states[n]
@@ -111,7 +117,8 @@ def encode(order, states, abits):
         w |= st["ctr"] << base
         w |= st["pin"] << (base + 2)
         w |= st["blk"] << (base + 8)
-        w |= st["dwell"] << (base + 11)
+        w |= st["dwell"] << (base + 12)
+        w |= st["cval"] << (base + 17)
         words.append(w)
     return width, words
 

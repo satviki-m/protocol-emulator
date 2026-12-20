@@ -45,3 +45,8 @@ formal/blocks/nrzi/
 formal/blocks/crc_vectors/
 formal/blocks/frame_usb5/
 formal/blocks/frame_can/
+formal/usb_token/table.vh
+formal/usb_token/vector.vh
+formal/usb_token/usb_token/
+formal/usb_token/*.log
+formal/usb_token/*.sby

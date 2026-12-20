@@ -1,0 +1,44 @@
+# USB low-speed TOKEN packet transmitter (SYNC, PID, 7-bit address + 4-bit endpoint, CRC5), through the
+# CRC / bit-stuffing / NRZI pipeline. Bit time = 8 ticks. The host sends 4 bytes, each bit-reversed (the wire is
+# LSB first, send_* ops are MSB first):  SYNC byte, PID byte, first 8 of the 11 address/endpoint bits,
+# then the last 3 of them in the top of the fourth byte (the other 5 bits of it are not used).
+# Not modelled yet: the EOP (SE0 SE0 J) after the CRC; the line simply returns to idle (J) in state END.
+# Requires the engine pipeline configured with: CRC-5 (poly 05, init 1F, inverted), stuffing limit 6 on ones, NRZI on.
+# Each phase is: FIRST bit (loads the counter), then a loop; after every bit the program asks the stuffer whether a
+# stuff bit is due (stuff_due) and, if so, sends it in the phase's *_S state before carrying on.
+program usb_ls_token_tx
+  state IDLE  { dwell 0; pins line=1;
+                on tx_nonempty -> PULL;  else -> IDLE }
+  state PULL  { dwell 0; pull;
+                else -> SYNC1 }
+
+  state SYNC1 { dwell 7; send_raw; c0 = 7;
+                on stuff_due -> SYNC_S;  else -> SYNC }
+  state SYNC  { dwell 7; send_raw; c0--;
+                on stuff_due -> SYNC_S;  on c0_zero -> PID1;  else -> SYNC }
+  state SYNC_S{ dwell 7; send_stuff;
+                on c0_zero -> PID1;  else -> SYNC }
+
+  state PID1  { dwell 7; send_raw; c0 = 7;
+                on stuff_due -> PID_S;  else -> PID }
+  state PID   { dwell 7; send_raw; c0--;
+                on stuff_due -> PID_S;  on c0_zero -> DAT1;  else -> PID }
+  state PID_S { dwell 7; send_stuff;
+                on c0_zero -> DAT1;  else -> PID }
+
+  state DAT1  { dwell 7; send_data; c0 = 10;
+                on stuff_due -> DAT_S;  else -> DAT }
+  state DAT   { dwell 7; send_data; c0--;
+                on stuff_due -> DAT_S;  on c0_zero -> CRC1;  else -> DAT }
+  state DAT_S { dwell 7; send_stuff;
+                on c0_zero -> CRC1;  else -> DAT }
+
+  state CRC1  { dwell 7; send_crc; c0 = 4;
+                on stuff_due -> CRC_S;  else -> CRC }
+  state CRC   { dwell 7; send_crc; c0--;
+                on stuff_due -> CRC_S;  on c0_zero -> END;  else -> CRC }
+  state CRC_S { dwell 7; send_stuff;
+                on c0_zero -> END;  else -> CRC }
+
+  state END   { dwell 7; pins line=1;
+                else -> IDLE }
