@@ -36,3 +36,10 @@ formal/i2c_arb/invariants.vh
 formal/i2c_arb/i2c_arb_prove/
 formal/i2c_arb/i2c_arb_cover/
 formal/i2c_arb/*.log
+formal/blocks/*.sby
+formal/blocks/stuff_can/
+formal/blocks/stuff_usb/
+formal/blocks/destuff_can/
+formal/blocks/destuff_usb/
+formal/blocks/nrzi/
+formal/blocks/crc_vectors/

@@ -534,6 +534,13 @@ where needed, the real Tiny Tapeout/LibreLane flow.
   are rejected, and mutation testing exposed a spec gap (a monitor must require that results are delivered, not only check
   them when they are). I2C needs 11 states / 40-bit words. See the I2C section of
   [`experiments/E9-proof-feasibility.md`](experiments/E9-proof-feasibility.md).
+* **First stream blocks for CAN and USB low-speed** (`rtl/blocks/`, plain readable Verilog, checks in `formal/blocks/`):
+  bit stuffer/destuffer (one shared `stuff_tracker`; CAN limit 5 both values, USB limit 6 ones only), NRZI
+  encoder/decoder, bit-serial CRC. Proved by induction: the wire never carries a run longer than the limit, tx to rx
+  round trip returns exactly the data with no error, the destuffer flags a stuffing violation on exactly the right
+  steps, NRZI decode(encode(x)) = x. The CRC is only *tested* (BMC against the published check values for
+  CRC-15/CAN, CRC-5/USB, CRC-16/USB), not proved. Seven block mutants are rejected. Not yet done: wiring the blocks
+  into the engine, CAN/USB programs, edge resync, arbitration timing.
 
 Optimization techniques to apply:
 

@@ -28,6 +28,8 @@ jobs:
         run: sh formal/spi_master/run.sh sby
       - name: I2C master program proof (branching)
         run: sh formal/i2c_master/run.sh sby
+      - name: Stream blocks (stuffing, NRZI, CRC check values)
+        run: sh formal/blocks/run.sh sby
       - name: Proofs fail on a broken program (mutation smoke test)
         run: |
           set -e
