@@ -1,0 +1,58 @@
+// tx_pipeline: everything between "the next bit of the frame" and "the level on the wire", for one transmitter.
+//
+//   data bit --> [CRC] --> [bit stuffing] --> [NRZI] --> line level
+//
+// The engine sends one bit per `send` pulse and says what kind of bit it is:
+//   KIND_RAW   a bit that is not part of the CRC (for example a USB SYNC pattern)
+//   KIND_DATA  a bit that is part of the CRC (the CRC register absorbs it)
+//   KIND_CRC   the next bit of the CRC register, MSB first (inverted if CRC_INVERT, as USB does)
+//   KIND_STUFF the stuff bit the stuffer asked for (the program sends this when `stuff_due` is 1)
+// `stuff_due` is a condition the program branches on: when it is 1 the next bit must be KIND_STUFF.
+// Stuffing and NRZI can be switched off with `stuff_en` / `nrzi_en`, so one pipeline serves UART-like and CAN/USB-like frames.
+`default_nettype none
+module tx_pipeline #(
+    parameter CRC_WIDTH = 15,
+    parameter [CRC_WIDTH-1:0] CRC_POLY = 15'h4599,
+    parameter [CRC_WIDTH-1:0] CRC_INIT = 15'h0000,
+    parameter CRC_INVERT      = 0,
+    parameter STUFF_LIMIT     = 5,
+    parameter STUFF_ONLY_ONES = 0
+) (
+    input  wire       clk,
+    input  wire       rst_n,
+    input  wire       restart,      // start of a frame: CRC, stuffer and NRZI forget everything
+    input  wire       send,         // send one bit this cycle
+    input  wire [1:0] kind,         // see KIND_* below
+    input  wire       data_bit,     // the bit, for KIND_RAW and KIND_DATA
+    input  wire       stuff_en,
+    input  wire       nrzi_en,
+    output wire       level,        // line level for this bit time
+    output wire       stuff_due     // the next bit must be KIND_STUFF
+);
+  localparam [1:0] KIND_RAW = 2'd0, KIND_DATA = 2'd1, KIND_CRC = 2'd2, KIND_STUFF = 2'd3;
+
+  wire [CRC_WIDTH-1:0] crc;
+  wire stuff_bit, due;
+  wire [3:0] unused_run;  wire unused_last;
+
+  // 1. which bit goes on the wire (before NRZI)
+  wire crc_out_bit = crc[CRC_WIDTH-1] ^ (CRC_INVERT != 0);
+  wire wire_bit    = (kind == KIND_CRC)   ? crc_out_bit :
+                     (kind == KIND_STUFF) ? stuff_bit   : data_bit;
+
+  // 2. the CRC absorbs data bits, or shifts out while its own bits are sent
+  crc_serial #(.WIDTH(CRC_WIDTH), .POLY(CRC_POLY), .INIT(CRC_INIT)) crc_unit (
+      .clk(clk), .rst_n(rst_n), .restart(restart),
+      .step(send && kind == KIND_DATA), .drain(send && kind == KIND_CRC), .bit_in(data_bit), .crc(crc));
+
+  // 3. the stuffer watches every bit that goes on the wire
+  stuff_tracker #(.LIMIT(STUFF_LIMIT), .ONLY_ONES(STUFF_ONLY_ONES)) stuffer (
+      .clk(clk), .rst_n(rst_n), .restart(restart), .step(send && stuff_en), .wire_bit(wire_bit),
+      .stuff_due(due), .stuff_bit(stuff_bit), .run_count(unused_run), .last_bit(unused_last));
+  assign stuff_due = stuff_en && due;
+
+  // 4. NRZI turns the bit into a line level
+  wire nrzi_level, nrzi_prev;
+  nrzi_encoder nrzi (.clk(clk), .rst_n(rst_n && !restart), .step(send), .data_in(wire_bit), .level(nrzi_level), .previous_level(nrzi_prev));
+  assign level = nrzi_en ? nrzi_level : wire_bit;
+endmodule

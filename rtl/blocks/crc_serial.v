@@ -17,6 +17,7 @@ module crc_serial #(
     input  wire             rst_n,
     input  wire             restart,   // reload INIT (start of a new frame)
     input  wire             step,      // shift in bit_in
+    input  wire             drain,     // shift the register left without feedback (sends the CRC out, MSB first)
     input  wire             bit_in,
     output reg  [WIDTH-1:0] crc
 );
@@ -25,6 +26,8 @@ module crc_serial #(
   always @(posedge clk) begin
     if (!rst_n || restart)
       crc <= INIT;
+    else if (drain)
+      crc <= {crc[WIDTH-2:0], 1'b0};
     else if (step)
       crc <= {crc[WIDTH-2:0], 1'b0} ^ (feedback ? POLY : {WIDTH{1'b0}});
   end

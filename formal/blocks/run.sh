@@ -19,4 +19,7 @@ run stuff_usb    stuff_proof "-set LIMIT 6 -set ONLY_ONES 1" prove 6 stuff_proof
 run destuff_can  destuff_proof "-set LIMIT 5 -set ONLY_ONES 0" prove 6 destuff_proof.v $B/stuff_tracker.v $B/bit_destuffer.v
 run destuff_usb  destuff_proof "-set LIMIT 6 -set ONLY_ONES 1" prove 6 destuff_proof.v $B/stuff_tracker.v $B/bit_destuffer.v
 run nrzi         nrzi_proof  ""                              prove 4 nrzi_proof.v $B/nrzi_encoder.v $B/nrzi_decoder.v
+PIPES="$B/crc_serial.v $B/stuff_tracker.v $B/bit_stuffer.v $B/bit_destuffer.v $B/nrzi_encoder.v $B/nrzi_decoder.v $B/tx_pipeline.v $B/rx_pipeline.v"
+run frame_usb5  frame_proof "-set M 11 -set CW 5 -set POLY 5 -set INIT 31 -set RESIDUE 12 -set INVERT 1 -set LIMIT 6 -set ONLY_ONES 1 -set NRZI 1" bmc 26 frame_proof.v $PIPES
+run frame_can   frame_proof "-set M 12 -set CW 15 -set POLY 17817 -set INIT 0 -set RESIDUE 0 -set INVERT 0 -set LIMIT 5 -set ONLY_ONES 0 -set NRZI 0" bmc 36 frame_proof.v $PIPES
 run crc_vectors  crc_vectors ""                              bmc 76 crc_vectors.v $B/crc_serial.v

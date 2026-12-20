@@ -15,9 +15,9 @@ module crc_vectors (input wire clk);
   wire rst_n = !first;
 
   wire [14:0] can_crc;  wire [4:0] usb5_crc;  wire [15:0] usb16_crc;
-  crc_serial #(15, 15'h4599, 15'h0000) can   (.clk(clk), .rst_n(rst_n), .restart(1'b0), .step(feeding), .bit_in(bit_msb), .crc(can_crc));
-  crc_serial #(5,  5'h05,    5'h1F)    usb5  (.clk(clk), .rst_n(rst_n), .restart(1'b0), .step(feeding), .bit_in(bit_lsb), .crc(usb5_crc));
-  crc_serial #(16, 16'h8005, 16'hFFFF) usb16 (.clk(clk), .rst_n(rst_n), .restart(1'b0), .step(feeding), .bit_in(bit_lsb), .crc(usb16_crc));
+  crc_serial #(15, 15'h4599, 15'h0000) can   (.clk(clk), .rst_n(rst_n), .restart(1'b0), .drain(1'b0), .step(feeding), .bit_in(bit_msb), .crc(can_crc));
+  crc_serial #(5,  5'h05,    5'h1F)    usb5  (.clk(clk), .rst_n(rst_n), .restart(1'b0), .drain(1'b0), .step(feeding), .bit_in(bit_lsb), .crc(usb5_crc));
+  crc_serial #(16, 16'h8005, 16'hFFFF) usb16 (.clk(clk), .rst_n(rst_n), .restart(1'b0), .drain(1'b0), .step(feeding), .bit_in(bit_lsb), .crc(usb16_crc));
 
   function [4:0]  rev5 (input [4:0] v);  integer i; begin for (i = 0; i < 5; i = i + 1)  rev5[i]  = v[4 - i];  end endfunction
   function [15:0] rev16(input [15:0] v); integer i; begin for (i = 0; i < 16; i = i + 1) rev16[i] = v[15 - i]; end endfunction

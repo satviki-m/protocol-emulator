@@ -539,7 +539,10 @@ where needed, the real Tiny Tapeout/LibreLane flow.
   encoder/decoder, bit-serial CRC. Proved by induction: the wire never carries a run longer than the limit, tx to rx
   round trip returns exactly the data with no error, the destuffer flags a stuffing violation on exactly the right
   steps, NRZI decode(encode(x)) = x. The CRC is only *tested* (BMC against the published check values for
-  CRC-15/CAN, CRC-5/USB, CRC-16/USB), not proved. Seven block mutants are rejected. Not yet done: wiring the blocks
+  CRC-15/CAN, CRC-5/USB, CRC-16/USB), not proved. Seven block mutants are rejected. `tx_pipeline` / `rx_pipeline` chain
+  CRC, stuffing and NRZI behind one small interface (the program sends a RAW / DATA / CRC / STUFF bit and branches on
+  `stuff_due`). Bounded exhaustive check (BMC, every data stream): an 11-bit USB frame with CRC-5 and a 12-bit CAN frame
+  with CRC-15 come back as the same data, no stuffing error, good CRC residue. Not yet done: wiring the pipeline
   into the engine, CAN/USB programs, edge resync, arbitration timing.
 
 Optimization techniques to apply:
