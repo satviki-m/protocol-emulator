@@ -516,6 +516,12 @@ where needed, the real Tiny Tapeout/LibreLane flow.
   [`experiments/E9-proof-feasibility.md`](experiments/E9-proof-feasibility.md). Stream blocks and program proofs
   are still to be tested.
 
+* **Level 3 slice: a UART TX program proof works on the real RTL.** `programs/uart_tx.sm` is compiled by
+  `sw/compiler/smc.py` (with graph checks) and proved against a wire-level spec monitor for every byte sequence and tick
+  pattern; mutation and cover checks confirm it is not vacuous. The cost: frame-long properties need strengthening
+  invariants tied to the monitor position, which must be **generated automatically** from the table before I2C/CAN.
+  See the second half of [`experiments/E9-proof-feasibility.md`](experiments/E9-proof-feasibility.md).
+
 Optimization techniques to apply:
 
 * **Area**: palette indirection for pin actions; single shared table write port;
