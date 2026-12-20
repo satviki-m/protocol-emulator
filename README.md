@@ -1,13 +1,22 @@
 # Protocol Emulator ASIC
 
-A reprogrammable, multi-engine protocol emulator for the
+A reprogrammable protocol emulator for the
 [Jane Street ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/)
 (IHP 130 nm CMOS5L via Tiny Tapeout, 8x4 tiles, deadline **2027-01-18 23:59 AoE**).
 
-> **Status: design phase.** This README is the implementation roadmap and the
-> living design spec. No RTL yet. Everything marked *(est.)* is an estimate
-> that Phase 0 must replace with synthesis numbers. Everything marked *(open)*
-> is a decision that an experiment in section 9 will close.
+**The idea in one paragraph.** A protocol is a finite flowchart plus some bit-level
+plumbing. Each engine on the chip is an *extended state machine* (a table of
+states, timed dwells, conditional arcs and two small counters) wired to a
+*toolkit of stream blocks* (line coder, bit-stuffer, edge resync, CRC, bus
+arbitration compare). Inventing a protocol means writing a state table, not
+Verilog. Because a program is a finite graph and the hardware is small and
+regular, **we can formally prove the chip correct for every possible table, and
+prove each shipped protocol correct against its spec**. Verification is the
+spine of this project, not a late phase.
+
+> **Status: design phase.** This README is the roadmap and living spec. There is
+> no RTL yet. *(est.)* marks an estimate that an experiment must replace with a
+> measured number. *(open)* marks a decision an experiment will close.
 
 ---
 
@@ -16,479 +25,650 @@ A reprogrammable, multi-engine protocol emulator for the
 1. [Goals and how we are judged](#1-goals-and-how-we-are-judged)
 2. [Hard constraints](#2-hard-constraints)
 3. [Architecture overview](#3-architecture-overview)
-4. [Engine microarchitecture](#4-engine-microarchitecture)
-5. [Instruction set (draft v0)](#5-instruction-set-draft-v0)
-6. [Timing model](#6-timing-model)
-7. [Host interface, memory map, pins](#7-host-interface-memory-map-pins)
-8. [Differentiators](#8-differentiators)
-9. [Optimization plan (done *before* implementation)](#9-optimization-plan-done-before-implementation)
-10. [Area budget](#10-area-budget)
-11. [Software stack](#11-software-stack)
-12. [Verification plan](#12-verification-plan)
-13. [Repo layout](#13-repo-layout)
-14. [Schedule](#14-schedule)
-15. [Risks](#15-risks)
-16. [Open questions](#16-open-questions)
-17. [Submission checklist](#17-submission-checklist)
+4. [The engine: an extended state machine](#4-the-engine-an-extended-state-machine)
+5. [The stream-block toolkit](#5-the-stream-block-toolkit)
+6. [Writing a protocol](#6-writing-a-protocol)
+7. [Timing model](#7-timing-model)
+8. [Host interface, memory map, pins](#8-host-interface-memory-map-pins)
+9. [Verification and formal proof plan](#9-verification-and-formal-proof-plan)
+10. [Protocol coverage matrix and concurrency](#10-protocol-coverage-matrix-and-concurrency)
+11. [Optimization plan (done before implementation)](#11-optimization-plan-done-before-implementation)
+12. [Area budget](#12-area-budget)
+13. [Software stack](#13-software-stack)
+14. [Repo layout](#14-repo-layout)
+15. [Schedule and phase gates](#15-schedule-and-phase-gates)
+16. [Risks](#16-risks)
+17. [Open questions](#17-open-questions)
+18. [Submission checklist](#18-submission-checklist)
 
 ---
 
 ## 1. Goals and how we are judged
 
 The organizers say flexibility is the main criterion: *can the chip be
-reprogrammed to speak a protocol it was not designed for?* After that: which
+reprogrammed to support a protocol it was not designed for?* After that: which
 protocols are demonstrated, what is unique about the architecture, how it was
-designed and verified, and how good the write-up is. A smaller feature set with
-a strong architecture and verification story is explicitly competitive.
+designed and verified, and the quality of the write-up. Fewer protocols with a
+strong architecture and verification approach is explicitly competitive.
+
+Our bet: **the most verifiable design wins on the criteria that are hardest to
+fake** (verification, architecture, write-up) while still being genuinely
+reprogrammable.
 
 | Tier | Goal | Why |
 |------|------|-----|
-| **Must** | UART, SPI (modes 0-3), I2C (100/400 kHz) as *assembly programs* on a generic core, with assembler, host loader, tests | The baseline of the challenge |
-| **Must** | Clean Tiny Tapeout flow + precheck at 8x4, gate-level sim passing, written architecture/ISA/verification docs | Submission requirements |
-| **Should** | Multiple concurrent engines (full-duplex UART, SPI + I2C at once), controller *and* target roles | Called out as a plus |
-| **Should** | Hardware assists that make USB-LS and 10BASE-T feasible: line coders, bit-stuffing, CRC, edge resync | "The more protocol work the chip does itself, the better" |
-| **Stretch** | Low-speed USB and 10 Mbit Ethernet demos; logic-analyzer/sniffer mode | Stretch goals / reverse-engineering use case |
-| **Stretch** | Other protocols: 1-Wire, JTAG/SWD, PS/2, CAN | Show of flexibility |
-
-Guiding principle: **a PIO-class core, done well, plus a few cheap hardware
-assists, with a verification story better than anyone else's.** We do not build
-a fixed UART/SPI/I2C block anywhere.
+| **Must** | UART, SPI (modes 0-3), I2C (100/400 kHz) as *state tables* on a generic engine, with compiler, host loader, tests | Baseline of the challenge |
+| **Must** | Chip-level formal proofs that hold for *any* table (section 9) | Our core differentiator |
+| **Must** | Program-level proofs for every shipped protocol table | Our core differentiator |
+| **Must** | Clean Tiny Tapeout flow, precheck, gate-level sim; architecture and verification docs | Submission requirements |
+| **Should** | Concurrent engines (full-duplex UART, SPI + I2C at once); controller and target roles | Called out as a plus |
+| **Should** | CAN and USB low-speed (they share bit-stuffing, CRC, resync) | Shows the toolkit generalizes |
+| **Stretch** | 10BASE-T Ethernet, 1-Wire, WS2812, JTAG/SWD, PS/2, sniffer mode, one invented demo protocol | Breadth |
+| **Not planned** | USB full-speed (12 Mbit: 5 clocks per bit, no margin at 60 MHz) | Only if timing experiments say it works |
 
 ## 2. Hard constraints
 
 | Item | Value | Source / note |
 |------|-------|---------------|
-| Process | IHP 130 nm CMOS5L (sg13g2), 1.2 V | Tiny Tapeout IHP Verilog template, `main` branch |
-| Area | 8x4 tiles = 32 tiles, ~202 x 155 um each, ~1.0 mm2 nominal | Organizers suggest ~1K logic cells per tile (~32K cells) |
-| Pins | 8 in (`ui_in`), 8 out (`uo_out`), 8 bidir (`uio`) + `clk`, `rst_n` | No analog pads; 3.3 V I/O on the board, 1.2 V core |
-| Clock | 60 MHz from RP2350 (confirmed OK), +/- crystal error (~92 ppm measured on one board) | No PLL assumed; optional external oscillator |
-| Pad/mux delay | ~10 ns round trip, ~66 MHz max output (estimates, no silicon yet) | I/O at full 60 MHz is the ceiling |
-| State | Lost when deselected; flops are not zero at power-up | Need reset path and fast program reload |
-| Flow | Tiny Tapeout RTL-to-GDS + precheck; local hardening allowed only via the custom GDS action (6 h CI limit) | Do not use our own flow |
-| Submission | Public repo: RTL, tests, passing GDS/precheck, ISA docs, assembler + examples, verification write-up (incl. AI usage) | |
+| Process | IHP 130 nm CMOS5L (sg13g2), 1.2 V core | Tiny Tapeout IHP Verilog template, `main` branch |
+| Area | 8x4 tiles = 32 tiles of ~202 x 155 um, ~1.0 mm2 nominal | Organizers suggest ~1K logic cells per tile (~32K cells) |
+| Pins | 8 in (`ui_in`), 8 out (`uo_out`), 8 bidir (`uio`) + `clk`, `rst_n` | Digital only; 3.3 V I/O on the board |
+| Clock | 60 MHz from the RP2350 (confirmed OK); crystal error ~92 ppm on one measured board | No PLL assumed; an external oscillator is possible for tight-tolerance protocols |
+| Pad/mux delay | ~10 ns round trip, ~66 MHz max output (estimates, no silicon yet) | Ceiling on I/O speed |
+| State | Lost when deselected; flops do not power up to 0 | Reset path and fast reload are mandatory |
+| Flow | Tiny Tapeout RTL-to-GDS plus precheck. Local hardening only via the custom GDS action (CI limit is 6 h) | Do not use our own flow |
+| Submission | Public repo: RTL, tests, passing GDS/precheck, architecture + ISA-equivalent docs, toolchain + examples, verification write-up (including AI usage) | |
 
 ## 3. Architecture overview
 
-N identical, deterministic **protocol engines** (default N=4, *open*) share one
-host interface, one instruction memory, and a pin matrix. Each engine runs a
-tiny program at one instruction per *tick*, where a tick is a programmable
-divide of the 60 MHz clock. Cross-engine flags let engines cooperate.
+N identical **engines** (default 4, *open*) share a host interface, a table
+memory, a pin matrix, and a set of IRQ flags. Each engine is an extended state
+machine that drives a private set of stream blocks.
 
 ```mermaid
 flowchart LR
     subgraph HOST["Demo board: RP2350 (MicroPython)"]
-        H1["loader.py<br/>assembler output .hex"]
-        H2["driver API<br/>send/recv bytes"]
+        H1["loader: compiled tables"]
+        H2["driver API: write/read bytes, status"]
     end
 
     subgraph CHIP["ASIC (8x4 tiles)"]
-        SPIS["Host SPI slave<br/>(CDC synchronizers)"]
-        REGS["Register file / memory map<br/>config, status, FIFO access"]
-        IMEM["Instruction memory<br/>128 x 16b (open: flops/latch/SRAM)"]
+        SPIS["Host SPI slave<br/>(2-FF synchronizers)"]
+        REGS["Register file / memory map"]
+        TMEM["Table memory<br/>states x ~48 b<br/>(open: flops / latch / SRAM)"]
         subgraph ENG["Engines 0..N-1"]
-            E0["Engine 0"]
+            E0["Engine 0<br/>EFSM + blocks"]
             E1["Engine 1"]
             E2["Engine 2"]
             E3["Engine 3"]
         end
-        FLAGS["Shared IRQ/sync flags (8)"]
-        PINMUX["Pin matrix<br/>per-engine OUT/SET/SIDE/IN groups,<br/>OE control, priority resolve"]
+        FLAGS["Shared flags (8)<br/>cross-engine sync"]
+        PINMUX["Pin matrix<br/>per-engine pin groups + OE"]
     end
 
-    PADS["24 digital pins<br/>(ui_in / uo_out / uio)"]
+    PADS["19 protocol pins<br/>(ui_in / uo_out / uio)"]
 
-    H1 -- "program words" --> SPIS
-    H2 -- "TX/RX bytes, status" --> SPIS
+    H1 -- "table words" --> SPIS
+    H2 -- "TX/RX bytes" --> SPIS
     SPIS <--> REGS
-    REGS -- "write port" --> IMEM
-    REGS <-- "TX/RX FIFOs, config" --> ENG
-    IMEM -- "fetch ports" --> ENG
+    REGS -- "write port" --> TMEM
+    REGS <-- "FIFOs, config, status" --> ENG
+    TMEM -- "state word read" --> ENG
     ENG <--> FLAGS
-    ENG -- "pin out/oe/in" --> PINMUX
+    ENG -- "pin out / oe / in" --> PINMUX
     PINMUX <--> PADS
-    REGS -- "irq to host" --> SPIS
+    REGS -- "IRQ" --> SPIS
 ```
 
-Design choices already made (with rationale):
+Design principles, in priority order:
 
-* **Parallel engines, not a barrel processor.** 10BASE-T needs a pin edge every
-  3 clocks (20 MHz half-bit rate); a 4-way barrel at 60 MHz gives each engine
-  15 MIPS, which kills the stretch goals. Parallel engines are also easier to
-  reason about and verify.
-* **PIO-style ISA, not a general CPU.** No ALU, no multiplier, no caches. Pin
-  I/O, shifting, counting, and timing are first-class instructions.
-* **Delay baked into instructions + per-engine clock divider.** Removes NOPs and
-  makes slow protocols cost the same program size as fast ones.
-* **Everything parameterized** (engine count, IMEM depth, FIFO depth, shift
-  widths) so the area experiments in section 9 are parameter sweeps, not rewrites.
+1. **Provable first.** Every architectural choice is checked against: *can we
+   state this as a property a solver can prove for all inputs?* If not, we
+   simplify it.
+2. **Deterministic by construction.** Every state always has a successor; there
+   are no jumps to computed addresses and no data-dependent fetch.
+3. **Time is first-class.** Each state has an explicit dwell, so timing is
+   exact and checkable, not an emergent property of instruction counts.
+4. **Generic control, specific assists.** The state machine knows nothing about
+   UART or CAN. The stream blocks are the smallest set of bit-level transforms
+   that link-layer protocols need.
+5. **Parameterized everything** (engines, states, counter widths, FIFO depth)
+   so area experiments are parameter sweeps, not rewrites.
 
-## 4. Engine microarchitecture
+## 4. The engine: an extended state machine
+
+"Extended" means the flowchart has a few small registers (counters) that
+conditions can read and actions can write. That avoids the state explosion of a
+plain FSM (no need for 8 copies of a state to count 8 bits) while staying finite
+and model-checkable.
 
 ```mermaid
 flowchart TB
-    subgraph TICK["Tick generator"]
-        DIV["Clock divider<br/>12.4 fixed-point<br/>(per engine)"]
-        DLY["Delay counter<br/>(5 b, from instruction)"]
+    subgraph CTRL["Control"]
+        TICK["Tick generator<br/>12.4 fixed-point divider<br/>(per engine)"]
+        STATE["State register S"]
+        WORD["Current state word<br/>(read from table)"]
+        DWELL["Dwell counter"]
+        ARCS["Arc evaluator<br/>priority-ordered,<br/>last arc is default"]
     end
 
-    IMEMP["IMEM read port"] --> IR["Instruction register<br/>+ decoder"]
-    PC["PC (7 b)<br/>wrap top/bottom regs"] --> IMEMP
-    IR --> PC
-
-    subgraph DP["Datapath"]
-        X["X (16 b)"]
-        Y["Y (16 b)"]
-        OSR["OSR 16 b<br/>shift dir, autopull thr."]
-        ISR["ISR 16 b<br/>shift dir, autopush thr."]
-        CNT["Shift counters"]
-        CRC["CRC/LFSR unit<br/>(programmable poly)"]
-        COND["Condition logic<br/>X==0, Y==0, X!=Y, pin, OSR empty"]
+    subgraph CNT["Extended registers"]
+        C0["Counter C0 (16 b)"]
+        C1["Counter C1 (8 b)"]
     end
 
-    TXF["TX FIFO<br/>(host to engine)"] --> OSR
-    ISR --> RXF["RX FIFO<br/>(engine to host)"]
-    OSR --> LC
-    CRC <--> OSR
-    CRC <--> ISR
-
-    subgraph IO["Pin side"]
-        LC["Line coder<br/>none / NRZI / Manchester /<br/>bit-stuff + NRZI"]
-        SS["Side-set + SET pins<br/>+ OE (direction)"]
-        SMP["Input sampler<br/>2-FF sync + edge detect<br/>+ phase resync"]
+    subgraph BLK["Stream blocks (section 5)"]
+        SH["Shifter + FIFOs"]
+        LC["Line coder / stuffer"]
+        RS["Edge resync + sampler"]
+        CRC["CRC unit"]
+        ARB["Arbitration compare"]
     end
 
-    LC --> SS
-    SS --> POUT["to pin matrix"]
-    PIN["from pin matrix"] --> SMP
-    SMP --> ISR
-    SMP --> COND
-    SMP -- "edge resets divider phase" --> DIV
-    COND --> PC
-    DIV -- "tick" --> IR
-    IR --> DLY
-    DLY -- "stall" --> IR
-    FLG["Shared IRQ flags"] <--> IR
+    TMEM["Table memory"] -- "S selects word" --> WORD
+    STATE --> TMEM
+    TICK -- "tick" --> DWELL
+    WORD -- "dwell, actions" --> DWELL
+    DWELL -- "dwell done" --> ARCS
+    CNT -- "zero flags" --> ARCS
+    BLK -- "status: edge, empty, full,<br/>mismatch, crc ok, stuff error" --> ARCS
+    PINS["pin inputs, shared flags"] --> ARCS
+    ARCS -- "next S" --> STATE
+    WORD -- "pin action, counter op,<br/>block op" --> CNT
+    WORD --> BLK
+    BLK --> POUT["pin outputs + OE"]
+    RS -- "edge resets divider phase" --> TICK
 ```
 
-Execution model:
+### Execution model
 
-1. On every **tick**, if not stalled (delay, blocking `WAIT`/`PULL`/`PUSH`/`IRQ`),
-   the engine executes the instruction at PC, then loads the delay counter with
-   the instruction's delay field.
-2. `WAIT` on a pin edge optionally **re-aligns the divider phase** (clock
-   recovery for free; see section 8).
-3. Side-set pins change in the same tick as the instruction, so SPI SCLK
-   toggling costs no extra instructions.
-4. Reset puts PC at `wrap_bottom`, empties FIFOs, drives all OEs low (inputs).
-   Reset is the only initialization; nothing relies on power-up values.
+A **state word** (draft, ~48 bits *(est., open)*):
 
-## 5. Instruction set (draft v0)
+| Field | Bits | Meaning |
+|-------|------|---------|
+| `dwell` | 5 | Ticks to stay in this state before arcs are evaluated (0 = evaluate immediately) |
+| `pin_act` | 3 | Index into a per-engine **palette** of 8 pin patterns (value + OE masks). Indirection keeps words narrow |
+| `ctr_op` | 4 | Counter action: none, load immediate, decrement, increment, load from config |
+| `blk_op` | 5 | Stream-block command: shift-out bit, sample bit, CRC update, push/pull FIFO, flag set/clear, ... |
+| `arc0..arc2` | 3 x 10 | Each arc: `cond`(4) + `next`(6). Evaluated in priority order; arc2 is always the default (unconditional, may point to self = wait) |
 
-16-bit instructions: `[15:13] opcode | [12:8] delay/side-set | [7:0] operands`.
-The 5-bit field is split between `delay` and `side-set` per program
-(`.side_set N` takes N bits from the top of the field, as in PIO).
+Per tick of the engine:
 
-| Op | Mnemonic | Operands | Purpose |
-|----|----------|----------|---------|
-| 000 | `JMP` | cond(3), addr(5) | Jump within the current 32-word page. Conditions: always, `!X`, `X--`, `!Y`, `Y--`, `X!=Y`, `PIN`, `!OSRE` |
-| 001 | `WAIT` | pol(1), src(2), idx(3), resync(1) | Stall until pin/IRQ flag matches; optional divider re-alignment on the edge |
-| 010 | `IN` | src(3), count(5) | Shift bits from pins/X/Y/null/ISR into ISR (autopush) |
-| 011 | `OUT` | dst(3), count(5) | Shift bits from OSR to pins/X/Y/PC/ISR/exec (autopull) |
-| 100 | `PUSH`/`PULL` | dir, iffull/ifempty, block | FIFO transfer |
-| 101 | `MOV` | dst(3), op(2), src(3) | Move with none/invert/reverse. Sources/dests include `CRC` and `TIMER` |
-| 110 | `IRQ` | clear, wait, idx(3) | Set/clear/wait on shared flags |
-| 111 | `SET` | dst(3), imm(5) | Immediate to pins / pindirs (OE) / X / Y |
+1. **On entry** to a state: apply `pin_act`, `ctr_op`, `blk_op` (one-shot at entry).
+2. **Dwell**: stay for `dwell` ticks.
+3. **Arcs**: evaluate `arc0`, `arc1`, `arc2` in order; take the first whose
+   condition is true. `arc2` is the default, so *exactly one arc is always
+   taken*. Waiting for an event is a state whose `arc0` tests the event and
+   whose default arc points to itself.
 
-Notes:
+Conditions (4-bit select, 16 choices): always, watched pin high/low, edge on a
+watched pin, `C0==0`, `C1==0`, TX FIFO empty/non-empty, RX FIFO full, shared
+flag n, shifter empty, bus mismatch (arbitration), CRC residue ok, stuff
+violation.
 
-* IMEM is **128 words = 4 pages of 32**. `JMP` stays inside the page (5-bit
-  address); a far jump is `MOV PC, X`. Typical programs fit in one page: UART
-  ~6 instructions, SPI ~6, I2C master ~25. *(open: confirm with real programs
-  in Phase 1; widening to 18-bit instructions is the fallback)*
-* Config registers (not in the instruction stream): pin bases/counts for
-  IN/OUT/SET/side-set, wrap top/bottom, shift directions, autopush/pull
-  thresholds, clock divider, line-coder mode, CRC polynomial/init/width.
-* A minimal program (UART 8N1 TX, one bit = 8 ticks):
+Properties that fall out of this structure (and that we will prove):
 
-```asm
-.program uart_tx
-.side_set 1 opt
-    pull block        side 1 [7]   ; line high = stop bit (8 ticks), then wait for a byte
-    set  x, 7         side 0 [7]   ; start bit, 8 ticks
-bit:
-    out  pins, 1                   ; data bit (1 tick)...
-    jmp  x--, bit            [6]   ; ...+ 1 + 6 delay = 8 ticks per bit
-    ; falls through to the top: the next `pull ... side 1` is the stop bit
+* Next state is always in range and always exists (totality).
+* A state is never left before its dwell elapses (timing exactness).
+* Outputs change only on tick boundaries (no glitches, no mid-bit hazards).
+* State, counters, and block state are fully defined after reset.
+
+Minimum state time is **2 clocks** *(open: E6)*, because the next state word is
+fetched while the current state dwells.
+
+## 5. The stream-block toolkit
+
+The five blocks are the *only* protocol-specific hardware. They are orthogonal,
+independently provable, and each is configured by registers and commanded by
+`blk_op`.
+
+```mermaid
+flowchart LR
+    TXF["TX FIFO"] --> SHO["Shifter<br/>(out)"]
+    SHO --> ST["Bit-stuffer<br/>(after N equal bits,<br/>insert opposite bit)"]
+    ST --> LCO["Line coder<br/>plain / NRZI / Manchester"]
+    LCO --> OUTP["pin out + OE"]
+    SHO -. "bit stream" .-> CRCB["CRC unit<br/>width <= 32, poly/init/xorout/reflect<br/>residue check"]
+    OUTP -. "drive value" .-> ARBC["Arbitration compare<br/>drive vs sampled,<br/>checked at sample point"]
+
+    INP["pin in"] --> RSM["Edge resync + sampler<br/>2-FF sync, edge detect,<br/>sample-point control"]
+    RSM --> DST["Decoder / de-stuffer<br/>(NRZI, Manchester, stuff check)"]
+    DST --> SHI["Shifter<br/>(in)"]
+    SHI --> RXF["RX FIFO"]
+    DST -. "bit stream" .-> CRCB
+    RSM -. "sampled value" .-> ARBC
+    RSM -- "re-align divider phase" --> DIVP["engine tick divider"]
 ```
 
-(Illustrative; it is validated against the reference model in Phase 1.)
+| Block | What it does | Protocols it unlocks |
+|-------|--------------|----------------------|
+| **Shifter + FIFOs** | Serialize/deserialize a word, MSB- or LSB-first, with bit count and FIFO handshake to the host | All |
+| **Bit-stuffer / de-stuffer** | Insert an opposite bit after N equal bits (N configurable: 5 or 6), strip on RX, flag stuff violations | USB, CAN |
+| **Line coder / decoder** | Plain, NRZI, Manchester (both polarities) | USB-LS, 10BASE-T, 1-Wire, IR |
+| **Edge resync + sampler** | Synchronize inputs, detect edges, re-align the divider phase to an incoming edge, sample at a configurable point in the bit | UART RX, CAN, USB-LS RX, Ethernet RX |
+| **CRC unit** | Any width up to 32, configurable polynomial/init/xorout/reflection, residue check | CAN-15, USB-5/16, Ethernet-32, 1-Wire-8, SMBus PEC |
+| **Arbitration compare** | Compare the driven value against the sampled value; raise `mismatch` | CAN arbitration, I2C multi-master, 1-Wire |
 
-Exact encodings are frozen at the end of Phase 1 (section 14), after the
-protocol programs have been written against the draft.
+Open design questions per block are experiments E4/E5 (shared vs per-engine).
+A block that does not fit is cut *with its protocols* (see section 12).
 
-## 6. Timing model
+## 6. Writing a protocol
 
-`bit period = (divider) x (ticks per bit)`, with the instruction delay field
-giving the ticks per bit. At 60 MHz:
+A protocol is a source file in a small state-machine language (`.sm`). The
+compiler turns it into table words, palette entries and register settings, and
+runs the program-level checks (section 9) before it ever touches hardware.
 
-| Protocol | Rate | Divider (clocks/tick) | Ticks/bit | Result |
-|----------|------|-----------------------|-----------|--------|
-| UART | 115200 | 65 | 8 | 115385 baud (+0.16 %) |
-| UART | 9600 | 782 (needs 12-bit divider) | 8 | 9591 baud |
-| SPI | 1 MHz | 15 | 4 | exact |
-| SPI | ~15 MHz | 1 | 2 | limited by pads (~66 MHz max output) |
+Illustrative UART 8N1 transmitter, 8 ticks per bit:
+
+```
+program uart_tx
+  config   tick_div 65            # 60 MHz / 65 / 8 = 115 385 baud
+  config   shift lsb_first, width 8
+  counter  c0 : 4
+
+  state IDLE  { dwell 1;  pins line=1;
+                on tx_nonempty -> START;  else -> IDLE }
+  state START { dwell 8;  pins line=0;  pull; c0 = 8;
+                else -> DATA }
+  state DATA  { dwell 8;  shift_out line;  c0--;
+                on c0 == 0 -> STOP;  else -> DATA }
+  state STOP  { dwell 8;  pins line=1;
+                else -> IDLE }
+```
+
+Each `.sm` program ships with a **spec monitor** (`.spec`): a small declarative
+description of what correct behaviour looks like on the wire (e.g. "start bit =
+low for one bit time, then 8 data bits LSB first, then high for one bit time").
+The same monitor is used by the cocotb simulations *and* by the formal proofs.
+
+An invented protocol is the same process: write `.sm` + `.spec`, compile, run
+the checker, load it. The competition-facing demo of flexibility will be one
+deliberately made-up protocol written without any chip changes.
+
+## 7. Timing model
+
+`bit time = divider (clocks/tick) x dwell (ticks)`. At 60 MHz:
+
+| Protocol | Rate | Divider | Ticks/bit | Result |
+|----------|------|---------|-----------|--------|
+| UART | 115200 | 65 | 8 | 115 385 baud (+0.16 %) |
+| UART | 9600 | 782 | 8 | 9 591 baud |
+| SPI | 1 MHz | 15 | 2 states x 2 ticks | exact |
+| SPI | ~15 MHz | 1 | 2 states x 2 clocks | limited by the 2-clock minimum state time |
 | I2C | 100 kHz | 60 | 10 per SCL period | exact |
 | I2C | 400 kHz | 15 | 10 per SCL period | exact |
-| USB low-speed | 1.5 Mbit/s | 5 | 8 | exact; RX uses edge resync |
-| 10BASE-T | 10 Mbit/s | 3 | 2 (Manchester half-bits) | exact; needs the Manchester coder |
+| CAN | 500 kbit | 15 | 8 (sample at tick 6, 75 %) | exact |
+| CAN | 1 Mbit | 15 | 4 | exact |
+| USB low-speed | 1.5 Mbit | 5 | 8 | exact; RX uses edge resync |
+| 10BASE-T | 10 Mbit | 3 | 2 (half-bits) | exact; needs the Manchester coder and a clean clock |
 
-The 12.4 fixed-point divider exists so unusual baud rates stay within ~0.1 %.
-The divider is the reason the 5-bit delay field is enough.
+The 12.4 fixed-point divider keeps odd baud rates within ~0.1 %. The tick
+generator is itself a formal target (section 9, P4).
 
-## 7. Host interface, memory map, pins
+## 8. Host interface, memory map, pins
 
 ### Pin map (draft)
 
 | Pin group | Use |
 |-----------|-----|
-| `ui_in[0]` | Host SCK |
-| `ui_in[1]` | Host CS_n |
-| `ui_in[2]` | Host MOSI |
+| `ui_in[0]`, `ui_in[1]`, `ui_in[2]` | Host SCK, CS_n, MOSI |
 | `uo_out[0]` | Host MISO |
-| `uo_out[1]` | Host IRQ (FIFO ready / flag) |
-| `ui_in[7:3]`, `uo_out[7:2]`, `uio[7:0]` | **19 protocol pins**, assignable to engines via the pin matrix |
+| `uo_out[1]` | Host IRQ |
+| `ui_in[7:3]`, `uo_out[7:2]`, `uio[7:0]` | **19 protocol pins** assigned to engines through the pin matrix |
 
-Open-drain/tri-state protocols (I2C, 1-Wire, SPI MISO) must use `uio`; the
-pin matrix supports per-pin OE. *(open: whether the host link can instead share
-`uio` to free 5 pins, e.g. when the board's MCU also needs those pins.)*
+Open-drain and tri-state protocols (I2C, 1-Wire, shared SPI MISO) must use
+`uio` pins; the matrix supports per-pin OE. *(open: share `uio` with the host
+link to free five more protocol pins.)*
 
-### Host SPI protocol
+### Host SPI
 
-Mode 0, 16-bit address+command frame followed by data. Host SCK is **never used
-as a clock inside the chip**: SCK/CS/MOSI go through 2-FF synchronizers into the
-60 MHz domain and are edge-detected (keeps STA simple, avoids CDC hacks in the
-Tiny Tapeout flow). Host SCK limit is therefore ~15 MHz.
+Mode 0. SCK, CS and MOSI cross into the 60 MHz domain through 2-FF
+synchronizers and are edge-detected; **host SCK is never a clock inside the
+chip**. That keeps STA simple and makes the CDC a small, provable block.
+Host SCK is limited to ~15 MHz.
+
+**Table writes are only accepted while the target engine is disabled** (or
+into a shadow bank): a running engine can never see a half-written word. This
+is a formal property (P10).
 
 ### Memory map (draft)
 
 | Range | Contents |
 |-------|----------|
-| `0x000-0x07F` | IMEM write (128 x 16 b), read-back for debug |
-| `0x100 + 0x40*n` | Engine n: config (pins, wrap, shift, divider, coder, CRC), control (enable/restart/step), status (PC, FIFO levels, stall reason) |
-| `0x1xx` | Engine n TX FIFO write, RX FIFO read |
-| `0x200` | Shared IRQ flags, global enable, chip ID/version register |
+| `0x000-0x1FF` | Table memory write/read (states x 48 b, packed into 16-bit host words) |
+| `0x200 + 0x40*n` | Engine n config: tick divider, pin groups, palette, shifter/coder/CRC/stuffer config, counter init; control: enable/reset/single-step; status: state, counters, FIFO levels |
+| `0x2xx` | Engine n TX FIFO write, RX FIFO read |
+| `0x300` | Shared flags, global enable, chip ID and version |
 
-Programs reload in well under a millisecond (128 words x 16 bit over SPI), which
-makes the "state lost on deselect" constraint a non-issue.
+Reloading a full set of tables takes well under a millisecond, so "state lost on
+deselect" is not a problem.
 
-## 8. Differentiators
+## 9. Verification and formal proof plan
 
-Each is chosen because it is **cheap in area** and **unlocks a protocol or a
-use case** the plain PIO model cannot do in software at 60 MHz. Each has its
-own area experiment (E4-E6) and a cut line if it does not fit.
+Verification is organized in **three nested levels**, each with a different
+tool and a different kind of guarantee.
 
-| Feature | Cost (est.) | Unlocks |
-|---------|-------------|---------|
-| **Line coders** (NRZI, Manchester, bit-stuff) on the OUT path | ~150 cells/engine | USB-LS TX, 10BASE-T TX in a few instructions |
-| **Programmable CRC/LFSR** (width up to 32, poly/init configurable), fed by OUT/IN bit stream | ~250 cells (shared or per engine) | USB CRC5/16, Ethernet CRC32, 1-Wire CRC8, CAN CRC15 |
-| **Edge resync** (`WAIT ... resync`) | ~50 cells/engine | Clock recovery for USB-LS/Ethernet RX, UART RX re-sync |
-| **Cycle timer** (`MOV x, TIMER`) + `IN` capture | ~100 cells | Logic-analyzer / sniffer / protocol timing measurement programs |
-| **Shared IRQ flags** | ~50 cells | Cross-engine handshakes, full-duplex coordination, bus-listener + responder pairs |
-| **Single-step / breakpoint debug** via host | ~100 cells | Debuggability; helps verification and the demo |
+```mermaid
+flowchart TB
+    L3["Level 3: Program proofs<br/>Each shipped protocol table meets its spec<br/>(on the real RTL with the table fixed)"]
+    L2["Level 2: Block proofs<br/>Each stream block equals its reference spec"]
+    L1["Level 1: Engine proofs<br/>Chip is correct for ANY table contents"]
+    L0["Level 0: Implementation checks<br/>Netlist equals RTL, gate-level sim, X-propagation"]
 
-Story for the write-up: the engine is a generic bit-banger; the *assists* are
-the minimal set of transforms (coding, CRC, alignment) that high-rate link-layer
-protocols need, all optional per program.
+    L3 --> L2 --> L1 --> L0
+    S["Spec sources:<br/>engine golden model (engine_ref.sv),<br/>block reference models,<br/>protocol .spec monitors"] --> L1
+    S --> L2
+    S --> L3
+```
 
-## 9. Optimization plan (done before implementation)
+### 9.1 Level 1: engine proofs (hold for every table)
 
-"Optimization first" means: spend the first week deciding the architecture
-with data. Each experiment below has a measurable gate. Experiments use a
-**stub design** (parameterized RTL skeletons, not the final RTL), run through
-Yosys synthesis and, where needed, the real Tiny Tapeout/LibreLane flow.
+The table memory is an unconstrained input (`$anyseq`); the proof must hold for
+all possible contents and all pin/host input sequences within stated
+assumptions.
 
-| ID | Question | Method | Gate / decision rule |
-|----|----------|--------|----------------------|
-| **E0** | What do things actually cost in sg13g2? | Synthesize an empty template, a 16-bit register, 32:1 mux, 16-bit counter, 4-deep FIFO; read cell areas from the liberty file | Replace every *(est.)* in section 10 with numbers |
-| **E1** | IMEM implementation: flops vs latches vs IHP SRAM macro | Synthesize 128x16 as (a) flops + mux, (b) latch array with write-enable gating, (c) SRAM macro (Ken Pettit's CMOS5L walkthrough); compare area, timing, power-grid/precheck effort | Pick the smallest option that passes precheck. Latches must pass STA with clock-gating checks; macros must pass the power-stripe/precheck steps. If a macro frees > 2K cells it is worth the integration risk, else flops |
-| **E2** | Engine count and IMEM sharing (A: 4 engines + shared 128-word IMEM, 4 read ports; B: 4 private 32-word banks; C: 2 engines + larger IMEM) | Parameter sweep on the stub; compare area and the program-size evidence from Phase 1 | Choose the max engine count that fits at <= 65 % utilization after E1 |
-| **E3** | Datapath widths: OSR/ISR 16 vs 32, X/Y 8 vs 16, FIFO depth 2 vs 4, divider width | Sweep; check against the protocol programs (UART/SPI/I2C need 8 bit; USB/Ethernet are word-oriented but can stream) | Smallest widths that still run all Must/Should programs without extra instructions |
-| **E4** | Line coders: shared vs per engine | Estimate usage per protocol; area for 1 shared + arbitration vs per-engine | Per engine if < 2 % of total area, else shared on 1-2 engines |
-| **E5** | CRC unit: per engine vs shared, max width | Area vs programs that need it (USB, Ethernet) | Shared if arbitration is simpler than area saved |
-| **E6** | Pin matrix topology: full crossbar vs grouped (base+count windows) | Area and timing of mux trees for 19 pins x N engines | Choose grouped windows unless a demo protocol needs arbitrary pin mapping |
-| **E7** | Timing: critical path (IMEM read -> decode -> condition -> PC) at 60 MHz | Run OpenSTA on the stub through the full flow with the default SDC | Slack >= 10 % at 60 MHz. If not: register the IMEM output (adds 1 fetch stage, handled with prefetch on branch-not-taken) |
-| **E8** | Routability/utilization | Full Tiny Tapeout flow at 8x4 with the stub | Utilization <= 65 %, no congestion failure, hold fixed by the flow; this is the real budget |
-| **E9** | Power-up and deselect behavior | Gate-level sim with X-propagation from power-up | Every flop reaches a known value via `rst_n` alone |
+| ID | Property |
+|----|----------|
+| P1 | **Reset determinism**: after `rst_n`, every state-holding flop is defined. No dependence on power-up values |
+| P2 | **Totality**: next state is always valid and exactly one arc is taken |
+| P3 | **Dwell exactness**: a state is not left earlier or later than `dwell` ticks plus arc evaluation |
+| P4 | **Tick generator**: ticks occur at the programmed ratio; error bounded; no dropped or doubled tick |
+| P5 | **Output timing**: pins/OE change only on tick boundaries; the pin matrix never has two drivers on one pin for a legal configuration |
+| P6 | **FIFO invariants**: no overflow/underflow; data order preserved |
+| P7 | **Counter semantics**: defined behaviour at 0 and at the maximum; zero flags correct |
+| P8 | **Host safety**: table writes cannot corrupt a running engine (P10 below); CDC synchronizers behave as specified |
+| P9 | **Equivalence to the golden model**: the optimized engine matches a simple, unoptimized behavioural model on all inputs (miter, k-induction or bounded to a documented depth) |
+| P10 | **Composition**: two engines linked by shared flags cannot corrupt each other; flag set/clear/wait semantics hold |
 
-Optimization techniques to apply (checked in the stub and again in the final design):
+### 9.2 Level 2: stream-block proofs
 
-* **Area**: share one IMEM write port; encode FSM states one-hot only where it
-  shortens the critical path; avoid wide barrel shifters (shift-by-count is a
-  1-bit-per-tick serial shifter, plus `OUT`/`IN` up to 16 bits via a short
-  sequencer rather than a barrel); share a single comparator for `X!=Y`
-  and CRC compare.
-* **Timing**: keep the instruction decode shallow (the 3-bit opcode and fixed
-  fields mean a 2-level decode); register pin outputs for glitch-free,
-  jitter-free edges; synchronizers on every input.
-* **Power**: gate engine ticks with the divider enable (no free-running
-  dynamic activity in idle engines); disabled engines hold state.
-* **Verification-driven optimization**: every simplification must keep the
-  Python reference model and RTL bit-exact (section 12).
+| Block | Proof against reference |
+|-------|------------------------|
+| CRC | Equals a bitwise reference LFSR for any width/poly/init/reflection in range; residue check matches the standard residue |
+| Stuffer/de-stuffer | De-stuff(stuff(x)) = x for all bit strings (bounded length); the stuff rule (never more than N equal bits in a row) always holds on the output |
+| NRZI / Manchester | Encode-decode round trip; transition rules; output never glitches |
+| Resync/sampler | Sampling point is within the specified window relative to the last edge; phase correction bounded |
+| Arbitration | `mismatch` is raised if and only if the driven value differs from the sampled value at the sample point |
 
-## 10. Area budget
+### 9.3 Level 3: program proofs (per protocol)
 
-Total available: ~32K cells nominal; plan for **<= 65 % utilization** (~20K
-cells) to leave room for clock tree, buffers, hold fixes, and routing.
-All numbers are *(est.)* and are overwritten after E0/E8.
+Two layers, both run automatically by the compiler/CI:
 
-| Block | Estimate (cells) | Notes |
-|-------|------------------|-------|
-| 4 engines (datapath + control + divider + config) | ~10,000 (2.5K each) | ~200 flops each |
-| IMEM 128 x 16 | ~4,000 as flops (less as latches/SRAM) | E1 |
-| TX/RX FIFOs (2-4 deep, 16 b) | ~2,500 | E3 |
-| Pin matrix | ~1,000 | E6 |
-| Host SPI + register file + CDC | ~1,500 | |
-| CRC + line coders + timer | ~1,000 | E4/E5 |
-| **Total** | **~20,000** | At the limit; E1-E3 sweeps are expected to free room |
+1. **Graph checks (fast, Python):** every state is reachable; every arc target
+   exists; each state has a default arc; no unreachable or dead states; no
+   state can loop forever without either an environmental wait or a progress
+   counter; palette and config values are within hardware limits.
+2. **Behavioural proofs on the real RTL (SymbiYosys):** the engine RTL is
+   instantiated with the compiled table *fixed as constants*. The protocol's
+   `.spec` monitor is compiled to assertions over the pins and FIFOs. We prove,
+   under documented environment assumptions, e.g.:
 
-If the total exceeds the budget, cut in this order: FIFO depth, X/Y width,
-engine count 4 -> 3, line coders from engines 2-3, CRC width.
-If there is a lot of room left, use it for: a second CRC unit, deeper FIFOs,
-more IMEM, a 5th engine.
+| Protocol | Example property |
+|----------|-----------------|
+| UART TX | For any byte pulled from the TX FIFO, the line shows exactly: one low bit time, 8 data bits LSB first, one high bit time, each of the programmed length |
+| SPI (mode m) | For any byte, SCK idles at CPOL; MOSI changes only on the correct edge; MISO is sampled on the opposite edge; exactly 8 clocks per byte; CS framing respected |
+| I2C | Start/stop conditions only when SCL is high; SDA changes only while SCL is low otherwise; never drives SDA high-strong (open-drain only); ACK/NACK sampled at the right time |
+| CAN | Stuffing rule holds on the wire; CRC field matches the frame; transmitter backs off exactly on losing arbitration |
+| USB-LS | NRZI + stuffing on the wire; SYNC/EOP patterns correct; CRC5/CRC16 correct |
+| Any | Program never deadlocks given its environment assumptions; every FIFO push/pull is matched |
 
-## 11. Software stack
+Because the proof runs on the *actual RTL*, it covers the hardware that gets
+fabricated, not an abstraction of it.
 
-| Piece | Description |
-|-------|-------------|
-| `sw/asm/` | Python assembler (`.asm` -> `.hex`/`.mem`/C header), PIO-like syntax with `.program`, `.side_set`, `.wrap`, labels, defines; error messages with line numbers; round-trip disassembler |
-| `sw/model/` | **Cycle-accurate Python reference model** of the engine. Golden source of truth for RTL tests |
-| `sw/host/` | MicroPython loader and driver for the RP2350 on the TT demo board: `load(program)`, `configure(engine, ...)`, `write(bytes)`, `read(n)` |
-| `programs/` | Example programs: `uart_tx`, `uart_rx`, `spi_master` (modes 0-3), `spi_slave`, `i2c_master`, `i2c_slave`, then stretch: `usb_ls_tx/rx`, `eth10_tx`, `onewire`, `jtag`, `ps2`, `sniffer` |
+### 9.4 What is proven and what is tested
 
-The reference model is built **first** (Phase 1) so the ISA is validated against
-real protocol programs before any Verilog exists.
+We publish an explicit **trust map** in the write-up:
 
-## 12. Verification plan
+| Claim | Evidence |
+|-------|----------|
+| Engine correct for every table | Formal (P1-P10), plus equivalence to the golden model |
+| Each block matches its reference | Formal (Level 2) |
+| Each shipped protocol meets its spec | Formal (graph + RTL), plus cocotb against independent peer models |
+| Protocol works against a *real* peer device | Simulation of independent peer models (and hardware if available); *not* proven |
+| Silicon matches RTL | Netlist equivalence (Yosys `equiv`), gate-level simulation; *not* proven beyond the tools |
+| Timing at 60 MHz closes | STA from the Tiny Tapeout flow |
+| Pad speed/jitter | Assumed from Tiny Tapeout estimates; no silicon data |
 
-Verification is a scoring criterion, so it is a first-class deliverable.
+### 9.5 Simulation, coverage and process
 
 | Layer | Tool | What |
 |-------|------|------|
-| Reference model vs RTL | cocotb + Python model | Lockstep, bit-exact comparison of PC, registers, pin outputs per tick on random programs |
-| Instruction-level | cocotb, constrained-random | Random legal programs, random FIFO/pin stimulus; coverage of every opcode x operand x stall condition |
-| Protocol-level | cocotb protocol models (UART, SPI, I2C, USB-LS, Ethernet) | The emulator talks to an independent model of the *peer*; both controller and target roles |
-| Assembler | pytest | Encode/decode round trips, error cases, fuzzing against the disassembler |
-| Formal | SymbiYosys | Properties: PC stays in range, FIFOs never over/underflow, no X after reset, divider never drops ticks, OE/pin matrix has no multi-driver conflict |
-| Gate-level | cocotb on the post-PnR netlist | Same protocol tests on the synthesized netlist with SDF where practical, X-propagation from power-up |
-| Hardware-in-loop (optional) | FPGA (if available), then silicon demo | Same `programs/` and host driver |
-| CI | GitHub Actions | Lint (Verilator), unit tests, assembler tests, then the Tiny Tapeout GDS workflow on every push |
+| Lockstep | cocotb + Python reference model | RTL vs the Python model on random tables and random stimulus, per-tick comparison of state, counters, pins |
+| Protocol sims | cocotb with independent peer models (UART, SPI, I2C, CAN, USB-LS, Ethernet) | The emulator talks to a peer that was *not* written from our spec; both roles |
+| Assembler/compiler | pytest + fuzzing | Round trips, error handling, malformed inputs |
+| Mutation testing | Yosys/Verilator mutants | Insert faults into RTL; the test and proof suite must catch each. Reports the suite's real strength |
+| Coverage | Verilator + cocotb coverage | State/arc/condition/block-op coverage, closure targets per engine |
+| Gate-level | cocotb on the post-PnR netlist | Same tests, X-propagation from power-up |
+| Netlist equivalence | Yosys `equiv` | RTL vs synthesized netlist |
+| CI | GitHub Actions | Lint, unit tests, compiler tests, **proofs on every push (time-boxed)**, Tiny Tapeout GDS flow |
 
-AI-assisted work (spec drafting, test generation, review) will be logged in
-`docs/ai-usage.md` as the competition asks.
+AI-assisted work (spec drafting, test generation, review) is logged in
+`docs/ai-usage.md`, as the competition asks. Proof obligations and properties
+are reviewed by hand; an AI-written property is not trusted until it fails on a
+deliberately broken design (mutation check).
 
-## 13. Repo layout
+**Design for provability.** The solver budget is a design constraint. Experiment
+E9 checks early that the golden-equivalence and program proofs finish in CI
+time; if they do not, the engine is simplified until they do.
+
+## 10. Protocol coverage matrix and concurrency
+
+### Matrix (target state at submission)
+
+| Protocol | Tier | Blocks used | Engines | Pins | Proof | Sim vs independent peer |
+|----------|------|-------------|---------|------|-------|-------------------------|
+| UART (TX, RX) | Must | shifter, resync | 1 each | 1 each | planned | planned |
+| SPI controller (0-3) | Must | shifter | 1 | 3 + CS per device | planned | planned |
+| SPI target | Should | shifter, resync | 1 | 4 | planned | planned |
+| I2C controller | Must | shifter, resync, arb | 1 | 2 | planned | planned |
+| I2C target | Should | shifter, resync | 1 | 2 | planned | planned |
+| CAN | Should | stuffer, CRC, resync, arb | 1 | 2 | planned | planned |
+| USB low-speed | Should | NRZI, stuffer, CRC, resync | 1 | 2 | planned | planned |
+| 10BASE-T | Stretch | Manchester, CRC-32, resync | 2 | 4 | if time | if time |
+| 1-Wire, WS2812, PS/2, JTAG/SWD | Stretch | basic + CRC-8 / coder | 1 | 1-5 | if time | if time |
+| Invented demo protocol | Should | any | 1 | any | planned | planned |
+
+### How many peripherals at once
+
+The limit is **engines** (concurrent channels) and **pins**, not "devices":
+
+| Peripheral | Pins | Engines |
+|------------|------|---------|
+| UART full duplex | 2 | 2 |
+| UART TX only | 1 | 1 |
+| SPI controller | 3 + 1 CS per extra device | 1 |
+| I2C controller (any number of addressed devices) | 2 | 1 |
+| CAN (external transceiver) | 2 | 1 |
+| USB low-speed | 2 | 1 |
+| 10BASE-T | 4 | 2 |
+| 1-Wire / WS2812 | 1 | 1 |
+
+With four engines there are four concurrent channels. A bus protocol (I2C,
+1-Wire, SPI with chip-selects) serves many devices per channel. Example
+combinations: 1 full-duplex UART + 1 SPI bus + 1 I2C bus (~10 pins, 4 engines);
+CAN + USB-LS + I2C + TX-only UART log (~7 pins, 4 engines). Engine count is
+decided by E2 and recorded here.
+
+## 11. Optimization plan (done before implementation)
+
+"Optimization first" means the first days decide the architecture with
+measurements. Experiments run on **parameterized stub RTL**, through Yosys and,
+where needed, the real Tiny Tapeout/LibreLane flow.
+
+| ID | Question | Method | Gate / decision |
+|----|----------|--------|-----------------|
+| **E0** | What do primitives cost in sg13g2? | Synthesize empty template, register, mux, counter, FIFO; read liberty areas | Replace every *(est.)* in section 12 |
+| **E1** | **Table memory implementation** (biggest area item): flops vs latches vs IHP SRAM macro; with and without the palette trick | Synthesize N x 48 b three ways; check STA (latch gating) and precheck/power-stripe effort for a macro | Smallest option that passes precheck. A macro is worth it only if it frees > 2K cells |
+| **E2** | Engines x states-per-engine x word width | Sweep (3-5 engines, 16-64 states, 36-52 b words); check against real program sizes from Phase 1 | Max engines that fit at <= 65 % utilization |
+| **E3** | Counter widths, FIFO depth, shifter width | Sweep against Must/Should programs | Smallest widths that run all programs unchanged |
+| **E4** | Stream blocks: shared vs per engine (CRC, stuffer, coder) | Area vs which protocols need concurrent use | Share a block only if it never blocks a concurrent protocol in the coverage matrix |
+| **E5** | Pin matrix: crossbar vs grouped windows | Area and timing of mux trees for 19 pins x N engines | Grouped windows unless a protocol needs arbitrary pins |
+| **E6** | Timing: table read -> arc evaluate -> next state at 60 MHz; confirm 2-clock minimum state time | OpenSTA on the stub, default SDC | Slack >= 10 %. Fallback: deeper pipeline and a 3-clock minimum |
+| **E7** | Routability/utilization | Full Tiny Tapeout flow at 8x4 with the stub | <= 65 % utilization, no congestion failure |
+| **E8** | Power-up/deselect behaviour | Gate-level sim from power-up with X-propagation | Every flop defined by `rst_n` alone |
+| **E9** | **Proof feasibility**: solver time for P2/P3/P9 and one program proof (UART TX) | SymbiYosys with several solvers on the stub | Proofs finish within the CI budget; else simplify the engine |
+
+Optimization techniques to apply:
+
+* **Area**: palette indirection for pin actions; single shared table write port;
+  per-engine private blocks only where concurrency requires; narrow counters;
+  avoid barrel shifters (shifts are serial); reuse the arc comparator.
+* **Timing**: registered state word; shallow arc priority logic (3 arcs, 4-bit
+  condition select); registered pin outputs; synchronizers on every input.
+* **Power**: tick-gated engines (idle engines do not toggle); disabled engines
+  hold state.
+* **Proof-driven**: every simplification must keep P9 (equivalence to the golden
+  model) green; the golden model stays simple and unoptimized forever.
+
+## 12. Area budget
+
+Available: ~32K cells nominal; plan for **<= 65 % utilization** (~20K cells).
+All numbers are *(est.)* and are overwritten after E0/E7.
+
+| Block | Estimate (cells) | Notes |
+|-------|------------------|-------|
+| 4 engine controls (tick gen, state/dwell/arc logic, counters, config) | ~5,000 | ~1.2K each |
+| Table memory 4 x 32 x 48 b = 6 Kb | ~9,000 as flops; less as latches; macro is separate area | **The main risk (E1)** |
+| Stream blocks (shifter, coder, stuffer, resync, arb, CRC) | ~4,000 | E4 decides sharing |
+| TX/RX FIFOs (2-deep, 16 b) | ~1,200 | E3 |
+| Pin matrix | ~1,000 | E5 |
+| Host SPI + registers + CDC | ~1,500 | |
+| **Total with flop table** | **~22,000** | **Over budget by design; E1/E2/E3 exist to fix this** |
+
+Cut order if over budget: states per engine (32 -> 24), engine count (4 -> 3),
+counter widths, FIFO depth, then blocks together with the protocols that need
+them (Ethernet first, then USB, then CAN). Never cut the proofs.
+
+If there is room: deeper FIFOs, a fifth engine, a second CRC unit.
+
+## 13. Software stack
+
+| Piece | Description |
+|-------|-------------|
+| `sw/compiler/` | `.sm` -> table words, palette, config registers; emits hex/mem/C header; runs the graph checks (9.3). Clear errors with line numbers |
+| `sw/check/` | Program-level checker: reachability, totality, deadlock/livelock analysis, resource limits; also generates the SymbiYosys harness from `.spec` |
+| `sw/model/` | **Cycle-accurate Python reference model** of the engine and blocks. Mirrors the golden RTL model; used in lockstep tests |
+| `sw/host/` | MicroPython loader and driver for the RP2350: `load(table)`, `configure(engine, ...)`, `write(bytes)`, `read(n)`, `status()` |
+| `programs/` | `.sm` + `.spec` for each protocol in section 10, plus the invented demo protocol |
+| `spec/` | Protocol specs (monitors) and independent peer models used by tests |
+
+The model and compiler come first (Phase 1) so the architecture is validated on
+real programs before any large RTL exists.
+
+## 14. Repo layout
 
 ```
 .
-├── README.md              # this roadmap/spec
-├── info.yaml              # Tiny Tapeout config (tile size 8x4)
-├── src/                   # RTL (Verilog; top is tt_um_*)
-│   ├── project.v          # top: host IF + engines + pin matrix
-│   ├── engine.v
-│   ├── fetch_imem.v       # wrapper over the E1 winner
+├── README.md                # this roadmap/spec
+├── info.yaml                # Tiny Tapeout config (tile size 8x4)
+├── src/                     # RTL (Verilog; top is tt_um_*)
+│   ├── project.v            # top: host IF + engines + pin matrix
+│   ├── engine.v             # extended state machine
+│   ├── tick_gen.v
+│   ├── table_mem.v          # wrapper over the E1 winner
+│   ├── blocks/              # shifter, line_coder, stuffer, resync, crc, arb
 │   ├── fifo.v
-│   ├── crc_unit.v
-│   ├── line_coder.v
 │   ├── pin_matrix.v
 │   ├── host_spi.v
-│   └── config.json        # LibreLane/TT hardening config
-├── test/                  # cocotb tests + Makefile (RTL and GL)
-├── sw/
-│   ├── asm/               # assembler + disassembler
-│   ├── model/             # reference model
-│   └── host/              # MicroPython driver
-├── programs/              # example protocol programs
-├── experiments/           # E0-E9 stub designs and results (kept for the write-up)
+│   └── config.json          # LibreLane/TT hardening config
+├── formal/
+│   ├── engine_ref.sv        # simple golden model (spec)
+│   ├── props/               # P1-P10 and block properties
+│   ├── *.sby                # SymbiYosys jobs
+│   └── programs/            # generated per-protocol proof harnesses
+├── test/                    # cocotb tests + Makefile (RTL and gate-level)
+├── sw/                      # compiler, checker, model, host driver
+├── programs/                # .sm + .spec per protocol
+├── spec/                    # monitors and independent peer models
+├── experiments/             # E0-E9 stubs and results (kept for the write-up)
 └── docs/
-    ├── isa.md             # frozen ISA spec (generated from the source of truth)
-    ├── verification.md
+    ├── architecture.md
+    ├── formal.md            # proofs, assumptions, trust map
     ├── ai-usage.md
-    └── results.md         # area/timing/power numbers, demo captures
+    └── results.md           # area, timing, proof times, coverage, mutation score
 ```
 
-## 14. Schedule
+## 15. Schedule and phase gates
 
-Today is 2026-12-19; the deadline is 2027-01-18, so there are **30 days**.
-We aim to submit by **Jan 16**, leaving a two-day buffer.
+Today is 2026-12-19; the deadline is 2027-01-18 (**30 days**). Target: submit
+by **Jan 16**, two days of buffer.
 
 ```mermaid
 gantt
     dateFormat  YYYY-MM-DD
     title Protocol emulator plan
     section Phase 0 - Foundations and experiments
-    Template, CI, empty design through the flow   :p0a, 2026-12-19, 3d
-    E0 cell costs, E1 IMEM, E7 timing stub        :p0b, after p0a, 4d
-    section Phase 1 - Spec and model
-    Reference model + assembler + UART/SPI/I2C programs :p1a, 2026-12-22, 7d
-    Freeze ISA v1, decide E2/E3/E6                 :milestone, p1m, 2026-12-29, 0d
-    section Phase 2 - Core RTL
-    Engine, FIFO, host SPI, single-engine UART     :p2a, 2026-12-29, 6d
-    SPI and I2C on one engine, lockstep tests      :p2b, after p2a, 4d
+    Template, CI, empty design through the flow    :p0a, 2026-12-19, 3d
+    E0 E1 E6 E9 stubs and proof feasibility         :p0b, after p0a, 4d
+    section Phase 1 - Spec and vertical slice
+    Golden model, table format, compiler            :p1a, 2026-12-22, 5d
+    One engine, UART TX, proved end to end          :p1b, after p1a, 3d
+    Freeze architecture v1                          :milestone, p1m, 2026-12-30, 0d
+    section Phase 2 - Core protocols
+    Full engine, blocks, host SPI                   :p2a, 2026-12-30, 5d
+    SPI and I2C tables, program proofs              :p2b, after p2a, 4d
     section Phase 3 - Scale
-    Multi-engine, pin matrix, shared flags         :p3a, 2027-01-04, 5d
-    Line coders, CRC, resync                        :p3b, after p3a, 4d
+    Multi-engine, pin matrix, shared flags          :p3a, 2027-01-04, 4d
+    CAN and USB-LS, block proofs                    :p3b, after p3a, 4d
     section Phase 4 - Close out
-    Full flow at 8x4, fix timing/congestion         :p4a, 2027-01-09, 4d
-    GLS, formal, coverage closure                   :p4b, 2027-01-09, 5d
-    Stretch demos (USB-LS / Ethernet / sniffer)     :p4c, 2027-01-12, 3d
+    Full flow at 8x4, fix timing and congestion     :p4a, 2027-01-09, 4d
+    GLS, equivalence, coverage, mutation testing    :p4b, 2027-01-09, 5d
+    Stretch protocols (Ethernet, sniffer)           :p4c, 2027-01-11, 3d
     Docs, write-up, submission                      :p4d, 2027-01-13, 4d
 ```
 
-Phase gates (nothing moves on until its gate passes):
+Phase gates (nothing moves on until the gate is green):
 
-* **P0**: an empty `8x4` design passes the full flow and CI; E0/E1/E7 numbers
-  recorded in `experiments/`.
-* **P1**: UART, SPI (all modes), and I2C programs run correctly in the Python
-  model; ISA v1 frozen; the area budget in section 10 is rewritten with real numbers.
-* **P2**: single-engine RTL runs the three programs bit-exactly against the model;
-  host can load and run a UART program over the real SPI link in simulation.
-* **P3**: multi-engine concurrency tests pass (UART full duplex; SPI + I2C
-  simultaneously); the design closes timing at 60 MHz in the real flow.
-* **P4**: gate-level sims pass, formal properties proven, docs complete, GDS
-  and precheck are green.
+* **P0**: an empty 8x4 design passes the full flow and CI. E0, E1, E6 and E9
+  numbers recorded. E9 confirms proofs are feasible; if not, the engine is
+  simplified now.
+* **P1**: the **vertical slice**: one engine running a UART TX table, with P1-P3
+  and P9 proved on the RTL, the UART program proof passing, and the Python
+  model in lockstep. Architecture v1 frozen. Section 12 rewritten with measured numbers.
+* **P2**: UART, SPI (all modes) and I2C tables each pass program proofs and
+  peer-model simulations; host can load and run over the real SPI link in
+  simulation.
+* **P3**: concurrency proofs and tests pass (full-duplex UART; SPI + I2C
+  simultaneously); block proofs complete; CAN and USB-LS demonstrated; timing
+  closes in the real flow.
+* **P4**: gate-level sims and netlist equivalence pass, coverage/mutation
+  targets met, docs and trust map complete, GDS and precheck green.
 
-## 15. Risks
+## 16. Risks
 
 | Risk | Likelihood | Impact | Mitigation |
 |------|------------|--------|------------|
-| Area over budget / routing congestion | High | High | Parameterized design, E0-E3/E8 early, utilization target 65 %, cut list in section 10 |
-| 60 MHz timing not met | Medium | High | Shallow decode, E7 first; pipeline IMEM output as fallback |
-| SRAM macro / latch IMEM fails precheck | Medium | Medium | Flops are the safe baseline; only adopt macro/latch after a clean precheck |
-| GitHub Actions flow > 6 h | Low-Med | Medium | Local hardening via the custom GDS action; keep the design small |
-| ISA too tight (program size, delay field) | Medium | Medium | Write all Must programs against the draft before freezing; 18-bit fallback |
-| Schedule slip (30 days) | High | High | Fixed gates, stretch goals cut first, buffer days, simplest working core first |
-| Verification debt | Medium | High | Model-first development; lockstep tests from the first RTL commit |
-| No silicon to test I/O speed/jitter | Certain | Low | Conservative timing, simulate pad delays, document assumptions |
+| Table memory too large for the area | High | High | E1 first; palette trick; latch or macro; fewer states per engine; engine count 3 |
+| Proofs too slow or do not converge | Medium | High | E9 in week 1; small engine; golden model stays simple; time-boxed CI; fall back to bounded proofs with documented depth |
+| 60 MHz timing not met | Medium | High | Registered state word; E6; 3-clock minimum state time fallback |
+| SRAM macro or latch table fails precheck | Medium | Medium | Flops are the safe baseline; adopt others only after a clean precheck |
+| GitHub Actions flow > 6 h | Low-Med | Medium | Local hardening via the custom GDS action |
+| Architecture too weak for CAN/USB | Medium | Medium | Vertical slice and Phase 1 programs test it early; cut those protocols, not the proofs |
+| 30-day schedule | High | High | Hard gates; stretch protocols cut first; buffer days; vertical slice before breadth |
+| Over-claiming | Medium | High | The trust map in 9.4 states exactly what is proven vs tested |
+| No silicon to measure pad speed | Certain | Low | Conservative timing; document assumptions |
 
-## 16. Open questions
+## 17. Open questions
 
-1. Engine count (3/4/5) and IMEM sharing scheme. *(E2)*
-2. IMEM style: flops, latches, or SRAM macro. *(E1)*
-3. Instruction width: stay at 16 bits or move to 18 for far jumps and wider
-   delay. *(Phase 1 program-size evidence)*
-4. Is the host link on dedicated pins or shared with `uio`? *(E6/pin budget)*
-5. Do we need target-mode features (clock stretching, address match) in
-   hardware, or is `WAIT` + IRQ enough? *(Phase 1: I2C target program)*
-6. Should the first stretch demo be USB-LS or 10BASE-T? (Both need the line
-   coders and CRC; USB needs RX resync, Ethernet needs tighter clock accuracy.)
+1. Engine count (3/4/5) and states per engine. *(E2)*
+2. Table memory implementation: flops, latches, or SRAM macro; word width. *(E1)*
+3. Do we need target-mode features in hardware (I2C clock stretching, address
+   match), or are conditions on watched pins plus a counter enough? *(Phase 1)*
+4. Host link on dedicated pins or shared with `uio`. *(E5)*
+5. Proof strategy per property: full k-induction vs bounded depth, and which
+   solvers. *(E9)*
+6. Is the minimum state time 2 clocks or 3? *(E6)*
+7. Which stretch protocol first: Ethernet or an invented demo protocol?
 
-## 17. Submission checklist
+## 18. Submission checklist
 
 - [ ] Public repo with RTL, tests, `info.yaml` set to 8x4
-- [ ] Tiny Tapeout flow + precheck green on the latest template/action
-- [ ] Gate-level simulation passing
-- [ ] ISA and architecture documentation
-- [ ] Assembler + example programs for UART, SPI, I2C (+ stretch protocols)
+- [ ] Tiny Tapeout flow and precheck green on the latest template/action
+- [ ] Gate-level simulation passing; netlist equivalence passing
+- [ ] Engine proofs (P1-P10) and block proofs green in CI
+- [ ] Program proofs for UART, SPI, I2C (+ CAN, USB-LS if delivered)
+- [ ] Architecture and table-format documentation
+- [ ] Compiler, checker and example programs with specs
 - [ ] Host loader/driver for the demo board
-- [ ] Verification write-up (including formal and AI usage)
+- [ ] Verification write-up: trust map, coverage, mutation score, AI usage
 - [ ] Final submission form filled before **2027-01-18 23:59 AoE**
