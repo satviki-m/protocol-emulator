@@ -529,6 +529,11 @@ where needed, the real Tiny Tapeout/LibreLane flow.
 * **SPI master (mode 0) is proved too**, with the same generated-invariant flow and an independent pin-level
   monitor (MSB first, MOSI stable across every rising edge, the received byte equals the MISO values actually seen).
   Nine mutants are all rejected. UART needs 4 states and SPI 6, so 32 states per engine is likely oversized (E1/E2).
+* **I2C master write (data-dependent control flow) is proved.** The invariant generator now forks on the ACK bit and
+  emits per-path invariants tied to the monitor's own record of the sampled bit. Both paths are covered, twelve mutants
+  are rejected, and mutation testing exposed a spec gap (a monitor must require that results are delivered, not only check
+  them when they are). I2C needs 11 states / 40-bit words. See the I2C section of
+  [`experiments/E9-proof-feasibility.md`](experiments/E9-proof-feasibility.md).
 
 Optimization techniques to apply:
 

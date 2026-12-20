@@ -15,7 +15,7 @@ Word layout (LSB first), AW = 4 + ABITS. Must match formal/uart_tx/engine_slice.
 import re
 import sys
 
-CONDS = {"always": 0, "c0_zero": 1, "tx_nonempty": 2, "never": 3}
+CONDS = {"always": 0, "c0_zero": 1, "tx_nonempty": 2, "never": 3, "rx_lsb": 4}
 BLK = {"pull": 1, "shift_out": 2, "shift_out_msb": 3, "sample": 4, "push": 5}
 
 

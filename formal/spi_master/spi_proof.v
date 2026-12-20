@@ -91,6 +91,7 @@ module spi_proof (
     if (rx_push) assert (active && k == 7'd67 && tick);        // exactly at the end of the last high phase
     if (rx_push) assert (rx_data == rxm_eff);                   // the byte the slave actually sent
     if (rx_push) assert (!pushed);                              // once per frame
+    if (active && k >= 7'd68) assert (pushed);                  // completeness: the received byte is always handed over
   end
 
   // Inductive-strengthening invariants: GENERATED from the compiled table (sw/compiler/invgen.py).

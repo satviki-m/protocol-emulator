@@ -37,8 +37,8 @@ module engine_slice #(
   assign rx_data = rx;
 
   wire [W-1:0] cur = tbl[state*W +: W];
-  // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4..15 unused (0)
-  wire [15:0] cv = {12'd0, 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
+  // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4 rx_lsb (last sampled input bit), 5..15 unused (0)
+  wire [15:0] cv = {11'd0, rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
 
   wire [AW-1:0] a0 = cur[0*AW +: AW];
   wire [AW-1:0] a1 = cur[1*AW +: AW];
@@ -54,6 +54,12 @@ module engine_slice #(
   wire [2:0]   nw_blk   = nw[3*AW+8 +: 3];
   wire [4:0]   nw_dwell = nw[3*AW+11 +: 5];
 
+  // Pins at reset: state 0's pin actions apply (like entering state 0); unspecified pins default to line=1, sck=0, cs_n=1.
+  wire [W-1:0] w0 = tbl[0 +: W];
+  wire         r_line = (w0[3*AW+2 +: 2] == 2'd1) ? 1'b0 : 1'b1;
+  wire         r_sck  = (w0[3*AW+4 +: 2] == 2'd2) ? 1'b1 : 1'b0;
+  wire         r_cs   = (w0[3*AW+6 +: 2] == 2'd1) ? 1'b0 : 1'b1;
+
   wire evaluate = tick && (dwell_cnt == 0);
   assign pop     = rst_n && evaluate && (nw_blk == 3'd1);
   assign rx_push = rst_n && evaluate && (nw_blk == 3'd5);
@@ -65,9 +71,9 @@ module engine_slice #(
   always @(posedge clk) begin
     if (!rst_n) begin
       state     <= 0;
-      line      <= 1'b1;               // idle high
-      sck       <= 1'b0;
-      cs_n      <= 1'b1;
+      line      <= r_line;
+      sck       <= r_sck;
+      cs_n      <= r_cs;
       c0        <= 0;
       sh        <= 0;
       rx        <= 0;

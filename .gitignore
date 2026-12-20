@@ -26,3 +26,8 @@ formal/spi_master/invariants.vh
 formal/spi_master/spi_prove/
 formal/spi_master/spi_cover/
 formal/spi_master/run.log
+formal/i2c_master/table.vh
+formal/i2c_master/invariants.vh
+formal/i2c_master/i2c_prove/
+formal/i2c_master/i2c_cover/
+formal/i2c_master/run.log

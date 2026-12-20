@@ -183,3 +183,66 @@ SCK rising edge itself), not the engine's internal receive register, so it is in
 
 **Table size data point.** UART: 4 states x 34 bits. SPI mode 0: 6 states x 37 bits. Both fit in 8 states, well under
 the planned 32 states per engine, which supports shrinking the per-engine table (E1/E2).
+
+---
+
+# Level 3: I2C master (data-dependent control flow)
+
+Files: `programs/i2c_master_write1.sm`, `formal/i2c_master/` (`i2c_proof.v`, `run.sh`), generator `sw/compiler/invgen.py`
+(now branching), shared engine `formal/common/engine_slice.v`.
+
+**Program.** START, one byte MSB first, 9th clock with SDA released, sample the ACK bit, then branch on it:
+ACK goes through `OK`, `GAP` (an extra state that makes the two paths differ in length), NACK goes through `ERR`;
+both push the result and send STOP. 11 states, 40-bit words (ABITS=4). SDA/SCL are open drain (`1` = released).
+The engine gained one condition (`rx_lsb`, the last sampled input bit) and now takes its reset pin values from state 0.
+
+**What is proved** (every byte, every target behaviour inside the ACK slot, every tick pattern; unbounded k-induction,
+base depth 8): START is SCL high with SDA falling; 8 data bits MSB first with SDA stable while SCL is high; the
+9th clock with SDA released; then, depending on the ACK bit the target actually gave at the SCL rising edge, the exact
+STOP waveform (ACK frame = 92 ticks, NACK frame = 88 ticks); the byte handed to the host equals the last 8 bits seen on
+the bus and bit 0 equals the ACK/NACK given; one push per frame, and a push always happens (completeness);
+the bus is released when idle. The monitor observes the pins and records the sampled SDA bits itself.
+Assumed environment: the target only pulls SDA low inside the ACK slot; no clock stretching.
+
+**Result.** PASS, induction closes in about 2 s. Cover reaches both paths (NACK at step 89, ACK at step 93).
+UART and SPI proofs re-verified after every generator/engine change.
+
+**Generator changes (branching).** `invgen.py` now forks on data-dependent conditions, collects every complete path
+(here 2), and emits per tick the disjunction over live paths. Three further relations had to be generated, each found
+from a counterexample to induction:
+1. a path that took a decision carries `smp_eff[s-1] == V && rx_o[0] == V`, tying the engine's branch to the
+   independent monitor's record of the s-th sampled bit (keeps the two paths apart);
+2. the engine's last sample equals the monitor's record from the moment it is taken (`rx_o[0] == smp_eff[m-1]`);
+3. with `--count-rises`: the monitor's rising-edge counter `nrise_eff` as a function of `k`, and that a rising edge
+   can only be seen at entries where the program raised SCL.
+The monitor interface contract (names the proof file must provide) is documented at the top of `invgen.py`.
+
+**Mutation check** (compile, generate invariants, prove; none may pass):
+
+| Mutation | Induction proof | Deep bounded check, constrained inputs |
+|----------|-----------------|----------------------------------------|
+| ACK/NACK branch inverted | not proved | FAIL |
+| NACK path also takes the GAP state (wrong length) | not proved | FAIL |
+| GAP dwell 3 to 2 | FAIL | n/a |
+| master drives SDA low in the ACK slot (forces an ACK) | not proved | FAIL |
+| no START (SDA never falls) | FAIL | n/a |
+| no STOP (SDA never rises) | not proved | FAIL |
+| SDA changes while SCL is high | FAIL | n/a |
+| LSB first | FAIL | n/a |
+| NACK path does not push the result | not proved | FAIL (after the completeness fix below) |
+| ACK sampled in the SCL-low phase | not proved | FAIL |
+| RX register order bug (RTL) | not proved | n/a |
+| one generated invariant corrupted | not proved | n/a |
+
+"Not proved" means the induction step does not close; the deep bounded check (100 ticks, ticks every cycle, byte 0xA5,
+free target) turns it into a concrete failing trace, and the unmutated design passes the same check.
+
+**A spec gap found by mutation.** The "NACK does not push" mutant first *passed* the deep check: the monitor only checked
+the pushed byte *if* a push happened and never required one. Added a completeness assertion (once the frame is past the
+push point, `pushed` must be set) to the I2C monitor, and the same for SPI. This is the main lesson for the write-up:
+mutation testing audits the spec monitors, not just the programs.
+
+**Limits.** No clock stretching, no repeated START, one byte, write only, single master (no arbitration), target model
+only drives SDA in the ACK slot. Arbitration (CAN, I2C multi-master) adds a second data-dependent condition (drive versus
+sample mismatch) that forks the same way and should fit the generator; read transfers need the target to drive data
+bits, so the environment model grows. The generated invariants still assume the host offers a byte before each frame.

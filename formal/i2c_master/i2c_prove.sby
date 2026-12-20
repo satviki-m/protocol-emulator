@@ -1,0 +1,17 @@
+[options]
+mode prove
+depth 8
+
+[engines]
+smtbmc z3
+
+[script]
+read_verilog -formal engine_slice.v
+read_verilog -formal i2c_proof.v
+prep -top i2c_proof
+
+[files]
+../common/engine_slice.v
+i2c_proof.v
+table.vh
+invariants.vh
