@@ -117,13 +117,14 @@ module engine_slice #(
   assign rx_data = (nw_blk == 4'd15) ? {6'd0, stuff_error_seen, rx_crc_ok} : rx;
 
   // ---- resync: an input edge inside a receive state restarts the wait for the next sample at the middle of the bit ----
-  // (a state of dwell D samples every D+1 ticks; edges come at bit boundaries, half a bit after the sample)
+  // (a state of dwell D samples every D+1 ticks; edges come at bit boundaries, half a bit after the sample. The wait is
+  // shortened for a fast sender and lengthened for a slow one: either way the next sample is half a bit after the edge.)
   reg  miso_q;
   always @(posedge clk) miso_q <= miso;
   wire [4:0] cur_dwell = cur[3*AW+12 +: 5];
   wire [4:0] cur_half  = cur_dwell >> 1;
   wire cur_is_recv     = (cur[3*AW+8 +: 4] == 4'd12) || (cur[3*AW+8 +: 4] == 4'd13);
-  wire resync_now      = resync_en && (miso != miso_q) && cur_is_recv && !evaluate && (dwell_cnt > cur_half);
+  wire resync_now      = resync_en && (miso != miso_q) && cur_is_recv && !evaluate;
 
   initial begin
     state = 0; line = 1; sck = 0; cs_n = 1; c0 = 0; dwell_cnt = 0; sh = 0; sh_count = 0; rx = 0;
