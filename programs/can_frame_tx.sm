@@ -60,4 +60,10 @@ program can_frame_tx
   state R2     { dwell 0; pins line=1; c0 = 2;
                  else -> RP }
   state RP     { dwell 0; push_c0;
-                 else -> IDLE }
+                 else -> CHK }
+
+  # throw away host bytes the frame did not use (after a lost arbitration), so no new frame starts mid-bus
+  state CHK    { dwell 0;
+                 on tx_nonempty -> DRAIN;  else -> IDLE }
+  state DRAIN  { dwell 0; pull;
+                 else -> CHK }
