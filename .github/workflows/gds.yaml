@@ -1,7 +1,11 @@
 name: gds
 
+# The full flow takes ~80 min, so do not run it on every push of every branch.
+# Runs on main, on pull requests, and on demand.
 on:
   push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 jobs:
