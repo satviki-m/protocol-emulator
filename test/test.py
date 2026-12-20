@@ -405,3 +405,90 @@ async def test_can_tx_variable_length(dut):
         assert got == wire, f"id {identifier:#x} data {data}: wire differs from the model at bit {[i for i in range(n) if got[i] != wire[i]][:3]}"
         assert bit_at(start_cycle, log, n + 1, cpb) == 0, "ACK slot"
         assert await host.read(RX) == 0, "result: acknowledged"
+
+
+@cocotb.test()
+async def test_usb_token_rx_waits_for_eop(dut):
+    """With both data lines wired (P12 = D-, P13 = D+) the receiver pushes the status byte only after SE0 (end of packet)."""
+    host = await start(dut)
+    await host.load_program(1, "usb_ls_token_rx_eop")
+    await host.write(SEL, 1)
+    await host.write(PIN_IN, 12)                    # D-: J = 1
+    await host.write(PIN_IN2, 13)                   # D+
+    await host.write(PER_LO, 2)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI | CTRL_RESYNC)
+
+    def lines(minus):                               # D- = minus, D+ = the opposite (J: D- high, K: D- low)
+        dut.uio_in.value = 0xF9 | (minus << 1) | ((1 - minus) << 2)
+
+    for pid, addr, endp in (("IN", 0x7F, 0xF), ("SETUP", 0x00, 0x0)):
+        _, levels = usb_token.token(pid, addr, endp)
+        expected = can_frame.pack_bytes(usb_token.token.logical)[:4]
+        lines(1)
+        await ClockCycles(dut.clk, 60)
+        for level in levels:
+            lines(level)
+            await ClockCycles(dut.clk, 16)
+        lines(1)                                    # idle J for a while: no end of packet yet
+        await ClockCycles(dut.clk, 24)
+        got = [await host.read(RX) for _ in range(4)]
+        assert got == expected, f"{pid}: got {[hex(v) for v in got]}, expected {[hex(v) for v in expected]}"
+        assert int(await host.read(FIFO_STATUS)) & 4, "the status byte must wait for the end of packet"
+        dut.uio_in.value = 0xF9                     # SE0: both lines low for two bit times
+        await ClockCycles(dut.clk, 32)
+        lines(1)
+        await ClockCycles(dut.clk, 40)
+        assert await host.read(RX) == 0x01, "status after EOP: CRC ok, no stuff error"
+
+
+@cocotb.test()
+async def test_engine_watches_other_engine(dut):
+    """Engine 1 reads engine 0's output pin P5 inside the chip: it reports each start bit of the UART frames engine 0 sends."""
+    host = await start(dut)
+    await host.load_program(0, "uart_tx")
+    await host.load_program(1, "flag_watch")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 5)                   # P5 = uo_out[2], an output-only pin
+    await host.write(PER_LO, 2)
+    await host.write(CTRL, CTRL_ENABLE)             # engine 0 first, so its pin is driven (high) before engine 1 looks at it
+    await host.write(SEL, 1)
+    await host.write(PIN_IN, 5)                     # engine 1 watches P5
+    await host.write(PER_LO, 2)
+    await host.write(CTRL, CTRL_ENABLE)
+    await host.write(SEL, 0)
+    await host.write(TX, 0xFF)                      # a byte of ones: the line is low only during the start bit
+    await host.write(TX, 0xFF)
+    await ClockCycles(dut.clk, 16 * 10 * 3)
+    await host.write(SEL, 1)
+    assert [await host.read(RX), await host.read(RX)] == [5, 5], "one report per start bit"
+    assert int(await host.read(FIFO_STATUS)) & 4, "and no more"
+
+
+@cocotb.test()
+async def test_debug_can_rx_zero_frame(dut):
+    """TEMPORARY diagnostic: log the engine registers at every push while receiving the all-zero-ID, 8-byte frame."""
+    host = await start(dut)
+    await host.load_program(0, "can_frame_rx_var")
+    await host.write(SEL, 0)
+    await host.write(PIN_IN, 12)
+    await host.write(PER_LO, 2)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
+    engine = dut.engines[0].can_style.blk.engine
+    log = []
+
+    async def monitor():
+        prev_state = None
+        while True:
+            await RisingEdge(dut.clk)
+            state = int(engine.state.value)
+            if state != prev_state:
+                log.append(f"t={cocotb.utils.get_sim_time('ns')} state={state} c0={int(engine.c0.value)} c1={int(engine.c1.value)} rx={int(engine.rx.value):02x} pin={int(dut.uio_in.value) >> 1 & 1}")
+                prev_state = state
+
+    cocotb.start_soon(monitor())
+    bits, wire = can_frame.frame(0x000, [0x00, 0x80, 0x01, 0xAA, 0x55, 0x0F, 0xF0, 0x3C])
+    dut._log.info("wire: " + "".join(str(b) for b in wire))
+    driver = cocotb.start_soon(drive_bits(dut, wire))
+    await driver
+    for line in log[:90]:
+        dut._log.info("DBG " + line)
