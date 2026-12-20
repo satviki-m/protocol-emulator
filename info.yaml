@@ -1,0 +1,57 @@
+# Tiny Tapeout project information
+project:
+  title:        "Protocol Emulator"      # Project title
+  author:       ""      # TODO: your name
+  discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
+  description:  "Reprogrammable protocol emulator: extended state machines plus a stream-block toolkit"
+  language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
+  clock_hz:     60000000 # Clock frequency in Hz (RP2350 on the demo board generates 60 MHz)
+
+  # How many tiles your design occupies? A single tile is about 202x155 uM.
+  tiles: "8x4"          # Competition requirement: 8x4
+
+  # Your top module name must start with "tt_um_". Make it unique by including your github username:
+  top_module:  "tt_um_protocol_emulator"
+
+  # List your project's source files here.
+  # Source files must be in ./src and you must list each source file separately, one per line.
+  # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
+  source_files:
+    - "project.v"
+
+# The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
+# This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
+# Draft pin map (see README section 8). P0..P18 are protocol pins assigned to engines by the pin matrix.
+pinout:
+  # Inputs
+  ui[0]: "HOST_SCK"
+  ui[1]: "HOST_CS_N"
+  ui[2]: "HOST_MOSI"
+  ui[3]: "P0"
+  ui[4]: "P1"
+  ui[5]: "P2"
+  ui[6]: "P3"
+  ui[7]: "P4"
+
+  # Outputs
+  uo[0]: "HOST_MISO"
+  uo[1]: "HOST_IRQ"
+  uo[2]: "P5"
+  uo[3]: "P6"
+  uo[4]: "P7"
+  uo[5]: "P8"
+  uo[6]: "P9"
+  uo[7]: "P10"
+
+  # Bidirectional pins
+  uio[0]: "P11"
+  uio[1]: "P12"
+  uio[2]: "P13"
+  uio[3]: "P14"
+  uio[4]: "P15"
+  uio[5]: "P16"
+  uio[6]: "P17"
+  uio[7]: "P18"
+
+# Do not change!
+yaml_version: 6
