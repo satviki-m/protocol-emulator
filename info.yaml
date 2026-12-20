@@ -30,6 +30,9 @@ project:
     - "crc_serial.v"
     - "stuff_tracker.v"
     - "nrzi_encoder.v"
+    - "rx_pipeline.v"
+    - "bit_destuffer.v"
+    - "nrzi_decoder.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).

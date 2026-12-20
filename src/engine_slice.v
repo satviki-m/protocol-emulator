@@ -14,6 +14,7 @@ module engine_slice #(
     parameter [CRC_WIDTH-1:0] CRC_POLY = 15'h4599,
     parameter [CRC_WIDTH-1:0] CRC_INIT = 15'h0000,
     parameter CRC_INVERT      = 0,
+    parameter [CRC_WIDTH-1:0] CRC_RESIDUE = 15'h0000,   // value the CRC register holds after a good received frame
     parameter STUFF_LIMIT     = 5,
     parameter STUFF_ONLY_ONES = 0
 ) (
@@ -26,6 +27,7 @@ module engine_slice #(
     input  wire            miso,
     input  wire            stuff_en,   // pipeline switches (from the engine's control register)
     input  wire            nrzi_en,
+    input  wire            resync_en,  // receive states re-align their sampling point on every input edge
     output wire            pop,        // engine consumes tx_data this cycle
     output wire            bit_sent,   // a send_* op runs this cycle (observation point for the checks)
     output wire            rx_push,    // engine hands rx_data to the host this cycle
@@ -46,12 +48,12 @@ module engine_slice #(
   assign dwell_o = dwell_cnt;
   assign sh_o = sh;
   assign rx_o = rx;
-  assign rx_data = rx;
 
   wire [W-1:0] cur = tbl[state*W +: W];
-  // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4 rx_lsb (last sampled input bit), 5 arb_lost (last sampled bit != driven line), 6 stuff_due (stuffer wants a stuff bit next), 7..15 unused (0)
+  // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4 rx_lsb (last sampled input bit), 5 arb_lost (last sampled bit != driven line),
+  // 6 stuff_due (stuffer wants a stuff bit next), 7 in_low (input pin is 0), 8 in_high (input pin is 1), 9..15 unused (0)
   wire pipe_stuff_due;
-  wire [15:0] cv = {9'd0, pipe_stuff_due, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
+  wire [15:0] cv = {7'd0, miso, !miso, pipe_stuff_due, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
 
   wire [AW-1:0] a0 = cur[0*AW +: AW];
   wire [AW-1:0] a1 = cur[1*AW +: AW];
@@ -92,7 +94,36 @@ module engine_slice #(
       .clk(clk), .rst_n(rst_n), .restart(pull_now), .send(pipe_send), .kind(nw_blk[1:0]), .data_bit(data_bit_now),
       .stuff_en(stuff_en), .nrzi_en(nrzi_en), .level(pipe_level), .stuff_due(pipe_stuff_due));
   assign pop     = rst_n && (pull_now || refill);
-  assign rx_push = rst_n && evaluate && (nw_blk == 4'd5);
+  assign rx_push = rst_n && evaluate && (nw_blk == 4'd5 || nw_blk == 4'd15);
+
+  // ---- recv_* block ops: the input pin goes through NRZI decode -> stuff-bit removal -> CRC check ----
+  //   recv_raw (12)     take a bit (not part of the CRC);  recv_data (13)  take a bit that is part of the CRC
+  //   rx_start (14)     start of a frame: reset the receive pipeline;  push_status (15)  hand {stuff error, CRC ok} to the host
+  // Data bits shift into rx (first bit received ends up in the top after 8). A stuff bit is dropped, and in a receive
+  // state `c0--` only counts real data bits, so a program just counts "8 bits" however many stuff bits come in.
+  wire is_recv_op   = (nw_blk == 4'd12) || (nw_blk == 4'd13);
+  wire recv_now     = evaluate && is_recv_op;
+  wire rx_start_now = evaluate && (nw_blk == 4'd14);
+  wire rx_valid, rx_bit, rx_err, rx_crc_ok;
+  rx_pipeline #(.CRC_WIDTH(CRC_WIDTH), .CRC_POLY(CRC_POLY), .CRC_INIT(CRC_INIT), .CRC_RESIDUE(CRC_RESIDUE),
+                .STUFF_LIMIT(STUFF_LIMIT), .STUFF_ONLY_ONES(STUFF_ONLY_ONES)) rx_pipe (
+      .clk(clk), .rst_n(rst_n), .restart(rx_start_now), .step(recv_now), .level(miso),
+      .stuff_en(stuff_en), .nrzi_en(nrzi_en), .crc_en(nw_blk == 4'd13),
+      .data_valid(rx_valid), .data_bit(rx_bit), .stuff_error(rx_err), .crc_ok(rx_crc_ok));
+  reg stuff_error_seen;                                   // sticky until the next rx_start
+  always @(posedge clk)
+    if (!rst_n || rx_start_now) stuff_error_seen <= 1'b0;
+    else if (recv_now && rx_err) stuff_error_seen <= 1'b1;
+  assign rx_data = (nw_blk == 4'd15) ? {6'd0, stuff_error_seen, rx_crc_ok} : rx;
+
+  // ---- resync: an input edge inside a receive state restarts the wait for the next sample at the middle of the bit ----
+  // (a state of dwell D samples every D+1 ticks; edges come at bit boundaries, half a bit after the sample)
+  reg  miso_q;
+  always @(posedge clk) miso_q <= miso;
+  wire [4:0] cur_dwell = cur[3*AW+12 +: 5];
+  wire [4:0] cur_half  = cur_dwell >> 1;
+  wire cur_is_recv     = (cur[3*AW+8 +: 4] == 4'd12) || (cur[3*AW+8 +: 4] == 4'd13);
+  wire resync_now      = resync_en && (miso != miso_q) && cur_is_recv && !evaluate && (dwell_cnt > cur_half);
 
   initial begin
     state = 0; line = 1; sck = 0; cs_n = 1; c0 = 0; dwell_cnt = 0; sh = 0; sh_count = 0; rx = 0;
@@ -123,6 +154,7 @@ module engine_slice #(
           4'd2: begin line <= sh[0]; sh <= {1'b0, sh[7:1]}; end        // LSB first
           4'd3: begin line <= sh[7]; sh <= {sh[6:0], 1'b0}; end        // MSB first
           4'd4: rx <= {rx[6:0], miso};                                  // sample MISO
+          4'd12, 4'd13: if (rx_valid) rx <= {rx[6:0], rx_bit};          // recv_raw / recv_data
           4'd8, 4'd9: begin                                                    // send_raw / send_data: consume a data bit
             line <= pipe_level;
             if (refill) begin sh <= {tx_data[6:0], 1'b0}; sh_count <= 4'd7; end
@@ -133,11 +165,12 @@ module engine_slice #(
         endcase
         case (nw_ctr)
           2'd1: c0 <= nw_cval;
-          2'd2: c0 <= c0 - 1'b1;
+          2'd2: if (!(is_recv_op && !rx_valid)) c0 <= c0 - 1'b1;        // in a receive state only data bits count
           2'd3: c0 <= c0 + 1'b1;
           default: ;
         endcase
       end
     end
+    if (rst_n && resync_now) dwell_cnt <= cur_half;       // overrides the countdown above
   end
 endmodule

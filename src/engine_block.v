@@ -10,6 +10,7 @@ module engine_block #(
     parameter [CRC_WIDTH-1:0] CRC_POLY = 15'h4599,
     parameter [CRC_WIDTH-1:0] CRC_INIT = 15'h0000,
     parameter CRC_INVERT      = 0,
+    parameter [CRC_WIDTH-1:0] CRC_RESIDUE = 15'h0000,
     parameter STUFF_LIMIT     = 5,
     parameter STUFF_ONLY_ONES = 0
 ) (
@@ -19,6 +20,7 @@ module engine_block #(
     input  wire          enable,
     input  wire          stuff_en,
     input  wire          nrzi_en,
+    input  wire          resync_en,
     input  wire [15:0]   period,
     input  wire          tbl_we,
     input  wire [AB-1:0] tbl_waddr,
@@ -38,6 +40,11 @@ module engine_block #(
     output wire          cs_n
 );
   wire engine_rst_n = rst_n && enable;
+
+  // The input pin is asynchronous to the chip clock: two flip-flops before the engine sees it.
+  reg [1:0] pin_sync_ff;
+  always @(posedge clk) pin_sync_ff <= {pin_sync_ff[0], pin_in};
+  wire pin_sync = pin_sync_ff[1];
 
   wire tick;
   tick_gen ticker (.clk(clk), .rst_n(rst_n), .run(enable), .period(period), .tick(tick));
@@ -59,10 +66,10 @@ module engine_block #(
                      .pop(rx_pop), .dout(rx_head), .empty(rx_empty), .full(rx_full));
 
   wire [AB-1:0] state;
-  engine_slice #(.ABITS(AB), .CRC_WIDTH(CRC_WIDTH), .CRC_POLY(CRC_POLY), .CRC_INIT(CRC_INIT), .CRC_INVERT(CRC_INVERT),
+  engine_slice #(.ABITS(AB), .CRC_WIDTH(CRC_WIDTH), .CRC_POLY(CRC_POLY), .CRC_INIT(CRC_INIT), .CRC_INVERT(CRC_INVERT), .CRC_RESIDUE(CRC_RESIDUE),
                  .STUFF_LIMIT(STUFF_LIMIT), .STUFF_ONLY_ONES(STUFF_ONLY_ONES)) engine (
       .clk(clk), .rst_n(engine_rst_n), .tick(tick), .tbl(tbl),
-      .tx_valid(!tx_empty), .tx_data(tx_data), .miso(pin_in), .stuff_en(stuff_en), .nrzi_en(nrzi_en),
+      .tx_valid(!tx_empty), .tx_data(tx_data), .miso(pin_sync), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .resync_en(resync_en),
       .pop(pop), .bit_sent(), .rx_push(rx_push), .rx_data(rx_data),
       .line(line), .sck(sck), .cs_n(cs_n),
       .state(state), .c0(), .dwell_o(), .sh_o(), .rx_o());

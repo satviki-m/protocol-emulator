@@ -47,6 +47,7 @@ def token(pid, addr, endp):
         if b == 0:
             level ^= 1
         levels.append(level)
+    token.logical = logical
     host = (sync + pid_bits + field + [0] * 5)
     host_bytes = [sum(host[8 * i + j] << (7 - j) for j in range(8)) for i in range(4)]
     return host_bytes, levels

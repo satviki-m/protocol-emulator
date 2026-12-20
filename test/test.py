@@ -10,7 +10,10 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, RisingEdge
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sw", "compiler"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sw", "model"))
 import smc  # noqa: E402
+import usb_token  # noqa: E402
+import can_frame  # noqa: E402
 
 PROGRAMS = os.path.join(os.path.dirname(__file__), "..", "programs")
 ABITS = 4                      # the chip has 16 states per engine
@@ -19,7 +22,7 @@ HALF = 6                       # clocks per half period of the host's SPI clock
 # register addresses (see src/host_regs.v)
 ID, STATUS, SEL, CTRL, PER_LO, PER_HI, TBL_STATE, TBL_B0, TBL_COMMIT = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0D
 PIN_LINE, PIN_SCK, PIN_CS, PIN_IN, TX, RX, FIFO_STATUS, FIFO_CLEAR = 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
-CTRL_ENABLE, CTRL_STUFF, CTRL_NRZI, CTRL_OPEN_DRAIN = 1, 2, 4, 8
+CTRL_ENABLE, CTRL_STUFF, CTRL_NRZI, CTRL_OPEN_DRAIN, CTRL_RESYNC = 1, 2, 4, 8, 16
 
 
 class Host:
@@ -172,3 +175,81 @@ async def test_spi_master_receives(dut):
     await ClockCycles(dut.clk, 40)
     assert await host.read(FIFO_STATUS) & 4 == 0, "a received byte must be waiting"
     assert await host.read(RX) == slave_byte
+
+
+async def drive_bits(dut, levels, clocks_per_bit=16, pin=1):
+    """Put a bit sequence on uio_in[pin] (pin P11+pin), one bit every `clocks_per_bit` clocks, idle high before and after."""
+    def set_level(v):
+        dut.uio_in.value = 0xFF & ~(1 << pin) | (v << pin)
+    set_level(1)
+    await ClockCycles(dut.clk, 60)
+    for level in levels:
+        set_level(level)
+        await ClockCycles(dut.clk, clocks_per_bit)
+    set_level(1)
+    await ClockCycles(dut.clk, 6 * clocks_per_bit)
+
+
+async def usb_rx(dut, host, token, clocks_per_bit=16):
+    pid, addr, endp = token
+    _, levels = usb_token.token(pid, addr, endp)
+    logical = usb_token.token.logical
+    expected = can_frame.pack_bytes(logical)[:4] + [0x01]       # 4 bytes of bits in arrival order, then {no error, CRC ok}
+    await drive_bits(dut, levels, clocks_per_bit)
+    got = [await host.read(RX) for _ in range(5)]
+    assert got == expected, f"{token}: got {[hex(v) for v in got]}, expected {[hex(v) for v in expected]}"
+
+
+@cocotb.test()
+async def test_usb_token_rx(dut):
+    """Engine 1 receives USB low-speed tokens (SYNC, PID, address, endpoint, CRC5, NRZI, stuffing) from the model."""
+    host = await start(dut)
+    await host.load_program(1, "usb_ls_token_rx")
+    await host.write(SEL, 1)
+    await host.write(PIN_IN, 12)                    # P12 = uio[1]
+    await host.write(PER_LO, 2)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI | CTRL_RESYNC)
+    await usb_rx(dut, host, ("IN", 0x7F, 0xF))      # needs a stuff bit
+    await usb_rx(dut, host, ("OUT", 0x15, 0xE))
+    await usb_rx(dut, host, ("SETUP", 0x00, 0x0))
+
+
+@cocotb.test()
+async def test_usb_token_rx_clock_skew(dut):
+    """The same receive program with the sender 6 % fast (15 clocks per bit instead of 16): edge resync keeps it locked."""
+    host = await start(dut)
+    await host.load_program(1, "usb_ls_token_rx")
+    await host.write(SEL, 1)
+    await host.write(PIN_IN, 12)
+    await host.write(PER_LO, 2)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI | CTRL_RESYNC)
+    await usb_rx(dut, host, ("IN", 0x7F, 0xF), clocks_per_bit=15)
+
+
+@cocotb.test()
+async def test_can_rx(dut):
+    """Engine 0 receives CAN standard frames (1 data byte, stuffing, CRC-15) from the model, including a bad CRC."""
+    host = await start(dut)
+    await host.load_program(0, "can_frame_rx")
+    await host.write(SEL, 0)
+    await host.write(PIN_IN, 12)
+    await host.write(PER_LO, 2)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
+
+    for identifier, data in ((0x123, 0xA5), (0x000, 0x00), (0x7FF, 0xFF)):      # the last two force many stuff bits
+        bits, wire = can_frame.frame(identifier, [data])
+        expected = can_frame.pack_bytes(bits)
+        expected[5] &= 0x03                                     # the last byte holds only 2 new bits
+        await drive_bits(dut, wire)
+        got = [await host.read(RX) for _ in range(7)]
+        got[5] &= 0x03
+        assert got[:6] == expected, f"id {identifier:#x}: got {[hex(v) for v in got]}, expected {[hex(v) for v in expected]}"
+        assert got[6] == 0x01, f"status {got[6]:#x}: CRC must be ok, no stuff error"
+
+    # a frame with one flipped data bit must be reported as a CRC error
+    bits, wire = can_frame.frame(0x123, [0xA5])
+    bad = list(wire)
+    bad[20] ^= 1                                                # corrupt a bit (this model frame has no stuff bit near it)
+    await drive_bits(dut, bad)
+    status = [await host.read(RX) for _ in range(7)][6]
+    assert status & 1 == 0 or status & 2, f"corrupted frame was accepted, status {status:#x}"

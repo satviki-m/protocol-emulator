@@ -4,7 +4,7 @@
 //  0x00  ID          R       0x5E
 //  0x01  STATUS      R       bit e = engine e is mid-frame (its state is not state 0)
 //  0x02  SEL         RW      selected engine
-//  0x03  CTRL        RW      bit0 enable (also releases reset), bit1 stuffing, bit2 NRZI, bit3 open drain
+//  0x03  CTRL        RW      bit0 enable (also releases reset), bit1 stuffing, bit2 NRZI, bit3 open drain, bit4 receive resync
 //  0x04  PERIOD_LO   RW      tick period in clocks, low byte   (0 or 1 = a tick every clock)
 //  0x05  PERIOD_HI   RW      ... high byte
 //  0x06  TBL_STATE   RW      state number to write
@@ -37,6 +37,7 @@ module host_regs #(
     output wire [N-1:0]     stuff_en,
     output wire [N-1:0]     nrzi_en,
     output wire [N-1:0]     open_drain,
+    output wire [N-1:0]     resync_en,
     output wire [N*16-1:0]  period,
     output wire [N*3*5-1:0] out_pin,
     output wire [N*5-1:0]   in_pin,
@@ -59,7 +60,7 @@ module host_regs #(
                    A_PIN_LINE = 7'h0E, A_PIN_SCK = 7'h0F, A_PIN_CS = 7'h10, A_PIN_IN = 7'h11,
                    A_TX = 7'h12, A_RX = 7'h13, A_FIFO_STATUS = 7'h14, A_FIFO_CLEAR = 7'h15;
 
-  reg [3:0]  ctrl      [0:N-1];
+  reg [4:0]  ctrl      [0:N-1];
   reg [15:0] per       [0:N-1];
   reg [4:0]  pin_line  [0:N-1];
   reg [4:0]  pin_sck   [0:N-1];
@@ -80,7 +81,7 @@ module host_regs #(
       tbl_state <= {AB{1'b0}};
       staging <= 48'd0;
       for (i = 0; i < N; i = i + 1) begin
-        ctrl[i] <= 4'd0;  per[i] <= 16'd1;
+        ctrl[i] <= 5'd0;  per[i] <= 16'd1;
         pin_line[i] <= 5'd31;  pin_sck[i] <= 5'd31;  pin_cs[i] <= 5'd31;  pin_in[i] <= 5'd31;
       end
     end else if (wr_pulse) begin
@@ -96,7 +97,7 @@ module host_regs #(
         default: ;
       endcase
       if (sel_ok) case (addr)
-        A_CTRL:     ctrl[s]     <= wdata[3:0];
+        A_CTRL:     ctrl[s]     <= wdata[4:0];
         A_PER_LO:   per[s][7:0] <= wdata;
         A_PER_HI:   per[s][15:8] <= wdata;
         A_PIN_LINE: pin_line[s] <= wdata[4:0];
@@ -117,6 +118,7 @@ module host_regs #(
       assign stuff_en[e]   = ctrl[e][1];
       assign nrzi_en[e]    = ctrl[e][2];
       assign open_drain[e] = ctrl[e][3];
+      assign resync_en[e]  = ctrl[e][4];
       assign period[e*16 +: 16] = per[e];
       assign out_pin[(e*3+0)*5 +: 5] = pin_line[e];
       assign out_pin[(e*3+1)*5 +: 5] = pin_sck[e];
@@ -133,7 +135,7 @@ module host_regs #(
   assign tx_byte   = wdata;
 
   // ---- reads ----
-  wire [3:0] sel_ctrl  = sel_ok ? ctrl[s] : 4'd0;
+  wire [4:0] sel_ctrl  = sel_ok ? ctrl[s] : 5'd0;
   wire [15:0] sel_per  = sel_ok ? per[s]  : 16'd0;
   wire [7:0] sel_rx    = sel_ok ? rx_head[s*8 +: 8] : 8'd0;
   wire [3:0] sel_flags = sel_ok ? fifo_flags[s*4 +: 4] : 4'b0101;
@@ -142,7 +144,7 @@ module host_regs #(
       A_ID:         rdata = 8'h5E;
       A_STATUS:     rdata = {{(8-N){1'b0}}, busy};
       A_SEL:        rdata = sel;
-      A_CTRL:       rdata = {4'd0, sel_ctrl};
+      A_CTRL:       rdata = {3'd0, sel_ctrl};
       A_PER_LO:     rdata = sel_per[7:0];
       A_PER_HI:     rdata = sel_per[15:8];
       A_TBL_STATE:  rdata = {{(8-AB){1'b0}}, tbl_state};

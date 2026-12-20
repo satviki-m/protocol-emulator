@@ -32,7 +32,7 @@ module tt_um_protocol_emulator (
       .addr(bus_addr), .wdata(bus_wdata), .wr_pulse(bus_wr), .rd_pulse(bus_rd), .rdata(bus_rdata));
 
   // ---- registers ----
-  wire [N-1:0]      enable, stuff_en, nrzi_en, open_drain, tbl_we, tx_push, rx_pop, fifo_clear, busy;
+  wire [N-1:0]      enable, stuff_en, nrzi_en, open_drain, resync_en, tbl_we, tx_push, rx_pop, fifo_clear, busy;
   wire [N*16-1:0]   period;
   wire [N*3*5-1:0]  out_pin;
   wire [N*5-1:0]    in_pin;
@@ -43,7 +43,7 @@ module tt_um_protocol_emulator (
   wire [N*4-1:0]    fifo_flags;
   host_regs #(.N(N), .AB(AB), .W(W)) regs (
       .clk(clk), .rst_n(rst_n), .addr(bus_addr), .wdata(bus_wdata), .wr_pulse(bus_wr), .rd_pulse(bus_rd), .rdata(bus_rdata),
-      .enable(enable), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .open_drain(open_drain), .period(period),
+      .enable(enable), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .open_drain(open_drain), .resync_en(resync_en), .period(period),
       .out_pin(out_pin), .in_pin(in_pin), .tbl_we(tbl_we), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
       .tx_push(tx_push), .rx_pop(rx_pop), .fifo_clear(fifo_clear), .tx_byte(tx_byte),
       .busy(busy), .rx_head(rx_head), .fifo_flags(fifo_flags));
@@ -56,17 +56,17 @@ module tt_um_protocol_emulator (
       // Engine 0 has a CAN-style pipeline (CRC-15, stuff after 5 equal bits);
       // engine 1 has a USB-style one (CRC-5, stuff a zero after 6 ones). UART/SPI/I2C run on either.
       if (e == 0) begin : can_style
-        engine_block #(.AB(AB), .W(W), .CRC_WIDTH(15), .CRC_POLY(15'h4599), .CRC_INIT(15'h0000), .CRC_INVERT(0),
+        engine_block #(.AB(AB), .W(W), .CRC_WIDTH(15), .CRC_POLY(15'h4599), .CRC_INIT(15'h0000), .CRC_INVERT(0), .CRC_RESIDUE(15'h0000),
                        .STUFF_LIMIT(5), .STUFF_ONLY_ONES(0)) blk (
-            .clk(clk), .rst_n(rst_n), .enable(enable[e]), .stuff_en(stuff_en[e]), .nrzi_en(nrzi_en[e]),
+            .clk(clk), .rst_n(rst_n), .enable(enable[e]), .stuff_en(stuff_en[e]), .nrzi_en(nrzi_en[e]), .resync_en(resync_en[e]),
             .period(period[e*16 +: 16]), .tbl_we(tbl_we[e]), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
             .tx_push(tx_push[e]), .tx_byte(tx_byte), .rx_pop(rx_pop[e]), .fifo_clear(fifo_clear[e]),
             .busy(busy[e]), .rx_head(rx_head[e*8 +: 8]), .fifo_flags(fifo_flags[e*4 +: 4]),
             .pin_in(eng_in[e]), .line(eng_line[e]), .sck(eng_sck[e]), .cs_n(eng_cs_n[e]));
       end else begin : usb_style
-        engine_block #(.AB(AB), .W(W), .CRC_WIDTH(5), .CRC_POLY(5'h05), .CRC_INIT(5'h1F), .CRC_INVERT(1),
+        engine_block #(.AB(AB), .W(W), .CRC_WIDTH(5), .CRC_POLY(5'h05), .CRC_INIT(5'h1F), .CRC_INVERT(1), .CRC_RESIDUE(5'b01100),
                        .STUFF_LIMIT(6), .STUFF_ONLY_ONES(1)) blk (
-            .clk(clk), .rst_n(rst_n), .enable(enable[e]), .stuff_en(stuff_en[e]), .nrzi_en(nrzi_en[e]),
+            .clk(clk), .rst_n(rst_n), .enable(enable[e]), .stuff_en(stuff_en[e]), .nrzi_en(nrzi_en[e]), .resync_en(resync_en[e]),
             .period(period[e*16 +: 16]), .tbl_we(tbl_we[e]), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
             .tx_push(tx_push[e]), .tx_byte(tx_byte), .rx_pop(rx_pop[e]), .fifo_clear(fifo_clear[e]),
             .busy(busy[e]), .rx_head(rx_head[e*8 +: 8]), .fifo_flags(fifo_flags[e*4 +: 4]),

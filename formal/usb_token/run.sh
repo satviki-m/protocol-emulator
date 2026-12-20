@@ -21,6 +21,9 @@ read_verilog -formal crc_serial.v
 read_verilog -formal stuff_tracker.v
 read_verilog -formal nrzi_encoder.v
 read_verilog -formal tx_pipeline.v
+read_verilog -formal bit_destuffer.v
+read_verilog -formal nrzi_decoder.v
+read_verilog -formal rx_pipeline.v
 read_verilog -formal engine_slice.v
 read_verilog -formal usb_token_proof.v
 prep -top usb_token_proof
@@ -31,6 +34,9 @@ prep -top usb_token_proof
 ../../src/stuff_tracker.v
 ../../src/nrzi_encoder.v
 ../../src/tx_pipeline.v
+../../src/bit_destuffer.v
+../../src/nrzi_decoder.v
+../../src/rx_pipeline.v
 usb_token_proof.v
 table.vh
 vector.vh

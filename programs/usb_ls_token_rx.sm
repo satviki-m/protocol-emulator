@@ -1,0 +1,29 @@
+# USB low-speed TOKEN packet receiver (SYNC, PID, 7-bit address + 4-bit endpoint, CRC5), through the receive pipeline.
+# Bit time = 8 ticks; the first sample is taken mid-bit, and with `resync` on every input edge re-aligns the sampling point.
+# The host gets 5 bytes: SYNC, PID, first 8 field bits, last 3 field bits + 5 CRC bits, and a status byte
+# {stuff error, CRC ok}. Every byte holds the bits in the order they arrived (first bit on the wire in the top), i.e.
+# bit-reversed relative to USB's LSB-first fields. Not modelled yet: EOP detection (needs the second data pin).
+# Needs the engine configured with NRZI on, stuffing on, CRC-5 (see src/project.v, engine 1).
+program usb_ls_token_rx
+  state IDLE  { dwell 0; rx_start;
+                on in_low -> HALF;  else -> IDLE }
+  state HALF  { dwell 1; c0 = 8;
+                else -> SYNC }
+  state SYNC  { dwell 7; recv_raw; c0--;
+                on c0_zero -> P1;  else -> SYNC }
+  state P1    { dwell 0; push; c0 = 8;
+                else -> PID }
+  state PID   { dwell 7; recv_raw; c0--;
+                on c0_zero -> P2;  else -> PID }
+  state P2    { dwell 0; push; c0 = 8;
+                else -> D1 }
+  state D1    { dwell 7; recv_data; c0--;
+                on c0_zero -> P3;  else -> D1 }
+  state P3    { dwell 0; push; c0 = 8;
+                else -> D2 }
+  state D2    { dwell 7; recv_data; c0--;
+                on c0_zero -> P4;  else -> D2 }
+  state P4    { dwell 0; push;
+                else -> ST }
+  state ST    { dwell 0; push_status;
+                else -> IDLE }

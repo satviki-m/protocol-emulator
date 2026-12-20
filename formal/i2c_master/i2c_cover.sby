@@ -10,6 +10,9 @@ read_verilog -formal crc_serial.v
 read_verilog -formal stuff_tracker.v
 read_verilog -formal nrzi_encoder.v
 read_verilog -formal tx_pipeline.v
+read_verilog -formal bit_destuffer.v
+read_verilog -formal nrzi_decoder.v
+read_verilog -formal rx_pipeline.v
 read_verilog -formal engine_slice.v
 read_verilog -formal -DCOVER i2c_proof.v
 prep -top i2c_proof
@@ -20,6 +23,9 @@ prep -top i2c_proof
 ../../src/stuff_tracker.v
 ../../src/nrzi_encoder.v
 ../../src/tx_pipeline.v
+../../src/bit_destuffer.v
+../../src/nrzi_decoder.v
+../../src/rx_pipeline.v
 i2c_proof.v
 table.vh
 invariants.vh
