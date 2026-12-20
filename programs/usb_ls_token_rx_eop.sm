@@ -5,7 +5,7 @@
 # Needs the engine configured with NRZI on, stuffing on, CRC-5 (see src/project.v, engine 1).
 program usb_ls_token_rx_eop
   state IDLE  { dwell 0; rx_start;
-                on in_low -> HALF;  else -> IDLE }
+                on in2_high -> HALF;  else -> IDLE }     # start of SYNC: K = D+ high (D- low); SE0 also has D- low, so look at D+
   state HALF  { dwell 1; c0 = 8;
                 else -> SYNC }
   state SYNC  { dwell 7; recv_raw; c0--;

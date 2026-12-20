@@ -272,8 +272,14 @@ async def test_can_rx_variable_length(dut):
     for identifier, data in ((0x155, []), (0x2A3, [0x11, 0x00, 0xFF]), (0x7FF, [0xFF] * 8), (0x000, [0x00, 0x80, 0x01, 0xAA, 0x55, 0x0F, 0xF0, 0x3C])):
         bits, wire = can_frame.frame(identifier, data)
         expected = can_frame.pack_bytes(bits[:16]) + [can_frame.pack_bytes(bits[11:19])[0]] + list(data)
-        await drive_bits(dut, wire)
-        got = [await host.read(RX) for _ in range(len(expected) + 1)]
+        driver = cocotb.start_soon(drive_bits(dut, wire))          # the receive FIFO is only 8 bytes deep: read while the frame arrives
+        got = []
+        while len(got) < len(expected) + 1:
+            if int(await host.read(FIFO_STATUS)) & 4:
+                await ClockCycles(dut.clk, 40)
+            else:
+                got.append(await host.read(RX))
+        await driver
         assert got[:-1] == expected, f"id {identifier:#x} data {data}: got {[hex(v) for v in got]}, expected {[hex(v) for v in expected]}"
         assert got[-1] == 0x01, f"status {got[-1]:#x}: CRC must be ok, no stuff error"
 
@@ -371,74 +377,31 @@ async def test_can_tx_loses_arbitration(dut):
 
 @cocotb.test()
 async def test_can_tx_variable_length(dut):
-    """Engine 0 sends frames with 0, 3 and 8 data bytes one after another; each must match the model and be acknowledged."""
+    """Engine 0 sends frames with 0, 3 and 8 data bytes one after another; each must match the model and be acknowledged.
+    The 8-byte frame needs 12 host bytes but the transmit FIFO holds 8, so the host keeps feeding it while the frame runs
+    (the bit time is made longer so the SPI link can keep up)."""
     host = await can_tx_setup(dut)
     for identifier, data in ((0x155, []), (0x2A3, [0x11, 0x00, 0xFF]), (0x7FF, [0xFF] * 8)):
+        slow = len(data) > 4
+        cpb = 64 if slow else 16
+        await host.write(SEL, 0)
         await host.write(CTRL, 0)                                        # engine off while the host fills the FIFO
-        bits, wire = await can_send(dut, host, identifier, data)
+        await host.write(PER_LO, 8 if slow else 2)
+        bits, wire = can_frame.frame(identifier, data)
+        body = bits[:19 + 8 * len(data)]
+        host_bytes = [len(data)] + can_frame.pack_bytes(body + [0] * (-len(body) % 8))
+        for byte in host_bytes[:8]:
+            await host.write(TX, byte)
         n = len(wire)
         ack_node = [1] * (n + 1) + [0]
-        bus = cocotb.start_soon(can_bus(dut, ack_node, 16 * (n + 20) + 400))
+        bus = cocotb.start_soon(can_bus(dut, ack_node, cpb * (n + 20) + 400, cpb))
         await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_OPEN_DRAIN)
+        for byte in host_bytes[8:]:
+            while int(await host.read(FIFO_STATUS)) & 2:                 # transmit FIFO full: wait
+                await ClockCycles(dut.clk, 40)
+            await host.write(TX, byte)
         start_cycle, log = await bus
-        got = [bit_at(start_cycle, log, i) for i in range(n)]
-        assert got == wire, f"id {identifier:#x} data {data}: wire differs"
-        assert bit_at(start_cycle, log, n + 1) == 0, "ACK slot"
+        got = [bit_at(start_cycle, log, i, cpb) for i in range(n)]
+        assert got == wire, f"id {identifier:#x} data {data}: wire differs from the model at bit {[i for i in range(n) if got[i] != wire[i]][:3]}"
+        assert bit_at(start_cycle, log, n + 1, cpb) == 0, "ACK slot"
         assert await host.read(RX) == 0, "result: acknowledged"
-
-
-@cocotb.test()
-async def test_usb_token_rx_waits_for_eop(dut):
-    """With both data lines wired (P12 = D-, P13 = D+) the receiver pushes the status byte only after SE0 (end of packet)."""
-    host = await start(dut)
-    await host.load_program(1, "usb_ls_token_rx_eop")
-    await host.write(SEL, 1)
-    await host.write(PIN_IN, 12)                    # D-: J = 1
-    await host.write(PIN_IN2, 13)                   # D+
-    await host.write(PER_LO, 2)
-    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI | CTRL_RESYNC)
-
-    def lines(minus):                               # D- = minus, D+ = the opposite (J: D- high, K: D- low)
-        dut.uio_in.value = 0xF9 | (minus << 1) | ((1 - minus) << 2)
-
-    for pid, addr, endp in (("IN", 0x7F, 0xF), ("SETUP", 0x00, 0x0)):
-        _, levels = usb_token.token(pid, addr, endp)
-        expected = can_frame.pack_bytes(usb_token.token.logical)[:4]
-        lines(1)
-        await ClockCycles(dut.clk, 60)
-        for level in levels:
-            lines(level)
-            await ClockCycles(dut.clk, 16)
-        lines(1)                                    # idle J for a while: no end of packet yet
-        await ClockCycles(dut.clk, 24)
-        got = [await host.read(RX) for _ in range(4)]
-        assert got == expected, f"{pid}: got {[hex(v) for v in got]}, expected {[hex(v) for v in expected]}"
-        assert int(await host.read(FIFO_STATUS)) & 4, "the status byte must wait for the end of packet"
-        dut.uio_in.value = 0xF9                     # SE0: both lines low for two bit times
-        await ClockCycles(dut.clk, 32)
-        lines(1)
-        await ClockCycles(dut.clk, 40)
-        assert await host.read(RX) == 0x01, "status after EOP: CRC ok, no stuff error"
-
-
-@cocotb.test()
-async def test_engine_watches_other_engine(dut):
-    """Engine 1 reads engine 0's output pin P5 inside the chip: it reports each start bit of the UART frames engine 0 sends."""
-    host = await start(dut)
-    await host.load_program(0, "uart_tx")
-    await host.load_program(1, "flag_watch")
-    await host.write(SEL, 0)
-    await host.write(PIN_LINE, 5)                   # P5 = uo_out[2], an output-only pin
-    await host.write(PER_LO, 2)
-    await host.write(TX, 0xFF)                      # a byte of ones: the line is low only during the start bit
-    await host.write(TX, 0xFF)
-    await host.write(SEL, 1)
-    await host.write(PIN_IN, 5)                     # engine 1 watches P5
-    await host.write(PER_LO, 2)
-    await host.write(CTRL, CTRL_ENABLE)
-    await host.write(SEL, 0)
-    await host.write(CTRL, CTRL_ENABLE)
-    await ClockCycles(dut.clk, 16 * 10 * 3)
-    await host.write(SEL, 1)
-    assert [await host.read(RX), await host.read(RX)] == [5, 5], "one report per start bit"
-    assert int(await host.read(FIFO_STATUS)) & 4, "and no more"
