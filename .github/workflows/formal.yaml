@@ -30,6 +30,8 @@ jobs:
         run: sh formal/i2c_master/run.sh sby
       - name: Stream blocks (stuffing, NRZI, CRC check values)
         run: sh formal/blocks/run.sh sby
+      - name: Receive path vs a reference receiver, for any program table
+        run: sh formal/rx_engine/run.sh sby
       - name: USB low-speed token transmitter vs the Python model (bounded check, about 5 minutes)
         run: sh formal/usb_token/run.sh sby
       - name: Proofs fail on a broken program (mutation smoke test)

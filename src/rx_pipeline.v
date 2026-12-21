@@ -24,7 +24,8 @@ module rx_pipeline (
     output wire data_valid,
     output wire data_bit,
     output wire stuff_error,
-    output wire crc_ok
+    output wire crc_ok,
+    output wire [21:0] state_o       // {crc, stuff run, stuff last bit, NRZI previous level}: for the proof only
 );
   // 1. NRZI decode
   wire decoded, nrzi_prev;
@@ -33,11 +34,11 @@ module rx_pipeline (
 
   // 2. remove stuff bits
   wire valid_after_stuffing, bit_after_stuffing, error;
-  wire [3:0] unused_run;  wire unused_last;
+  wire [3:0] run;  wire last;
   bit_destuffer destuffer (
       .limit(stuff_limit), .only_ones(stuff_only_ones), .clk(clk), .rst_n(rst_n), .restart(restart), .step(step && stuff_en), .wire_bit(wire_bit),
       .data_valid(valid_after_stuffing), .data_out(bit_after_stuffing), .stuff_error(error),
-      .run_count(unused_run), .last_bit(unused_last));
+      .run_count(run), .last_bit(last));
   assign data_valid  = stuff_en ? valid_after_stuffing : step;
   assign data_bit    = wire_bit;
   assign stuff_error = error;
@@ -48,5 +49,6 @@ module rx_pipeline (
       .clk(clk), .rst_n(rst_n), .restart(restart), .drain(1'b0),
       .step(data_valid && crc_en), .bit_in(data_bit),
       .width(crc_width), .poly(crc_poly), .init(crc_init), .crc(crc));
+  assign state_o = {crc, run, last, nrzi_prev};
   assign crc_ok = (crc == (crc_residue & (16'hFFFF >> (5'd16 - crc_width))));
 endmodule

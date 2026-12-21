@@ -39,7 +39,8 @@ module engine_slice #(
     output reg  [3:0]      c1,         // second counter (variable-length fields: set from a received length, counts bytes)
     output wire [4:0]      dwell_o,    // exposed for the proof only
     output wire [7:0]      sh_o,
-    output wire [7:0]      rx_o
+    output wire [7:0]      rx_o,
+    output wire [22:0]     rx_state_o  // {stuff error seen, receive pipeline state}: for the proof only
 );
   reg [4:0] dwell_cnt;
   reg [7:0] sh;
@@ -107,15 +108,17 @@ module engine_slice #(
   wire recv_now     = evaluate && is_recv_op;
   wire rx_start_now = evaluate && (nw_blk == 4'd14);
   wire rx_valid, rx_bit, rx_err, rx_crc_ok;
+  wire [21:0] rx_pipe_state;
   rx_pipeline rx_pipe (
       .clk(clk), .rst_n(rst_n), .restart(rx_start_now), .step(recv_now), .level(miso),
       .stuff_en(stuff_en), .stuff_limit(stuff_limit), .stuff_only_ones(stuff_only_ones), .nrzi_en(nrzi_en), .crc_en(nw_blk == 4'd13),
       .crc_width(crc_width), .crc_poly(crc_poly), .crc_init(crc_init), .crc_residue(crc_residue),
-      .data_valid(rx_valid), .data_bit(rx_bit), .stuff_error(rx_err), .crc_ok(rx_crc_ok));
+      .data_valid(rx_valid), .data_bit(rx_bit), .stuff_error(rx_err), .crc_ok(rx_crc_ok), .state_o(rx_pipe_state));
   reg stuff_error_seen;                                   // sticky until the next rx_start
   always @(posedge clk)
     if (!rst_n || rx_start_now) stuff_error_seen <= 1'b0;
     else if (recv_now && rx_err) stuff_error_seen <= 1'b1;
+  assign rx_state_o = {stuff_error_seen, rx_pipe_state};
   assign rx_data = (nw_blk == 4'd15) ? {6'd0, stuff_error_seen, rx_crc_ok} :
                    (nw_blk == 4'd6)  ? {4'd0, c0} : rx;            // push_status / push_c0 / push
 

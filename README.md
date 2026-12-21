@@ -573,8 +573,10 @@ where needed, the real Tiny Tapeout/LibreLane flow.
   FIFO_STATUS (the FIFOs are 8 bytes deep, so a host must read while a long frame arrives). The chip is about 13,000 generic
   cells in Yosys with two engines; four engines (`N` in `src/project.v`) would be about 26,000, so two is the default until
   the hardening run says what fits. Stream-block proofs, UART/SPI/I2C proofs and the USB token check still pass with the
-  runtime CRC. Not yet done: error frames, formal proofs of the receive pipeline against the engine and of the CAN
-  programs, a hardening run for real area and timing.
+  runtime CRC. **Receive path proved** (`formal/rx_engine`): for any program table, any settings and any input, the byte,
+  stuff error, CRC, every byte pushed to the host and the data-bit count in `c0` match a reference receiver written from
+  the protocol rules (k-induction, 4-state table). Not yet done: error frames, proofs of the CAN programs, a hardening run
+  for real area and timing.
 
 Optimization techniques to apply:
 
