@@ -34,6 +34,8 @@ jobs:
         run: sh formal/rx_engine/run.sh sby
       - name: CAN variable-length receiver program proof (and two mutants)
         run: sh formal/can_rx/run.sh sby
+      - name: CAN transmitter program proof, every bit on the wire (and two mutants)
+        run: sh formal/can_tx/run.sh sby
       - name: USB low-speed token transmitter vs the Python model (bounded check, about 5 minutes)
         run: sh formal/usb_token/run.sh sby
       - name: Proofs fail on a broken program (mutation smoke test)

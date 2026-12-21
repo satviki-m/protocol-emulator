@@ -26,13 +26,14 @@ module tx_pipeline (
     input  wire [15:0] crc_init,
     input  wire        crc_invert,
     output wire       level,        // line level for this bit time
-    output wire       stuff_due     // the next bit must be KIND_STUFF
+    output wire       stuff_due,    // the next bit must be KIND_STUFF
+    output wire [20:0] state_o      // {crc, stuff run, stuff last bit}: for the proof only
 );
   localparam [1:0] KIND_RAW = 2'd0, KIND_DATA = 2'd1, KIND_CRC = 2'd2, KIND_STUFF = 2'd3;
 
   wire [15:0] crc;
   wire stuff_bit, due;
-  wire [3:0] unused_run;  wire unused_last;
+  wire [3:0] run;  wire last;
 
   // 1. which bit goes on the wire (before NRZI)
   wire crc_out_bit = crc[crc_width - 5'd1] ^ crc_invert;
@@ -48,7 +49,8 @@ module tx_pipeline (
   // 3. the stuffer watches every bit that goes on the wire
   stuff_tracker stuffer (
       .limit(stuff_limit), .only_ones(stuff_only_ones), .clk(clk), .rst_n(rst_n), .restart(restart), .step(send && stuff_en), .wire_bit(wire_bit),
-      .stuff_due(due), .stuff_bit(stuff_bit), .run_count(unused_run), .last_bit(unused_last));
+      .stuff_due(due), .stuff_bit(stuff_bit), .run_count(run), .last_bit(last));
+  assign state_o = {crc, run, last};
   assign stuff_due = stuff_en && due;
 
   // 4. NRZI turns the bit into a line level

@@ -55,3 +55,6 @@ formal/rx_engine/rx_engine_cover/
 formal/can_rx/table.vh
 formal/can_rx/can_rx/
 formal/can_rx/mutant.sm
+formal/can_tx/table.vh
+formal/can_tx/can_tx/
+formal/can_tx/mutant.sm

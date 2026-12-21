@@ -577,7 +577,10 @@ where needed, the real Tiny Tapeout/LibreLane flow.
   stuff error, CRC, every byte pushed to the host and the data-bit count in `c0` match a reference receiver written from
   the protocol rules (k-induction, 4-state table). **CAN receiver proved** (`formal/can_rx`): `can_frame_rx_var.sm` delivers bytes after data
   bits 8, 16, 19 and every 8 up to 19 + 8*DLC, then takes 15 CRC bits and delivers the status, for any waveform, tick
-  pattern and DLC. Not yet done: error frames, a proof of the CAN transmit program, a hardening run for real area and timing.
+  pattern and DLC. **CAN transmitter proved**
+  (`formal/can_tx`): every bit from start of frame to the last CRC bit is the host's bytes, the right CRC-15 or a stuff bit sent
+  exactly when due; the engine gives up arbitration only when the bus differs; the result byte matches what happened; for any
+  bytes, bus waveform, tick pattern and length. Not yet done: error frames, real area and timing from the hardening run.
 
 Optimization techniques to apply:
 

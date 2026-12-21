@@ -40,7 +40,8 @@ module engine_slice #(
     output wire [4:0]      dwell_o,    // exposed for the proof only
     output wire [7:0]      sh_o,
     output wire [7:0]      rx_o,
-    output wire [22:0]     rx_state_o  // {stuff error seen, receive pipeline state}: for the proof only
+    output wire [22:0]     rx_state_o, // {stuff error seen, receive pipeline state}: for the proof only
+    output wire [24:0]     tx_state_o  // {bits left in the shift register, transmit pipeline state}: for the proof only
 );
   reg [4:0] dwell_cnt;
   reg [7:0] sh;
@@ -90,12 +91,14 @@ module engine_slice #(
   wire pull_now     = evaluate && (nw_blk == 4'd1);
   wire data_bit_now = refill ? tx_data[7] : sh[7];
   wire pipe_level;
+  wire [20:0] tx_pipe_state;
+  assign tx_state_o = {sh_count, tx_pipe_state};
   assign bit_sent = pipe_send;
   tx_pipeline pipe (
       .clk(clk), .rst_n(rst_n), .restart(pull_now), .send(pipe_send), .kind(nw_blk[1:0]), .data_bit(data_bit_now),
       .stuff_en(stuff_en), .stuff_limit(stuff_limit), .stuff_only_ones(stuff_only_ones), .nrzi_en(nrzi_en),
       .crc_width(crc_width), .crc_poly(crc_poly), .crc_init(crc_init), .crc_invert(crc_invert),
-      .level(pipe_level), .stuff_due(pipe_stuff_due));
+      .level(pipe_level), .stuff_due(pipe_stuff_due), .state_o(tx_pipe_state));
   assign pop     = rst_n && (pull_now || refill);
   assign rx_push = rst_n && evaluate && (nw_blk == 4'd5 || nw_blk == 4'd6 || nw_blk == 4'd15);
 
