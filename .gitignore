@@ -50,3 +50,5 @@ formal/usb_token/vector.vh
 formal/usb_token/usb_token/
 formal/usb_token/*.log
 formal/usb_token/*.sby
+formal/rx_engine/rx_engine/
+formal/rx_engine/rx_engine_cover/
