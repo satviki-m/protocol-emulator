@@ -36,6 +36,8 @@ module tt_um_protocol_emulator (
   wire [N*16-1:0]   period;
   wire [N*54-1:0]   crc_cfg;
   wire [N*5-1:0]    stuff_cfg;
+  wire [N*4-1:0]    irq_level;
+  wire [N-1:0]      rx_irq;
   wire [N*3*5-1:0]  out_pin;
   wire [N*10-1:0]   in_pin;
   wire [AB-1:0]     tbl_waddr;
@@ -45,7 +47,7 @@ module tt_um_protocol_emulator (
   wire [N*5-1:0]    fifo_flags;
   host_regs #(.N(N), .AB(AB), .W(W)) regs (
       .clk(clk), .rst_n(rst_n), .addr(bus_addr), .wdata(bus_wdata), .wr_pulse(bus_wr), .rd_pulse(bus_rd), .rdata(bus_rdata),
-      .enable(enable), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .open_drain(open_drain), .resync_en(resync_en), .period(period), .crc_cfg(crc_cfg), .stuff_cfg(stuff_cfg),
+      .enable(enable), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .open_drain(open_drain), .resync_en(resync_en), .period(period), .crc_cfg(crc_cfg), .stuff_cfg(stuff_cfg), .irq_level(irq_level),
       .out_pin(out_pin), .in_pin(in_pin), .tbl_we(tbl_we), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
       .tx_push(tx_push), .rx_pop(rx_pop), .fifo_clear(fifo_clear), .tx_byte(tx_byte),
       .busy(busy), .rx_head(rx_head), .fifo_flags(fifo_flags));
@@ -62,7 +64,7 @@ module tt_um_protocol_emulator (
           .clk(clk), .rst_n(rst_n), .enable(enable[e]), .stuff_en(stuff_en[e]), .nrzi_en(nrzi_en[e]), .resync_en(resync_en[e]),
           .stuff_cfg(stuff_cfg[e*5 +: 5]), .crc_cfg(crc_cfg[e*54 +: 54]),
           .period(period[e*16 +: 16]), .tbl_we(tbl_we[e]), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
-          .tx_push(tx_push[e]), .tx_byte(tx_byte), .rx_pop(rx_pop[e]), .fifo_clear(fifo_clear[e]),
+          .tx_push(tx_push[e]), .tx_byte(tx_byte), .rx_pop(rx_pop[e]), .fifo_clear(fifo_clear[e]), .irq_level(irq_level[e*4 +: 4]), .rx_irq(rx_irq[e]),
           .busy(busy[e]), .rx_head(rx_head[e*8 +: 8]), .fifo_flags(fifo_flags[e*5 +: 5]),
           .pin_in(eng_in[e*2]), .pin_in2(eng_in[e*2+1]), .line(eng_line[e]), .sck(eng_sck[e]), .cs_n(eng_cs_n[e]));
     end
@@ -81,13 +83,7 @@ module tt_um_protocol_emulator (
       .pins_in_low(ui_in[7:3]), .uio_in(uio_in), .pins_out_mid(pins_p5_p10), .uio_out(uio_out), .uio_oe(uio_oe));
 
   assign uo_out[7:2] = pins_p5_p10;
-  wire [N-1:0] fifo_rx_empty;
-  assign uo_out[1]   = |(~fifo_rx_empty);         // IRQ: some engine has received data waiting
-  generate
-    for (e = 0; e < N; e = e + 1) begin : irq
-      assign fifo_rx_empty[e] = fifo_flags[e*5 + 2];
-    end
-  endgenerate
+  assign uo_out[1]   = |rx_irq;                   // IRQ: some engine has at least its IRQ_LEVEL bytes waiting
 
   wire _unused = &{ena, 1'b0};
 endmodule

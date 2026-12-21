@@ -13,12 +13,14 @@ module byte_fifo #(
     output wire [7:0] dout,
     output wire       empty,
     output wire       full,
+    output wire [DEPTH_BITS:0] level,      // how many bytes are waiting
     output reg        overflow               // a push was lost because the queue was full (sticky until `clear` or reset)
 );
   localparam DEPTH = 1 << DEPTH_BITS;
   reg [7:0]          mem [0:DEPTH-1];
   reg [DEPTH_BITS:0] wr, rd;                 // one extra bit tells "full" from "empty"
 
+  assign level = wr - rd;
   assign empty = (wr == rd);
   assign full  = (wr - rd) == DEPTH;
   assign dout  = mem[rd[DEPTH_BITS-1:0]];

@@ -23,6 +23,8 @@ module engine_block #(
     input  wire [7:0]    tx_byte,
     input  wire          rx_pop,
     input  wire          fifo_clear,
+    input  wire [3:0]    irq_level,                    // received bytes waiting that raise the interrupt (0: never)
+    output wire          rx_irq,
     // status to the host registers
     output wire          busy,
     output wire [7:0]    rx_head,
@@ -56,13 +58,15 @@ module engine_block #(
   wire [7:0] tx_data;
   wire       tx_empty, tx_full, pop;
   byte_fifo tx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(tx_push), .din(tx_byte),
-                     .pop(pop), .dout(tx_data), .empty(tx_empty), .full(tx_full), .overflow());
+                     .pop(pop), .dout(tx_data), .empty(tx_empty), .full(tx_full), .level(), .overflow());
 
   // receive FIFO: engine -> host
   wire       rx_push, rx_empty, rx_full, rx_overflow;
+  wire [3:0] rx_level;
   wire [7:0] rx_data;
   byte_fifo rx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(rx_push), .din(rx_data),
-                     .pop(rx_pop), .dout(rx_head), .empty(rx_empty), .full(rx_full), .overflow(rx_overflow));
+                     .pop(rx_pop), .dout(rx_head), .empty(rx_empty), .full(rx_full), .level(rx_level), .overflow(rx_overflow));
+  assign rx_irq = (irq_level != 4'd0) && (rx_level >= irq_level);
 
   wire [AB-1:0] state;
   engine_slice #(.ABITS(AB)) engine (

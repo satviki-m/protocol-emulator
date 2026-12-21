@@ -568,7 +568,8 @@ where needed, the real Tiny Tapeout/LibreLane flow.
   `in2_low`, `in2_high`) lets `usb_ls_token_rx_eop.sm` wait for the USB end of packet. An engine can read another engine's
   output pin on P5..P10 inside the chip (a shared flag; `flag_watch.sm`). The CRC (width up to 16, polynomial, start value,
   residue, inverted or not) is set per engine through registers 0x18..0x1F, resetting to CAN-15 on even engines and USB-5 on
-  odd ones; the stuffing rule is still fixed per engine. A receive FIFO that fills up now sets a sticky overflow bit in
+  odd ones. The stuffing rule (run length, either value or ones only) is register 0x20 with the same kind of reset values, so
+  any engine can run any of the bit-stuffed protocols. IRQ_LEVEL (0x21) sets how many received bytes raise the interrupt. A receive FIFO that fills up now sets a sticky overflow bit in
   FIFO_STATUS (the FIFOs are 8 bytes deep, so a host must read while a long frame arrives). The chip is about 13,000 generic
   cells in Yosys with two engines; four engines (`N` in `src/project.v`) would be about 26,000, so two is the default until
   the hardening run says what fits. Stream-block proofs, UART/SPI/I2C proofs and the USB token check still pass with the

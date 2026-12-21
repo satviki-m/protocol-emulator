@@ -22,7 +22,7 @@ HALF = 6                       # clocks per half period of the host's SPI clock
 # register addresses (see src/host_regs.v)
 ID, STATUS, SEL, CTRL, PER_LO, PER_HI, TBL_STATE, TBL_B0, TBL_COMMIT = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0D
 PIN_LINE, PIN_SCK, PIN_CS, PIN_IN, TX, RX, FIFO_STATUS, FIFO_CLEAR, TBL_B6, PIN_IN2 = 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17
-CRC_WIDTH, CRC_POLY, CRC_INIT, CRC_RESIDUE, CRC_INVERT, STUFF = 0x18, 0x19, 0x1B, 0x1D, 0x1F, 0x20
+CRC_WIDTH, CRC_POLY, CRC_INIT, CRC_RESIDUE, CRC_INVERT, STUFF, IRQ_LEVEL = 0x18, 0x19, 0x1B, 0x1D, 0x1F, 0x20, 0x21
 CTRL_ENABLE, CTRL_STUFF, CTRL_NRZI, CTRL_OPEN_DRAIN, CTRL_RESYNC = 1, 2, 4, 8, 16
 
 
@@ -588,3 +588,29 @@ async def test_usb_engine_becomes_can_engine(dut):
             got.append(await host.read(RX))
     await driver
     assert got[:-1] == expected and got[-1] == 0x01, f"got {[hex(v) for v in got]}, expected {[hex(v) for v in expected]} + status 1"
+
+
+@cocotb.test()
+async def test_irq_watermark(dut):
+    """IRQ (uo_out[1]) waits for IRQ_LEVEL received bytes; 0 switches it off."""
+    host = await start(dut)
+    irq = lambda: (int(dut.uo_out.value) >> 1) & 1
+    await host.load_program(0, "can_frame_rx_var")
+    await host.write(SEL, 0)
+    await host.write(PIN_IN, 12)
+    await host.write(PER_LO, 2)
+    assert await host.read(IRQ_LEVEL) == 1
+    await host.write(IRQ_LEVEL, 6)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
+    _, wire = can_frame.frame(0x2A3, [])                             # 3 bytes + status = 4 bytes
+    await drive_bits(dut, wire)
+    assert irq() == 0, "4 bytes waiting, level 6: no interrupt yet"
+    _, wire = can_frame.frame(0x155, [])                             # 4 more
+    await drive_bits(dut, wire)
+    assert irq() == 1, "8 bytes waiting, level 6: interrupt"
+    await host.write(IRQ_LEVEL, 0)
+    await ClockCycles(dut.clk, 4)
+    assert irq() == 0, "level 0 switches the interrupt off"
+    await host.write(IRQ_LEVEL, 1)
+    await ClockCycles(dut.clk, 4)
+    assert irq() == 1
