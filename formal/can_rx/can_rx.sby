@@ -1,0 +1,30 @@
+[options]
+mode prove
+depth 4
+
+[engines]
+smtbmc z3
+
+[script]
+read_verilog -formal crc_serial.v
+read_verilog -formal stuff_tracker.v
+read_verilog -formal nrzi_encoder.v
+read_verilog -formal tx_pipeline.v
+read_verilog -formal bit_destuffer.v
+read_verilog -formal nrzi_decoder.v
+read_verilog -formal rx_pipeline.v
+read_verilog -formal engine_slice.v
+read_verilog -formal can_rx_proof.v
+prep -top can_rx_proof
+
+[files]
+../../src/crc_serial.v
+../../src/stuff_tracker.v
+../../src/nrzi_encoder.v
+../../src/tx_pipeline.v
+../../src/bit_destuffer.v
+../../src/nrzi_decoder.v
+../../src/rx_pipeline.v
+../../src/engine_slice.v
+can_rx_proof.v
+table.vh

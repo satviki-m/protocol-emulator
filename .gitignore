@@ -52,3 +52,6 @@ formal/usb_token/*.log
 formal/usb_token/*.sby
 formal/rx_engine/rx_engine/
 formal/rx_engine/rx_engine_cover/
+formal/can_rx/table.vh
+formal/can_rx/can_rx/
+formal/can_rx/mutant.sm
