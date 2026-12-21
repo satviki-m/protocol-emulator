@@ -4,7 +4,7 @@
 `default_nettype none
 module engine_block #(
     parameter AB = 4,                                  // state address bits: 2^AB states
-    parameter W  = 3 * (4 + AB) + 24,                  // table word width, see sw/compiler/smc.py
+    parameter W  = 3 * (4 + AB) + 24                   // table word width, see sw/compiler/smc.py
 ) (
     input  wire          clk,
     input  wire          rst_n,
