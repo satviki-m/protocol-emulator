@@ -7,11 +7,11 @@ module stuff_proof #(parameter LIMIT = 5, parameter ONLY_ONES = 0) (
 );
   wire wire_bit, data_taken;
   wire [3:0] tx_run, rx_run;  wire tx_last, rx_last;
-  bit_stuffer #(.LIMIT(LIMIT), .ONLY_ONES(ONLY_ONES)) tx (.clk(clk), .rst_n(rst_n), .restart(restart), .step(step),
+  bit_stuffer tx (.limit(LIMIT), .only_ones(ONLY_ONES != 0), .clk(clk), .rst_n(rst_n), .restart(restart), .step(step),
       .data_in(data_in), .wire_bit(wire_bit), .data_taken(data_taken), .run_count(tx_run), .last_bit(tx_last));
 
   wire data_valid, data_out, stuff_error;
-  bit_destuffer #(.LIMIT(LIMIT), .ONLY_ONES(ONLY_ONES)) rx (.clk(clk), .rst_n(rst_n), .restart(restart), .step(step),
+  bit_destuffer rx (.limit(LIMIT), .only_ones(ONLY_ONES != 0), .clk(clk), .rst_n(rst_n), .restart(restart), .step(step),
       .wire_bit(wire_bit), .data_valid(data_valid), .data_out(data_out), .stuff_error(stuff_error), .run_count(rx_run), .last_bit(rx_last));
 
   reg first = 1'b1;

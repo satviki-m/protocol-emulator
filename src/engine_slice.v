@@ -7,11 +7,7 @@ module engine_slice #(
     parameter ABITS = 2,
     parameter NS    = 1 << ABITS,
     parameter AW    = 4 + ABITS,
-    parameter W     = 3 * (4 + ABITS) + 24,
-    // Stuffing rule of the pipeline (used by the send_* / recv_* block ops): fixed per engine instance. The CRC and the
-    // switches for stuffing / NRZI are set at run time through the ports below.
-    parameter STUFF_LIMIT     = 5,
-    parameter STUFF_ONLY_ONES = 0
+    parameter W     = 3 * (4 + ABITS) + 24
 ) (
     input  wire            clk,
     input  wire            rst_n,
@@ -23,6 +19,8 @@ module engine_slice #(
     input  wire            miso2,      // second input pin (USB: the other data line)
     input  wire            stuff_en,   // pipeline switches (from the engine's control register)
     input  wire            nrzi_en,
+    input  wire [3:0]      stuff_limit,      // stuffing rule: run length that makes a stuff bit due (CAN 5, USB 6)
+    input  wire            stuff_only_ones,  // count only runs of ones (USB) instead of either value (CAN)
     input  wire            resync_en,  // receive states re-align their sampling point on every input edge
     input  wire [4:0]      crc_width,  // CRC settings: width 1..16, polynomial, start value, value a good frame leaves, sent inverted
     input  wire [15:0]     crc_poly,
@@ -92,9 +90,9 @@ module engine_slice #(
   wire data_bit_now = refill ? tx_data[7] : sh[7];
   wire pipe_level;
   assign bit_sent = pipe_send;
-  tx_pipeline #(.STUFF_LIMIT(STUFF_LIMIT), .STUFF_ONLY_ONES(STUFF_ONLY_ONES)) pipe (
+  tx_pipeline pipe (
       .clk(clk), .rst_n(rst_n), .restart(pull_now), .send(pipe_send), .kind(nw_blk[1:0]), .data_bit(data_bit_now),
-      .stuff_en(stuff_en), .nrzi_en(nrzi_en),
+      .stuff_en(stuff_en), .stuff_limit(stuff_limit), .stuff_only_ones(stuff_only_ones), .nrzi_en(nrzi_en),
       .crc_width(crc_width), .crc_poly(crc_poly), .crc_init(crc_init), .crc_invert(crc_invert),
       .level(pipe_level), .stuff_due(pipe_stuff_due));
   assign pop     = rst_n && (pull_now || refill);
@@ -109,9 +107,9 @@ module engine_slice #(
   wire recv_now     = evaluate && is_recv_op;
   wire rx_start_now = evaluate && (nw_blk == 4'd14);
   wire rx_valid, rx_bit, rx_err, rx_crc_ok;
-  rx_pipeline #(.STUFF_LIMIT(STUFF_LIMIT), .STUFF_ONLY_ONES(STUFF_ONLY_ONES)) rx_pipe (
+  rx_pipeline rx_pipe (
       .clk(clk), .rst_n(rst_n), .restart(rx_start_now), .step(recv_now), .level(miso),
-      .stuff_en(stuff_en), .nrzi_en(nrzi_en), .crc_en(nw_blk == 4'd13),
+      .stuff_en(stuff_en), .stuff_limit(stuff_limit), .stuff_only_ones(stuff_only_ones), .nrzi_en(nrzi_en), .crc_en(nw_blk == 4'd13),
       .crc_width(crc_width), .crc_poly(crc_poly), .crc_init(crc_init), .crc_residue(crc_residue),
       .data_valid(rx_valid), .data_bit(rx_bit), .stuff_error(rx_err), .crc_ok(rx_crc_ok));
   reg stuff_error_seen;                                   // sticky until the next rx_start

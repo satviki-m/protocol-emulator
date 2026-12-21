@@ -22,7 +22,7 @@ HALF = 6                       # clocks per half period of the host's SPI clock
 # register addresses (see src/host_regs.v)
 ID, STATUS, SEL, CTRL, PER_LO, PER_HI, TBL_STATE, TBL_B0, TBL_COMMIT = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0D
 PIN_LINE, PIN_SCK, PIN_CS, PIN_IN, TX, RX, FIFO_STATUS, FIFO_CLEAR, TBL_B6, PIN_IN2 = 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17
-CRC_WIDTH, CRC_POLY, CRC_INIT, CRC_RESIDUE, CRC_INVERT = 0x18, 0x19, 0x1B, 0x1D, 0x1F
+CRC_WIDTH, CRC_POLY, CRC_INIT, CRC_RESIDUE, CRC_INVERT, STUFF = 0x18, 0x19, 0x1B, 0x1D, 0x1F, 0x20
 CTRL_ENABLE, CTRL_STUFF, CTRL_NRZI, CTRL_OPEN_DRAIN, CTRL_RESYNC = 1, 2, 4, 8, 16
 
 
@@ -516,8 +516,9 @@ async def test_runtime_crc_settings(dut):
     host = await start(dut)
     await host.write(SEL, 0)
     assert await host.read(CRC_WIDTH) == 15 and await host.read(CRC_POLY) == 0x99 and await host.read(CRC_POLY + 1) == 0x45
+    assert await host.read(STUFF) == 0x05
     await host.write(SEL, 1)
-    assert await host.read(CRC_WIDTH) == 5 and await host.read(CRC_INIT) == 0x1F and await host.read(CRC_INVERT) == 1
+    assert await host.read(CRC_WIDTH) == 5 and await host.read(CRC_INIT) == 0x1F and await host.read(CRC_INVERT) == 1 and await host.read(STUFF) == 0x16
     await host.write(SEL, 0)
     await host.load_program(0, "can_frame_rx_var")
     await host.write(PIN_IN, 12)
@@ -553,3 +554,37 @@ async def test_runtime_crc_settings(dut):
     await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
     got = await receive()
     assert got[-1] == 0x01, f"programmed CRC settings must accept the frame, got {[hex(v) for v in got]}"
+
+
+@cocotb.test()
+async def test_usb_engine_becomes_can_engine(dut):
+    """Engine 1 starts with USB rules (CRC-5, stuff after 6 ones). Reprogram its CRC and stuffing registers to CAN's and it
+    receives a CAN frame with the same program engine 0 uses."""
+    host = await start(dut)
+    await host.write(SEL, 1)
+    await host.load_program(1, "can_frame_rx_var")
+    await host.write(PIN_IN, 12)
+    await host.write(PER_LO, 8)
+    await host.write(STUFF, 0x05)                    # limit 5, either value
+    await host.write(CRC_WIDTH, 15)
+    await host.write(CRC_POLY, 0x99)
+    await host.write(CRC_POLY + 1, 0x45)
+    await host.write(CRC_INIT, 0)
+    await host.write(CRC_INIT + 1, 0)
+    await host.write(CRC_RESIDUE, 0)
+    await host.write(CRC_RESIDUE + 1, 0)
+    await host.write(CRC_INVERT, 0)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
+    bits, wire = can_frame.frame(0x7FF, [0xFF, 0x00])                # lots of stuff bits
+    expected = can_frame.pack_bytes(bits[:16]) + [can_frame.pack_bytes(bits[11:19])[0]] + [0xFF, 0x00]
+    driver = cocotb.start_soon(drive_bits(dut, wire, clocks_per_bit=64))
+    got = []
+    for _ in range(80):
+        if len(got) == len(expected) + 1:
+            break
+        if int(await host.read(FIFO_STATUS)) & 4:
+            await ClockCycles(dut.clk, 40)
+        else:
+            got.append(await host.read(RX))
+    await driver
+    assert got[:-1] == expected and got[-1] == 0x01, f"got {[hex(v) for v in got]}, expected {[hex(v) for v in expected]} + status 1"

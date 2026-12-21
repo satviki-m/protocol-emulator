@@ -5,9 +5,6 @@
 module engine_block #(
     parameter AB = 4,                                  // state address bits: 2^AB states
     parameter W  = 3 * (4 + AB) + 24,                  // table word width, see sw/compiler/smc.py
-    // stuffing rule of this engine (fixed at build time; the CRC is set at run time)
-    parameter STUFF_LIMIT     = 5,
-    parameter STUFF_ONLY_ONES = 0
 ) (
     input  wire          clk,
     input  wire          rst_n,
@@ -16,6 +13,7 @@ module engine_block #(
     input  wire          stuff_en,
     input  wire          nrzi_en,
     input  wire          resync_en,
+    input  wire [4:0]    stuff_cfg,                    // {only_ones, limit[3:0]}
     input  wire [53:0]   crc_cfg,                      // {invert, residue[15:0], init[15:0], poly[15:0], width[4:0]}
     input  wire [15:0]   period,
     input  wire          tbl_we,
@@ -67,9 +65,9 @@ module engine_block #(
                      .pop(rx_pop), .dout(rx_head), .empty(rx_empty), .full(rx_full), .overflow(rx_overflow));
 
   wire [AB-1:0] state;
-  engine_slice #(.ABITS(AB), .STUFF_LIMIT(STUFF_LIMIT), .STUFF_ONLY_ONES(STUFF_ONLY_ONES)) engine (
+  engine_slice #(.ABITS(AB)) engine (
       .clk(clk), .rst_n(engine_rst_n), .tick(tick), .tbl(tbl),
-      .tx_valid(!tx_empty), .tx_data(tx_data), .miso(pin_sync), .miso2(pin2_sync), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .resync_en(resync_en),
+      .tx_valid(!tx_empty), .tx_data(tx_data), .miso(pin_sync), .miso2(pin2_sync), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .resync_en(resync_en), .stuff_limit(stuff_cfg[3:0]), .stuff_only_ones(stuff_cfg[4]),
       .crc_width(crc_cfg[4:0]), .crc_poly(crc_cfg[20:5]), .crc_init(crc_cfg[36:21]), .crc_residue(crc_cfg[52:37]), .crc_invert(crc_cfg[53]),
       .pop(pop), .bit_sent(), .rx_push(rx_push), .rx_data(rx_data),
       .line(line), .sck(sck), .cs_n(cs_n),

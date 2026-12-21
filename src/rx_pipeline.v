@@ -6,16 +6,15 @@
 // While `crc_en` is 1 every valid bit, including the received CRC bits, goes through the CRC register; at the end
 // of a good frame the register holds crc_residue (`crc_ok` = 1).
 `default_nettype none
-module rx_pipeline #(
-    parameter STUFF_LIMIT     = 5,
-    parameter STUFF_ONLY_ONES = 0
-) (
+module rx_pipeline (
     input  wire clk,
     input  wire rst_n,
     input  wire restart,
     input  wire step,
     input  wire level,
     input  wire stuff_en,
+    input  wire [3:0] stuff_limit,   // stuffing rule (see stuff_tracker)
+    input  wire       stuff_only_ones,
     input  wire nrzi_en,
     input  wire crc_en,
     input  wire [4:0]  crc_width,    // CRC settings (see crc_serial); crc_residue is what a good frame leaves in the register
@@ -35,8 +34,8 @@ module rx_pipeline #(
   // 2. remove stuff bits
   wire valid_after_stuffing, bit_after_stuffing, error;
   wire [3:0] unused_run;  wire unused_last;
-  bit_destuffer #(.LIMIT(STUFF_LIMIT), .ONLY_ONES(STUFF_ONLY_ONES)) destuffer (
-      .clk(clk), .rst_n(rst_n), .restart(restart), .step(step && stuff_en), .wire_bit(wire_bit),
+  bit_destuffer destuffer (
+      .limit(stuff_limit), .only_ones(stuff_only_ones), .clk(clk), .rst_n(rst_n), .restart(restart), .step(step && stuff_en), .wire_bit(wire_bit),
       .data_valid(valid_after_stuffing), .data_out(bit_after_stuffing), .stuff_error(error),
       .run_count(unused_run), .last_bit(unused_last));
   assign data_valid  = stuff_en ? valid_after_stuffing : step;

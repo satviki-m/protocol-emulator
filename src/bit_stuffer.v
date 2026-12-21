@@ -4,12 +4,11 @@
 // `data_taken` is 0: the caller must hold the same data bit for the next step. Otherwise the data bit is sent
 // and `data_taken` is 1: the caller moves on to the next data bit.
 `default_nettype none
-module bit_stuffer #(
-    parameter LIMIT     = 5,
-    parameter ONLY_ONES = 0
-) (
+module bit_stuffer (
     input  wire clk,
     input  wire rst_n,
+    input  wire [3:0] limit,    // stuffing rule, see stuff_tracker
+    input  wire only_ones,
     input  wire restart,
     input  wire step,
     input  wire data_in,        // next data bit to send
@@ -23,7 +22,8 @@ module bit_stuffer #(
   assign wire_bit   = stuff_due ? stuff_bit : data_in;
   assign data_taken = !stuff_due;
 
-  stuff_tracker #(.LIMIT(LIMIT), .ONLY_ONES(ONLY_ONES)) tracker (
+  stuff_tracker tracker (
+      .limit(limit), .only_ones(only_ones),
       .clk(clk), .rst_n(rst_n), .restart(restart), .step(step),
       .wire_bit(wire_bit), .stuff_due(stuff_due), .stuff_bit(stuff_bit),
       .run_count(run_count), .last_bit(last_bit));

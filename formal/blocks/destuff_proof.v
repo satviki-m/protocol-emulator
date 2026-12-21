@@ -7,7 +7,7 @@ module destuff_proof #(parameter LIMIT = 5, parameter ONLY_ONES = 0) (
     input wire clk, input wire rst_n, input wire restart, input wire step, input wire wire_bit
 );
   wire data_valid, data_out, stuff_error, last_bit;  wire [3:0] run_count;
-  bit_destuffer #(.LIMIT(LIMIT), .ONLY_ONES(ONLY_ONES)) rx (.clk(clk), .rst_n(rst_n), .restart(restart), .step(step),
+  bit_destuffer rx (.limit(LIMIT), .only_ones(ONLY_ONES != 0), .clk(clk), .rst_n(rst_n), .restart(restart), .step(step),
       .wire_bit(wire_bit), .data_valid(data_valid), .data_out(data_out), .stuff_error(stuff_error),
       .run_count(run_count), .last_bit(last_bit));
 

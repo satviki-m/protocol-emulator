@@ -10,10 +10,7 @@
 // `stuff_due` is a condition the program branches on: when it is 1 the next bit must be KIND_STUFF.
 // Stuffing and NRZI can be switched off with `stuff_en` / `nrzi_en`, so one pipeline serves UART-like and CAN/USB-like frames.
 `default_nettype none
-module tx_pipeline #(
-    parameter STUFF_LIMIT     = 5,
-    parameter STUFF_ONLY_ONES = 0
-) (
+module tx_pipeline (
     input  wire       clk,
     input  wire       rst_n,
     input  wire       restart,      // start of a frame: CRC, stuffer and NRZI forget everything
@@ -21,6 +18,8 @@ module tx_pipeline #(
     input  wire [1:0] kind,         // see KIND_* below
     input  wire       data_bit,     // the bit, for KIND_RAW and KIND_DATA
     input  wire       stuff_en,
+    input  wire [3:0] stuff_limit,  // stuffing rule (see stuff_tracker)
+    input  wire       stuff_only_ones,
     input  wire       nrzi_en,
     input  wire [4:0]  crc_width,   // CRC settings (see crc_serial); crc_invert sends the CRC inverted, as USB does
     input  wire [15:0] crc_poly,
@@ -47,8 +46,8 @@ module tx_pipeline #(
       .width(crc_width), .poly(crc_poly), .init(crc_init), .crc(crc));
 
   // 3. the stuffer watches every bit that goes on the wire
-  stuff_tracker #(.LIMIT(STUFF_LIMIT), .ONLY_ONES(STUFF_ONLY_ONES)) stuffer (
-      .clk(clk), .rst_n(rst_n), .restart(restart), .step(send && stuff_en), .wire_bit(wire_bit),
+  stuff_tracker stuffer (
+      .limit(stuff_limit), .only_ones(stuff_only_ones), .clk(clk), .rst_n(rst_n), .restart(restart), .step(send && stuff_en), .wire_bit(wire_bit),
       .stuff_due(due), .stuff_bit(stuff_bit), .run_count(unused_run), .last_bit(unused_last));
   assign stuff_due = stuff_en && due;
 
