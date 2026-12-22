@@ -18,6 +18,7 @@ what is only tested today is listed in [section 9.4](#94-what-is-proved-and-what
 > **Status: not yet manufactured.** What exists and what does not is in the table below. Sections 1 to 8 and 10 to 18
 > were written as the plan, before the code; where the chip differs, an **As built** note says so. *(est.)* marks an
 > estimate and *(open)* a decision still open when written. How AI was used: [docs/ai-usage.md](docs/ai-usage.md).
+> Short versions: [overview with block diagram](docs/overview.md) and [bring-up and demo guide](docs/bringup.md).
 
 ### What is completed (as of 2026-12-21)
 
