@@ -49,8 +49,6 @@ jobs:
         run: sh formal/usb_token/run.sh sby
       - name: Host side (byte FIFO, SPI slave, register map, pin matrix), and broken copies
         run: sh formal/host/run.sh sby
-      - name: I2C master with reads and clock stretching, every command
-        run: sh formal/i2c_full/run.sh sby
       - name: MIDI tables are the proved UART tables
         run: sh formal/midi/run.sh
       - name: 74HC595 program proof
@@ -83,3 +81,23 @@ jobs:
           github-token: ${{ github.token }}
       - name: Every program suite fails for a program that does nothing
         run: sh formal/vacuity.sh sby
+
+  # Proofs of the later programs, in their own job so that neither job nears its time limit.
+  program-proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: YosysHQ/setup-oss-cad-suite@v3
+        with:
+          github-token: ${{ github.token }}
+      - name: WS2812 and SK6812 program proof (and three mutants)
+        run: sh formal/ws2812/run.sh sby
+      - name: 74HC595 output chain program proof (and four mutants)
+        run: sh formal/hc595/run.sh sby
+      - name: Servo pulse width program proof (and three mutants)
+        run: sh formal/servo/run.sh sby
+      - name: MIDI tables are the proved UART tables
+        run: sh formal/midi/run.sh
+      - name: I2C master with reads, program proof (and three mutants)
+        run: sh formal/i2c_full/run.sh sby

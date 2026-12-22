@@ -694,12 +694,8 @@ the engine RTL (**proved**): UART receive and the SPI peripheral (section 9.4), 
 * `formal/midi`: the MIDI tables are identical to the UART tables, so the UART proofs cover them.
 * `formal/i2c_full`: every command of the I2C master against the pin rules (data bits, ACK and NACK, START and STOP,
   clock stretching, minimum clock times), for any behaviour of the bus.
-These five are not yet run by CI. The other programs have no proof.
+CI runs these five in the `program-proofs` job of `formal.yaml`. The other programs have no proof.
 The details of the wiring and of the host bytes are in each file's header.
-
-**Known hardware fault, not yet fixed** (`src/byte_fifo.v`): after the FIFO pointers have wrapped, the "full" flag never
-sets, so a host that only waits for that flag can overwrite queued bytes in a long stream. Until it is fixed, refill the
-transmit FIFO when it reports empty, with at most 8 bytes (the long WS2812 and DMX tests do this).
 
 **UART receive** (`uart_rx.sm`)
 * Supported (**tested**; the sampling instants and delivery are **proved**): 8N1, 8 ticks per bit, back-to-back frames, sender about 3 % fast or slow, short start glitches ignored.

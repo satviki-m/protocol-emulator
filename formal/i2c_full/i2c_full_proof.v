@@ -36,7 +36,7 @@ module i2c_full_proof (
   engine_slice #(.ABITS(ABITS)) dut (
       .clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE), .tx_valid(tx_valid), .tx_data(tx_data), .miso(sda_in), .miso2(scl_in),
       .stuff_en(1'b0), .nrzi_en(1'b0), .resync_en(1'b0), .stuff_limit(4'd5), .stuff_only_ones(1'b0),
-      .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0),
+      .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0), .pulse_long(8'd0), .pulse_timeout(8'd0), .pulse_rx(1'b0),
       .pop(pop), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .state(state), .c0(c0), .c1(c1),
       .dwell_o(dwell), .sh_o(sh), .rx_o(rx));
 
