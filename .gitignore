@@ -68,3 +68,7 @@ formal/uart_rx/*.sby
 formal/uart_rx/*.vh
 formal/uart_rx/prove/
 formal/uart_rx/cover/
+formal/spi_peripheral/*.sby
+formal/spi_peripheral/*.vh
+formal/spi_peripheral/prove/
+formal/spi_peripheral/cover/

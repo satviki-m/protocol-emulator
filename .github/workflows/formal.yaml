@@ -25,6 +25,8 @@ jobs:
         run: sh formal/uart_rx/run.sh sby
       - name: SPI master program proof
         run: sh formal/spi_master/run.sh sby
+      - name: SPI peripheral program proof, both directions (and four mutants)
+        run: sh formal/spi_peripheral/run.sh sby
       - name: I2C master program proof (branching)
         run: sh formal/i2c_master/run.sh sby
       - name: I2C master with arbitration (proof; ACK, NACK and lost-arbitration covers)
