@@ -201,7 +201,7 @@ an estimate, with little room left. No netlist equivalence check of the whole ch
 **Limits of the method**
 
 * The golden engine model, the whole-chip model, the peer models, the monitors and the RTL were written in the same
-  project, largely by AI agents ([ai-usage.md](ai-usage.md)). Agreement between them is not independent confirmation.
+  project, largely by AI agents. Agreement between them is not independent confirmation.
 * The coverage figures were not re-measured for this page (section 4).
 
 ## 7. Reproducing

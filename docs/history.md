@@ -534,7 +534,7 @@ section 11 were run by hand once.
 | Netlist equivalence | Yosys `equiv` | RTL vs synthesized netlist |
 | CI | GitHub Actions | Lint, unit tests, compiler tests, **proofs on every push (time-boxed)**, Tiny Tapeout GDS flow |
 
-How AI was used is described in [`docs/ai-usage.md`](ai-usage.md), as the competition asks. The mutation checks that
+The mutation checks that
 exist are listed in 9.4; not every property has one.
 
 **Design for provability.** The solver budget is a design constraint. Experiment

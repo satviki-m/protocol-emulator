@@ -75,4 +75,3 @@ receive a bit through the stream blocks), and which state comes next on which co
 | what is proved, bounded, tested or unchecked | [verification.md](verification.md) |
 | demos on the board, and safe wiring | [bringup.md](bringup.md) |
 | the datasheet page | [info.md](info.md) |
-| how AI was used | [ai-usage.md](ai-usage.md) |

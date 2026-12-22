@@ -86,7 +86,7 @@ Details, assumptions and gaps: [docs/verification.md](docs/verification.md).
 | The detector cannot drive the observed bus unless every safeguard holds | the transmit gate only |
 
 The golden models and monitors were written inside the project, mostly by AI agents, so agreement with them is not
-independent confirmation ([how AI was used](docs/ai-usage.md)).
+independent confirmation.
 
 ## How far the flexibility claim is shown
 
@@ -135,7 +135,6 @@ other folders in [`formal/`](formal/). To use a chip on a board: [docs/using.md]
 | [docs/autodetect.md](docs/autodetect.md) | the protocol detector: design, rules, measurements |
 | [docs/using.md](docs/using.md), [docs/bringup.md](docs/bringup.md) | host software; demos and safe wiring |
 | [docs/info.md](docs/info.md) | the Tiny Tapeout datasheet page |
-| [docs/ai-usage.md](docs/ai-usage.md) | how AI was used |
 | [docs/history.md](docs/history.md) | the design document as first planned |
 
 Licence: [Apache 2.0](LICENSE).
