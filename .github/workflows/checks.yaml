@@ -1,0 +1,25 @@
+name: checks
+
+# Verilator lint of src/.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: YosysHQ/setup-oss-cad-suite@v3
+        with:
+          github-token: ${{ github.token }}
+      # Errors fail the job; warnings are only printed (-Wno-fatal).
+      - name: Verilator lint
+        run: |
+          set -e
+          files=$(sed -n 's/^PROJECT_SOURCES = //p' test/Makefile)
+          test -n "$files"
+          cd src
+          verilator --lint-only -Wall -Wno-fatal --top-module tt_um_protocol_emulator $files
