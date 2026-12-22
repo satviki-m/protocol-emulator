@@ -23,9 +23,10 @@ MIN_EDGES = 8                  # fewer than this and the detector keeps listenin
 LISTEN_PINS = (11, 12)       # P11 and P12: inputs until something is allowed to pull them low
 CONFIRM_FRAMES = 31          # good frames in a row before sending is possible
 MIN_HALF_PERIOD = 8          # clocks: the generic clocked receiver needs about this much per half clock period
-PAUSE_UNITS = 10               # a high (idle) pulse this long ends a burst
+PAUSE_UNITS = 11               # an idle pulse this long is a pause (8 data bits and parity of 0 are 10 units)
 FRAME_LENGTHS = (7, 8, 9, 10, 11, 12)   # start + 5..10 bits + stop, tried side by side
-FRAMES_NEEDED = 4
+FRAMES_NEEDED = 8              # good frames in a row before a frame length is believed
+FILTER_CLOCKS = 4              # the glitch filter: a new level is believed once it has lasted this long
 
 # ---- feature bits ----
 (CLOCKED, IDLE_DATA, IDLE_CLOCK, CHANGES_HIGH, CHANGES_LOW, ON_GRID, LOW_LE9, FRAME10,
@@ -49,7 +50,7 @@ SIGNATURES = (                                                     # tried in or
     _sig("SPI mode 1", _SPI | CHANGES_HIGH, IDLE_CLOCK | CHANGES_LOW | NINE_BITS, "clocked_rx"),
     _sig("SPI mode 2", _SPI | IDLE_CLOCK | CHANGES_HIGH, CHANGES_LOW | NINE_BITS, "clocked_rx"),
     _sig("SPI mode 3", _SPI | IDLE_CLOCK | CHANGES_LOW, CHANGES_HIGH | NINE_BITS, "clocked_rx"),
-    _sig("CAN", IDLE_DATA | ON_GRID | CAN_RATE | CAN_SHAPE, CLOCKED, "can_frame_rx_var"),
+    _sig("CAN", IDLE_DATA | ON_GRID | CAN_RATE | CAN_SHAPE, CLOCKED | LINE_CODED, "can_frame_rx_var"),
     _sig("UART", IDLE_DATA | ON_GRID | UART_RATE | FRAME10 | LOW_LE9, CLOCKED | LINE_CODED, "uart_rx"),
 )
 
@@ -59,6 +60,34 @@ def match(features, signatures=SIGNATURES):
     for signature in signatures:
         if (features ^ signature["value"]) & signature["mask"] == 0:
             return signature
+
+
+def deglitch(runs, clocks):
+    """The glitch filter in front of the detector, on (a, b, n) runs: per input, a level must last `clocks` clocks.
+
+    In hardware: the synchronized input, the level believed and a small counter of how long the two have differed.
+    """
+    believed, pending, out = None, [0, 0], []
+    for a, b, n in runs:
+        levels = (a, b)
+        if believed is None:
+            believed = [a, b]
+        while n > 0:
+            waits = [clocks - pending[i] for i in (0, 1) if levels[i] != believed[i]]
+            step = min([n] + [w - 1 for w in waits if w > 1]) if all(w > 1 for w in waits) else 1
+            for i in (0, 1):
+                if levels[i] == believed[i]:
+                    pending[i] = 0
+                else:
+                    pending[i] += step
+                    if pending[i] >= clocks:
+                        believed[i], pending[i] = levels[i], 0
+            if out and out[-1][:2] == believed:
+                out[-1][2] += step
+            else:
+                out.append(believed + [step])
+            n -= step
+    return out
 
 
 def sat(value, limit=SAT):
@@ -75,30 +104,37 @@ class Pin:
         self.width = 0                 # clocks the present level has lasted
         self.edges = 0
         self.shortest = SAT            # shortest complete pulse
-        self.irregular = 0             # pulses that are neither one half period nor a gap
+        self.irregular = [0, 0]        # low / high pulses longer than a half period, gaps included
         self.changes_high = 0          # edges seen while the OTHER pin was high / low
         self.changes_low = 0
+        self.pending = False           # the latest edge is not yet counted in either
         self.burst = 0                 # edges since the last gap
         self.not8 = self.not9 = False  # some burst was not a whole number of 8 / 9 clock pulses
 
-    def edge(self, other_level):
+    def edge(self):
         if self.edges:                                     # the pulse that just ended is complete
             w = self.width
             if w < self.shortest - (self.shortest >> 2):   # a much shorter pulse: what was "regular" before was not
-                self.irregular = 0 if self.edges < 3 else sat(self.irregular + 1, 15)
+                self.irregular = [0, 0]
+                if self.edges >= 3:
+                    self.irregular[self.level] = 1
             self.shortest = min(self.shortest, w)
-            if w >= self.shortest << 2:                    # a gap: a burst of pulses has ended
-                self.idle = self.level
-                self.end_burst()
-                self.gapped = True
-            elif w > self.shortest + (self.shortest >> 1):
-                self.irregular = sat(self.irregular + 1, 15)
+            if w > self.shortest + (self.shortest >> 1):   # longer than a half period
+                self.irregular[self.level] = sat(self.irregular[self.level] + 1, 15)
+                self.idle = self.level                     # a clock stretches only where it rests
+                if w >= self.shortest << 2:                # a gap: a burst of pulses has ended
+                    self.end_burst()
+                    self.gapped = True
         self.edges = sat(self.edges + 1, 255)
         self.burst = sat(self.burst + 1, 255)
+
+    def count_change(self, other_level):
+        """This pin's latest edge happened while the other pin was at `other_level`."""
         if other_level:
             self.changes_high = sat(self.changes_high + 1, 255)
         else:
             self.changes_low = sat(self.changes_low + 1, 255)
+        self.pending = False
 
     def end_burst(self):
         if self.burst and self.gapped:
@@ -107,38 +143,44 @@ class Pin:
         self.burst = 0
 
     def is_clock(self):
-        return self.edges >= 16 and self.irregular == 0
+        return self.edges >= 16 and 0 in self.irregular   # one of its two levels is always a half period
 
 
 class Frame:
-    """One trial frame length: after a pause, does every frame of `length` units end with the line idle?"""
+    """One trial frame length: does every frame of `length` bit times end with the line idle?
+
+    It has no timer. It counts the mid-bit strobes that all trials share (`mid_bits`), which restart on every edge,
+    so it resynchronizes the way a UART receiver does.
+    """
 
     def __init__(self, length):
         self.length = length
         self.running = False
-        self.time = self.units = 0
+        self.bits = 0                  # strobes since the start edge
         self.streak = self.best = 0    # good frames in a row, now and at most
 
-    def run(self, n, level, idle, unit):
+    def strobe(self, count, level, idle):
+        """`count` mid-bit strobes with the line at `level`. True / False if a frame ended here, good or not."""
         if not self.running:
-            return
-        sample_at = unit >> 1                              # the middle of the last unit, the stop bit
-        while self.units < self.length - 1 and self.time + n >= unit:
-            n -= max(1, unit - self.time)              # a unit that just shrank: one per clock, excess dropped
-            self.time, self.units = 0, self.units + 1
-        if self.units == self.length - 1 and self.time + n >= sample_at:
-            self.running, self.time = False, 0
-            if level == idle:
-                self.streak = sat(self.streak + 1, 31)
-                self.best = max(self.best, self.streak)
-            else:
-                self.streak = 0                            # wrong length, or misaligned: try the next start edge
-        else:
-            self.time += n
+            return None
+        if self.bits + count < self.length:
+            self.bits += count
+            return None
+        self.running, self.bits = False, 0                         # this strobe is the middle of the stop bit
+        good = level == idle
+        self.streak = sat(self.streak + 1, 15) if good else 0      # bad: wrong length, or misaligned
+        self.best = max(self.best, self.streak)
+        return good
 
     def edge(self, level, idle):
         if not self.running and level != idle:
-            self.running, self.time, self.units = True, 0, 0
+            self.running, self.bits = True, 0
+
+
+def mid_bits(since_edge, n, unit):
+    """How often the middle of a bit is passed in n clocks that start `since_edge` clocks after an edge."""
+    half = unit >> 1
+    return (since_edge + n - half) // unit - (since_edge - half) // unit
 
 
 class Detector:
@@ -183,28 +225,46 @@ class Detector:
         for i, level in enumerate((a, b)):
             if changed[i]:
                 pin = self.pins[i]
-                pin.edge((a, b)[1 - i])
+                if pin.pending:
+                    pin.count_change(self.pins[1 - i].level)
+                pin.edge()
                 pin.level, pin.width = level, 0
+                pin.pending = True
         if any(changed):
             self.quiet = 0
+        self.count_changes(changed)
         for pin in self.pins:
             pin.width = sat(pin.width + n)
+        self.count_changes((False, False))
         self.quiet = sat(self.quiet + n)
         self.run_units(n)
         total = self.pins[0].edges + self.pins[1].edges
         if total >= DECIDE_EDGES or (self.quiet == SAT and total >= MIN_EDGES):
             self.finish()
 
+    def count_changes(self, changed):
+        """Was the other pin high or low when this one changed? An edge within a quarter half period before the other
+        pin's edge belongs to that edge: sender and receiver skew must not decide it."""
+        for i, pin in enumerate(self.pins):
+            other = self.pins[1 - i]
+            if not pin.pending:
+                continue
+            quarter = other.shortest >> 2 if other.edges >= 3 else 0
+            if changed[1 - i] or pin.width >= quarter:
+                pin.count_change(other.level)
+
     def run_units(self, n):
         """Count the present pulse of pin A in units, and run the frame trials."""
         pin = self.pins[0]
         if self.unit == SAT:
             return
+        strobes = mid_bits(self.sub, n, self.unit)
         self.sub += n
         whole = self.sub // self.unit                      # one subtraction per clock in hardware
         self.units, self.sub = sat(self.units + whole, 63), self.sub - whole * self.unit
-        for frame in self.frames:
-            frame.run(n, pin.level, self.line_idle, self.unit)
+        if strobes:
+            for frame in self.frames:
+                frame.strobe(strobes, pin.level, self.line_idle)
 
     def edge_a(self, level):
         pin = self.pins[0]
@@ -306,7 +366,8 @@ class Detector:
             f |= UART_RATE
         if self.can_shape:
             f |= CAN_SHAPE
-        if self.measured >= 32 and max(self.max_low, self.max_high) <= 2:
+        # only the level that is not idle counts: a gap between two words says nothing about the code
+        if self.measured >= 32 and (self.max_low if self.line_idle else self.max_high) <= 2:
             f |= LINE_CODED
         return f
 
@@ -335,7 +396,8 @@ class Detector:
                      period=max(2, (self.unit + 4) >> 3))      # 8 ticks per bit
         if signature:
             out.update(protocol=signature["name"], known=True, program=signature["program"])
-        elif clock is not None and self.pins[1 - clock].edges >= 4:
+        elif clock is not None and self.pins[1 - clock].edges >= 4 and \
+                not (features & CHANGES_HIGH and features & CHANGES_LOW):          # no edge to sample on: unknown
             out.update(protocol="clocked", program="clocked_rx9" if features & NINE_BITS else "clocked_rx")
         elif (clock is None and features & ON_GRID and not features & LINE_CODED
               and self.unit >= 16 and 7 <= self.frame_length() <= 10):
@@ -467,6 +529,7 @@ class TxGate:
         self.seen_low = self.enable = False
         self.frame = Frame(self.p.get("frame_length") or 10)
         self.units = self.run_length = self.edges = 0
+        self.sub = 0                       # clocks since the last edge of pin A
         self.bad = True                    # the burst under way when watching starts is not whole
 
     @property
@@ -484,8 +547,10 @@ class TxGate:
                 self.levels[i], self.widths[i] = level, 0
             self.widths[i] = sat(self.widths[i] + n)
         if self.protocol == "UART" and not driving:
-            self.frame.run(n, a, 1, self.p["unit"])
-            self.count = self.frame.streak
+            good = self.frame.strobe(mid_bits(self.sub, n, self.p["unit"]), a, 1)
+            self.sub += n
+            if good is not None:
+                self.count = sat(self.count + 1, 31) if good else 0
 
     def edge(self, pin, level):
         width = self.widths[pin]
@@ -506,8 +571,9 @@ class TxGate:
         units, rest = divmod(width + (unit >> 1), unit)                # the unit counter of the detector
         off_grid = units == 0 or (units < PAUSE_UNITS and abs(rest - (unit >> 1)) > unit >> 2)
         if self.protocol == "UART":
+            self.sub = 0
             if off_grid:
-                self.frame.streak = self.count = 0
+                self.count = 0
             self.frame.edge(level, 1)
         elif units >= PAUSE_UNITS and self.levels[0] == 1:             # CAN: a pause ended a frame
             good = not self.bad and self.units >= 30 and self.run_length <= 5
