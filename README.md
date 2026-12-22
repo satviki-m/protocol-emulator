@@ -21,6 +21,26 @@ what is only tested today is listed in [section 9.4](#94-what-is-proved-and-what
 > *(est.)* marks an estimate that an experiment must replace with a measured number. *(open)* marks a decision an
 > experiment will close.
 
+### What is completed (as of 2026-12-21)
+
+| Area | Done | How it was checked |
+|---|---|---|
+| Chip RTL | 2 table-driven engines (32 states each), stream blocks (CRC, stuffing, NRZI), FIFOs, pin routing, SPI host registers | cocotb tests and the proofs below |
+| Programs | 26 in `programs/`: UART, SPI, I2C, CAN, USB low-speed, 1-Wire, PS/2, JTAG, MIDI, DMX512, DALI, NEC infrared, WS2812 and a flag demo | 31 cocotb tests passed in CI (commit `eb6023a`). Several programs support only part of their protocol, see section 10 |
+| Formal proofs | Engine against a golden model for any table; receive path; stream blocks; UART, SPI mode 0, I2C write, CAN, USB token programs | SymbiYosys; exact scope and limits in [section 9.4](#94-what-is-proved-and-what-is-tested) |
+| Host software | Program compiler, upload image builder, MicroPython library, local web page | PC tests in CI; never run on a board |
+| Protocol auto-detection | Design (`docs/autodetect.md`) and Python reference model | Simulated waveforms only; **not on the chip yet** |
+| Layout (gds) | Last finished run (commit `ef7188e`): DRC, LVS and antenna checks passed, about 39 % of the area used | |
+
+**Not done yet**
+
+* **Timing:** that last finished run missed 60 MHz at the slow corner (worst slack -2.6 ns). Fixes are in, but not yet measured.
+* Precheck and gate-level simulation have not run.
+* No code or functional coverage numbers, and no constrained-random tests.
+* The host interface (SPI slave, registers, FIFOs, pin routing) has tests but no formal proof.
+* Programs not listed under formal proofs above are tested only.
+* The pulse-width timer and on-chip detector hardware.
+
 ---
 
 ## Using the chip from a host
