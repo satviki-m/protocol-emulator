@@ -202,6 +202,71 @@ flip-flop (`flagsreg` in `variants/make_engine.py`); see the table in section 3.
 | Complemented copy of `line` (USB D-, already on the protocol wish list) | ~20 cells | worth it |
 | Clock-gating cells instead of latches | 49 um2 flip-flop vs 27 um2 latch per bit | latches are better |
 
+## 10. SRAM macros for the state tables
+
+**Allowed and supported, but not worth it for this design now.** (Web pages read 2026-12-21/22; sizes and timing are
+from the PDK's LEF and datasheet text on GitHub. No PDK was downloaded and nothing below was tried in the flow.)
+
+### What the sources say
+
+| Question | Finding | Source |
+|---|---|---|
+| Allowed? | "Yes, you can use the IHP SRAM macros, including more than one, as long as everything fits in your tiles and passes the Tiny Tapeout precheck." | [competition FAQ](https://blog.janestreet.com/protocol-emulator-asic-competition/) |
+| On CMOS5L? | `sg13cmos5l_sram` is a symbolic link to the sg13g2 SRAM library: same macros, same views | [IHP-Open-PDK, dev branch](https://github.com/IHP-GmbH/IHP-Open-PDK/tree/dev/ihp-sg13cmos5l/libs.ref) |
+| Tiny Tapeout example | a CMOS5L project with a 256x16 macro; "this design has not been proven in silicon yet"; power from vertical Metal4 stripes, with an extra stripe-extension step, Magic DRC switched off and illegal overlaps ignored | [ttihp-cmos5l-sram-example](https://github.com/TinyTapeout/ttihp-cmos5l-sram-example) |
+| Open problems | three open issues about IR-drop failures and power stripes over the macro (titles read, not the text) | [its issues](https://github.com/TinyTapeout/ttihp-cmos5l-sram-example/issues) |
+| Tiny Tapeout's own advice | integration "is not trivial"; "rough guidance only, and is subject to change" | [memory page](https://tinytapeout.com/specs/memory/) |
+| Silicon | a 1024x8 macro worked on an sg13g2 shuttle; no CMOS5L silicon found | [memory page](https://tinytapeout.com/specs/memory/), [project](https://www.tinytapeout.com/chips/ttihp0p2/tt_um_urish_sram_test) |
+
+### Sizes that could hold a table
+
+We store 32 words per engine of 51 bits, of which 47 are used (section 1).
+
+| Macro (`RM_IHPSG13_...`) | um2 (LEF) | Clock to data, slow corner | Holds |
+|---|---:|---:|---|
+| 1P 64x64_c2 | 50,500 | 5.2 ns | one engine, half used |
+| 1P 256x48_c2 | 70,800 | 5.3 ns | **all four engines' tables** (47 used bits fit) |
+| 1P 256x64_c2 | 93,200 | 5.2 ns | four engines, 64 states each |
+| 2P 64x32_c2 | 52,600 | 5.3 ns | too narrow: two needed (105,000) |
+| 2P 64x22_c2 | 39,400 | 5.2 ns | too narrow: three needed |
+
+Files: [lef](https://github.com/IHP-GmbH/IHP-Open-PDK/tree/main/ihp-sg13g2/libs.ref/sg13g2_sram/lef),
+[doc](https://github.com/IHP-GmbH/IHP-Open-PDK/tree/main/ihp-sg13g2/libs.ref/sg13g2_sram/doc). `A_DLY` must be tied to 1.
+
+### Against latch tables
+
+A 32 x 51 latch table with its read multiplexer is about 59,000 um2 of cells (46,000 measured here, the multiplexer
+estimated from the `lateselect` row), about 113,000 um2 of floor at 60 % placement density. A 64x64 macro with a margin
+around it is about 70,000 um2. So SRAM would save roughly 40,000 um2 per engine, **about 9 % of the die for two
+engines**, on top of nothing else. One shared 256x48 for four engines would save far more.
+
+### The read port is the real problem
+
+The engine evaluates its conditions, picks the next state and needs that state's whole word **in the same clock**. An
+SRAM gives the word one clock later, one address per clock.
+
+| Way out | Cost |
+|---|---|
+| Read on the clock edge after the choice, act the clock after (the `twophase` variant of section 3) | 2-clock minimum state time; pins move one clock later |
+| Clock the SRAM on the falling edge | does not fit: next-state logic (about 8 ns) + access 5.2 ns + block logic in 16.6 ns |
+| Read all three possible next words early | three reads: 3-clock minimum, more logic |
+| Several engines sharing one macro | each engine waits for its slot: states would no longer last exactly their dwell, unless ticks are locked to slots |
+
+### Proof impact
+
+Large. The engine's table input becomes a memory with a clocked read port: the golden model, its induction invariant and
+all program proofs change, the macro itself is trusted through a behavioural model, and sharing a macro breaks dwell
+exactness (P3) unless a new scheduler is proved too. With latches, only `table_mem` changes and no engine proof moves.
+
+### Unknown
+
+Whether two macros can be powered cleanly in this flow (the open issues); the halo needed; routing over an 8x4 tile with
+a 784 um wide macro; timing on CMOS5L as opposed to the sg13g2 views; whether precheck passes unchanged.
+
+**Recommendation: use latch tables; do not use SRAM for this submission.** It would pay off for four or more engines or
+for 64 or more states, at the price of the engine's timing model and most of the proofs, with 27 days left and an
+unproven power hookup. Worth one sentence in the write-up, as a measured decision.
+
 ## Reproduce
 
 ```sh
