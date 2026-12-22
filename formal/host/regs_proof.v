@@ -11,7 +11,8 @@ module regs_proof (
     input wire        rd_pulse,
     input wire [1:0]  busy,
     input wire [15:0] rx_head,
-    input wire [9:0]  fifo_flags
+    input wire [9:0]  fifo_flags,
+    input wire [48:0] auto_report
 );
   wire [7:0]   rdata, tx_byte;
   wire [1:0]   enable, stuff_en, nrzi_en, open_drain, resync_en, tbl_we, tx_push, rx_pop, fifo_clear;
@@ -31,7 +32,8 @@ module regs_proof (
       .period(period), .irq_level(irq_level), .stuff_cfg(stuff_cfg), .crc_cfg(crc_cfg),
       .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx), .out_pin(out_pin), .in_pin(in_pin),
       .tbl_we(tbl_we), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata), .tx_push(tx_push), .rx_pop(rx_pop),
-      .fifo_clear(fifo_clear), .tx_byte(tx_byte), .busy(busy), .rx_head(rx_head), .fifo_flags(fifo_flags));
+      .fifo_clear(fifo_clear), .tx_byte(tx_byte), .busy(busy), .rx_head(rx_head), .fifo_flags(fifo_flags),
+      .auto_report(auto_report));
   (* keep *) wire [55:0] p_staging;                     // connected in the script: induction needs the hidden bits
   (* keep *) wire [7:0]  p_sel;
 
@@ -101,6 +103,12 @@ module regs_proof (
     for (b = 0; b < 6; b = b + 1) if (addr == 7'h07 + b) want = stage[8*b +: 8];
     if (addr == 7'h16) want = stage[55:48];
     if (addr == 7'h14) want = {3'd0, flags};
+    // detector results, read only and the same whichever engine is selected
+    if (addr == 7'h28) want = {3'd0, auto_report[4:0]};
+    if (addr == 7'h29) want = {4'd0, auto_report[8:5]};
+    for (b = 0; b < 4; b = b + 1) if (addr == 7'h2A + b) want = auto_report[9 + 8*b +: 8];
+    if (addr == 7'h2E) want = {4'd0, auto_report[44:41]};
+    if (addr == 7'h2F) want = {4'd0, auto_report[48:45]};
     if (addr == 7'h13) want = flags[2] ? 8'd0 : g ? rx_head[15:8] : rx_head[7:0];
     if (addr >= 7'h0E && addr <= 7'h11 || addr == 7'h17) want = 8'd31;            // no engine selected: no pin
     if (ok) begin
