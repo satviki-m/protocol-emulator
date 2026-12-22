@@ -51,7 +51,10 @@ module engine_slice #(
   assign sh_o = sh;
   assign rx_o = rx;
 
-  wire [W-1:0] cur = tbl[state*W +: W];
+  // The table word of the current state, kept in its own register. It is loaded from the word that is read for the next
+  // state anyway, so a step needs only one table read in series instead of two (the slow path at 60 MHz). The table can
+  // only be written while the engine is in reset, so the copy cannot go stale.
+  reg [W-1:0] cur;
   // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4 rx_lsb (last sampled input bit), 5 arb_lost (last sampled bit != driven line),
   // 6 stuff_due (stuffer wants a stuff bit next), 7 in_low (input pin is 0), 8 in_high (input pin is 1), 9 c1_zero, 10 se0 (both inputs low), 11 in2_low, 12 in2_high, 13..15 unused (0)
   wire pipe_stuff_due;
@@ -142,6 +145,7 @@ module engine_slice #(
   always @(posedge clk) begin
     if (!rst_n) begin
       state     <= 0;
+      cur       <= w0;
       line      <= r_line;
       sck       <= r_sck;
       cs_n      <= r_cs;
@@ -156,6 +160,7 @@ module engine_slice #(
         dwell_cnt <= dwell_cnt - 1'b1;
       end else begin
         state     <= next;
+        cur       <= nw;
         dwell_cnt <= nw_dwell;
         if (nw_pline == 2'd1) line <= 1'b0; else if (nw_pline == 2'd2) line <= 1'b1;
         if (nw_psck  == 2'd1) sck  <= 1'b0; else if (nw_psck  == 2'd2) sck  <= 1'b1;
@@ -192,4 +197,10 @@ module engine_slice #(
     end
     if (rst_n && resync_now) dwell_cnt <= cur_half;       // overrides the countdown above
   end
+
+`ifdef FORMAL
+  // Every proof that contains an engine also checks that the saved word is the table word of the current state.
+  always @(posedge clk)
+    if (rst_n) assert (cur == tbl[state*W +: W]);
+`endif
 endmodule
