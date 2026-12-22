@@ -787,6 +787,11 @@ transmit FIFO when it reports empty, with at most 8 bytes (the long WS2812 and D
 * Not supported: answering as a slave (the host is too slow to start the response), identifier parity and checksum
   in hardware, break detection as a reported event.
 
+**Manchester / DALI receive** (`manchester_rx.sm`)
+* Supported (**tested**): frames of whole bytes, resynchronised on every bit, sender up to 10 % fast or slow; a frame
+  with another number of bits is marked. Receives DALI backward and forward frames.
+* Not supported: 10BASE-T (6 clocks per bit at 60 MHz is too fast for the engine), a separate frame-start marker.
+
 ### How many peripherals at once
 
 The limit is **engines** (concurrent channels) and **pins**, not "devices":

@@ -1720,3 +1720,37 @@ async def test_lin_tx(dut):
     await host.write(SEL, 1)
     received = await receive(dut, host, len(frame))             # the break itself is not delivered
     assert received == [bit_reversed(v) for v in frame], [hex(v) for v in received]
+
+
+@cocotb.test()
+async def test_manchester_rx(dut):
+    """Engine 0 receives Manchester frames of 8, 16 and 24 bits at the nominal rate and 10 % off, then a damaged one."""
+    host = await start(dut)
+    await host.load_program(0, "manchester_rx")
+    await host.write(SEL, 0)
+    await host.write(PIN_IN, 12)                    # uio[1]
+    await host.write(PER_LO, 4)                     # a bit is 16 ticks = 64 clocks
+    await host.write(CTRL, CTRL_ENABLE)
+
+    async def send(data, bits=None, half=32):
+        """A start bit, then the bits (MSB first of the data bytes), then idle."""
+        if bits is None:
+            bits = [byte >> (7 - i) & 1 for byte in data for i in range(8)]
+        for b in [1] + bits:
+            for level in (1 - b, b):
+                dut.uio_in.value = 0xFD | level << 1
+                await ClockCycles(dut.clk, half)
+        dut.uio_in.value = 0xFF
+        await ClockCycles(dut.clk, 6 * half)
+
+    await ClockCycles(dut.clk, 100)
+    for half in (32, 29, 35):                       # nominal, 10 % fast, 10 % slow
+        for data in ([0x5A], [0x00], [0xFF, 0x00], [0xA2, 0x81, 0x7E]):
+            await send(data, half=half)
+            got = await receive(dut, host, len(data) + 1)
+            assert got == data + [8], f"half bit of {half} clocks, {data}: got {got}"
+            assert int(await host.read(FIFO_STATUS)) & 4
+    await send(None, bits=[1, 0, 1, 1, 0])          # a frame cut short: 3 bits of the byte still missing
+    assert await receive(dut, host, 1) == [3]
+    await send([0x3C])
+    assert await receive(dut, host, 2) == [0x3C, 8], "good again"

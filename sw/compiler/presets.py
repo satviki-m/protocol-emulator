@@ -261,6 +261,9 @@ print("sent")
 engine.send(bytes([0, 5, 0x55, 0xA3, 0x01, 0x02, 0x59]))
 print("sent")
 """, rate=19200),
+    "manchester_rx": _preset(
+        "Receive Manchester code (DALI): data bytes, then 8 at the end of each frame.", {"pin_in": "signal"},
+        _LISTEN, ticks=16, rate=1200),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),
