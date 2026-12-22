@@ -1,0 +1,30 @@
+[options]
+mode prove
+depth 8
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal detect_measure.v
+read -formal detect_measure_proof.v
+hierarchy -top detect_measure_proof
+proc
+prep -top detect_measure_proof
+flatten
+memory_map
+connect -set p_sub dut.sub
+connect -set p_width0 dut.width[0]
+connect -set p_width1 dut.width[1]
+connect -set p_total dut.ones_total
+connect -set p_edges0 dut.edges[0]
+connect -set p_edges1 dut.edges[1]
+connect -set p_count dut.count
+connect -set p_best dut.best
+connect -set p_ones dut.ones
+connect -set p_strobe dut.strobe
+connect -set p_level dut.level
+
+[files]
+../../src/detect_measure.v
+detect_measure_proof.v

@@ -1,0 +1,26 @@
+[options]
+mode prove
+depth 6
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal autodetect.v autodetect_rom.v measure_free.v
+read -formal autodetect_proof.v
+hierarchy -top autodetect_proof
+proc -norom
+prep -top autodetect_proof
+flatten
+connect -set p_state dut.state
+connect -set p_index dut.index
+connect -set p_step dut.step
+connect -set p_part dut.part
+connect -set p_which dut.which
+connect -set p_bridging dut.bridging
+
+[files]
+../../src/autodetect.v
+../../src/autodetect_rom.v
+measure_free.v
+autodetect_proof.v

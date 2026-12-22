@@ -1,0 +1,8 @@
+prove/
+clean/
+clean_cover/
+clean_cover.sby
+mutant/
+broken/
+mutant.sby
+mutant.log

@@ -53,6 +53,9 @@ Not covered by `engine`: table memory, tick generator, input synchronizers. The 
 | `host`, `byte_fifo`: FIFO | level, empty, full, oldest byte, sticky overflow, after any history | **proved** | | cover with wrapped pointers; broken copies |
 | `byte_fifo` with `deep` | order of the data | **bounded**, 20 cycles; not in CI | | |
 | `tx_gate` | the detector's two bus pads never drive high, and pull only when a signature matched, frames are confirmed, the enable pin is high and was low since reset, and the bus has been quiet; transparent with the detector off | **proved** | the block alone: its inputs are free, so not what the detector reports on them | cover; 6 broken copies |
+| `autodetect` | the detector's controller: off unless asked; a host stop holds; writes only the registers it needs, only to a stopped engine, never open drain; pads pulled only for a matched I2C, CAN or UART signature; bytes move safely | **proved** | the measurement is left free; that the states after a program load are reachable is not checked | 2 broken copies |
+| `detect_measure` | a bit time is at least 4 clocks and its counter stays below it; sampling is in mid-bit; frame length 0 or 7 to 12, and none under 12 good frames; transmit confirmation only after 31; no verdict on under 8 changes | **proved** | inputs as the glitch filter leaves them, controller sequence assumed | 4 broken copies |
+| `detect_measure`, clean signal | on a signal with a bit time of 4 to 7 clocks and any data, the measured time is never shorter, and exact once a single bit was seen | **bounded**: 60 clocks | not the protocol name or the frame length | cover; 2 broken copies |
 
 ## 3. Formal: programs on the real engine
 

@@ -37,6 +37,10 @@ jobs:
         run: sh formal/tx_gate/run.sh sby
       - name: Detector timing cut changes nothing, and the input filter it relies on (and two mutants)
         run: sh formal/detect_timing/run.sh sby
+      - name: Detector controller safety, for anything the measurement reports
+        run: sh formal/autodetect/run.sh sby
+      - name: Detector measurement safety, and the bit time found on a clean signal
+        run: sh formal/detect_measure/run.sh sby
       - name: Byte FIFO flags for any history (and the wrapped-pointer mutant)
         run: sh formal/byte_fifo/run.sh sby
       - name: Receive path vs a reference receiver, for any program table
