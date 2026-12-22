@@ -291,6 +291,15 @@ read(1)                                       # parity
 read(1)                                       # turnaround
 print("acknowledge", ack, "ID code", hex(value))
 """, ticks=4, rate=1000000, same={"pin_in2": "pin_line"}, master=True),
+    "i2s_tx": _preset(
+        "Play a tone as I2S audio.", {"pin_line": "SD", "pin_sck": "BCK", "pin_cs": "WS"},
+        """frame = bytes([0x20, 0, 0x20, 0, 0xE0, 0, 0xE0, 0])     # two stereo samples: high, then low
+engine.send(frame)                            # queue whole frames BEFORE starting
+engine.start()
+for _ in range(2000):
+    engine.send(frame)
+print("done")
+""", ticks=2, rate=1500000),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),

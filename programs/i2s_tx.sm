@@ -1,0 +1,27 @@
+# I2S audio transmitter, 16-bit stereo, this end is the clock master: `line` = SD, `sck` = BCK, `cs` = WS (low = left,
+# changing one bit before each sample). A bit is 2 ticks: tick period 20 at 60 MHz gives 1.5 MHz BCK, 46.875 kHz frames.
+# Host bytes per frame: left high, left low, right high, right low (samples MSB first). The clock runs while there is data
+# at the end of a frame, so keep the FIFO fed (187.5 kB/s at that rate); queue whole frames only. If the host falls
+# behind inside a frame, old bytes are repeated. Stuffing and NRZI must be off (send_data streams the bytes).
+program i2s_tx
+  state IDLE  { dwell 0; pins sck=0 cs=0;
+                on tx_nonempty -> START;  else -> IDLE }
+  state START { dwell 0; pull; c0 = 15;
+                else -> LL }
+  # left channel: 15 bits, then the last one with WS already changed
+  state LL    { dwell 0; pins sck=0; send_data;
+                else -> LH }
+  state LH    { dwell 0; pins sck=1; c0--;
+                on c0_zero -> LZL;  else -> LL }
+  state LZL   { dwell 0; pins sck=0 cs=1; send_data;
+                else -> LZH }
+  state LZH   { dwell 0; pins sck=1; c0 = 15;
+                else -> RL }
+  state RL    { dwell 0; pins sck=0; send_data;
+                else -> RH }
+  state RH    { dwell 0; pins sck=1; c0--;
+                on c0_zero -> RZL;  else -> RL }
+  state RZL   { dwell 0; pins sck=0 cs=0; send_data;
+                else -> RZH }
+  state RZH   { dwell 0; pins sck=1; c0 = 15;
+                on tx_nonempty -> LL;  else -> IDLE }

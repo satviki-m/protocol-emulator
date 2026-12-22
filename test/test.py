@@ -1862,3 +1862,38 @@ async def test_swd_master(dut):
     target.acks = [2]
     assert await transfer(1, 1, 0xC) == (2, None), "WAIT"
     assert (await transfer(0, 1, 0x0))[1] == 0x2BA01477, "in step again after WAIT"
+
+
+@cocotb.test()
+async def test_i2s_tx(dut):
+    """Engine 0 sends stereo frames; a model receiver takes SD on each rising BCK edge and finds the channels by WS."""
+    host = await start(dut)
+    await host.load_program(0, "i2s_tx")
+    await host.write(SEL, 0)
+    for register, pin in ((PIN_LINE, 11), (PIN_SCK, 12), (PIN_CS, 13)):
+        await host.write(register, pin)
+    await host.write(PER_LO, 20)
+    bits, rises = [], []                            # (WS, SD) and the clock number of every rising BCK edge
+    state = [0]
+
+    def edge(cycle, pins):
+        if pins & 2 and not state[0] & 2:
+            bits.append((pins >> 2 & 1, pins & 1))
+            rises.append(cycle)
+        state[0] = pins
+
+    cocotb.start_soon(watch_uio(dut, edge, 10**6))
+    samples = [0x8001, 0x7FFE, 0x1234, 0xABCD, 0x0000, 0xFFFF]
+    data = [b for s in samples for b in (s >> 8, s & 0xFF)]
+    for byte in data[:8]:                           # two frames queued before the start, the third while they play
+        await host.write(TX, byte)
+    await host.write(CTRL, CTRL_ENABLE)
+    await send_all(dut, host, data[8:])
+    await ClockCycles(dut.clk, 3000)
+    assert len(bits) == 16 * len(samples), f"{len(bits)} clock pulses {[hex(sum(sd << (15 - k) for k, (_, sd) in enumerate(bits[i:i + 16]))) for i in range(0, len(bits), 16)]} {set(b - a for a, b in zip(rises, rises[1:]))}"
+    assert {b - a for a, b in zip(rises, rises[1:])} == {40}, "an even bit clock"
+    for i, sample in enumerate(samples):
+        word = bits[16 * i:16 * i + 16]
+        assert sum(sd << (15 - k) for k, (_, sd) in enumerate(word)) == sample, f"sample {i}"
+        channel = i % 2
+        assert [ws for ws, _ in word] == [channel] * 15 + [1 - channel], "WS changes with the last bit"

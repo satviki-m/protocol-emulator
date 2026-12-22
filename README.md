@@ -798,6 +798,10 @@ transmit FIFO when it reports empty, with at most 8 bytes (the long WS2812 and D
 * Not supported: whole transfers in hardware (they need about 49 states, more than the 32 there are), so acknowledge,
   parity and retries are host software and each piece costs an SPI round trip.
 
+**I2S transmit** (`i2s_tx.sm`)
+* Supported (**tested**): 16-bit stereo master at 46.875 kHz (other rates by the tick period), an even bit clock.
+* Not supported: 24 or 32-bit slots, a master clock output, slave mode. The host must keep the FIFO fed.
+
 ### How many peripherals at once
 
 The limit is **engines** (concurrent channels) and **pins**, not "devices":
