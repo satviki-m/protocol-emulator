@@ -1656,7 +1656,7 @@ async def test_hc165_rx(dut):
 
 @cocotb.test()
 async def test_sk6812_tx(dut):
-    """Engine 0 drives an SK6812 strip: 0.3 us or 0.6 us high pulses in a 0.9 us bit."""
+    """Engine 0 drives an SK6812 strip: 0 = 0.3 us high and 0.83 us low, 1 = 0.6 us high and 0.53 us low."""
     host = await start(dut)
     await host.load_program(0, "sk6812_tx")
     await host.write(SEL, 0)
@@ -1669,7 +1669,7 @@ async def test_sk6812_tx(dut):
     got = await capture
     expected = []
     for i, bit in enumerate((byte >> (7 - k)) & 1 for byte in data for k in range(8)):
-        expected += [36 if bit else 18, (18 if bit else 36) + (2 if i % 8 == 7 else 0)]
+        expected += [36 if bit else 18, (32 if bit else 50) + (2 if i % 8 == 7 else 0)]
     assert got == expected[:-1], got
 
 

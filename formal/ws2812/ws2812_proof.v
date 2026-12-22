@@ -2,7 +2,8 @@
 // every byte sequence, any host timing and any tick pattern.
 //
 // Spec, in ticks: the engine takes a byte on the first tick on which it is idle and one is offered. From the next tick the
-// byte goes out MSB first, each bit three phases of PHASE ticks: high, the bit, low. The line is low at all other times.
+// byte goes out MSB first, each bit three phases: high and the bit for PHASE ticks each, then low for LOWT ticks. The line is
+// low at all other times.
 `default_nettype none
 `include "table.vh"
 `include "phase.vh"
@@ -14,7 +15,7 @@ module ws2812_proof (
     input wire [7:0] tx_data
 );
   localparam IDLE = 0, LOAD = 1, HIGH = 2, DATA = 3, LOW = 4;
-  localparam [6:0] P = `PHASE;
+  localparam [6:0] P = `PHASE, L = `LOWT, BITT = 2 * P + L;
 
   wire             pop, line;
   wire [ABITS-1:0] state;
@@ -41,7 +42,7 @@ module ws2812_proof (
       if (pop) begin busy <= 1'b1; before <= 1'b1; byte_q <= tx_data; end
       else if (before) begin before <= 1'b0; n <= 3'd0; p <= 7'd0; end
       else if (busy) begin
-        if (p != 3 * P - 7'd1) p <= p + 7'd1;
+        if (p != BITT - 7'd1) p <= p + 7'd1;
         else begin p <= 7'd0; n <= n + 3'd1; if (n == 3'd7) busy <= 1'b0; end
       end
     end
@@ -65,7 +66,7 @@ module ws2812_proof (
       HIGH:    assert (busy && !before && p < P && {2'd0, dwell} == P - 7'd1 - p && sh == (byte_q << sent) && c0 == 4'd8 - sent);
       DATA:    assert (busy && !before && p >= P && p < 2 * P && {2'd0, dwell} == 2 * P - 7'd1 - p
                        && sh == (byte_q << (sent + 4'd1)) && c0 == 4'd7 - sent);
-      LOW:     assert (busy && !before && p >= 2 * P && p < 3 * P && {2'd0, dwell} == 3 * P - 7'd1 - p
+      LOW:     assert (busy && !before && p >= 2 * P && p < BITT && {2'd0, dwell} == BITT - 7'd1 - p
                        && sh == (byte_q << (sent + 4'd1)) && c0 == 4'd7 - sent);
       default: assert (0);
     endcase

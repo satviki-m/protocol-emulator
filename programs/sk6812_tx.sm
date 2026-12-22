@@ -1,7 +1,8 @@
-# SK6812 LED strip transmitter: ws2812_tx with shorter phases. A bit has three equal phases (high, the data bit, low) of
-# 18 clocks at 60 MHz (tick period 1): 0 = 0.3 us high, 1 = 0.6 us high, a bit is 0.9 us. RGB parts take 3 bytes per
-# LED (green, red, blue), RGBW parts 4. Everything else is as in ws2812_tx. (A 0.8 us high pulse, as ws2812_tx sends
-# for a 1, is longer than the SK6812 data sheet allows.)
+# SK6812 LED strip transmitter: ws2812_tx with shorter phases and a longer low time. A bit is high, the data bit, then
+# low: at 60 MHz (tick period 1) high and data are 0.3 us each and the low phase 0.53 us, so
+# 0 = 0.3 us high, 0.83 us low; 1 = 0.6 us high, 0.53 us low (data sheet: 0.3 / 0.9 and 0.6 / 0.6, each +- 0.15 us).
+# RGB parts take 3 bytes per LED (green, red, blue), RGBW parts 4. Everything else is as in ws2812_tx. (A 0.8 us high
+# pulse, as ws2812_tx sends for a 1, is longer than the SK6812 data sheet allows.)
 program sk6812_tx
   state IDLE  { dwell 0; pins line=0;
                 on tx_nonempty -> LOAD;  else -> IDLE }
@@ -11,5 +12,5 @@ program sk6812_tx
                 else -> DATA }
   state DATA  { dwell 17; shift_out_msb; c0--;
                 else -> LOW }
-  state LOW   { dwell 17; pins line=0;
+  state LOW   { dwell 31; pins line=0;
                 on c0_zero -> IDLE;  else -> HIGH }

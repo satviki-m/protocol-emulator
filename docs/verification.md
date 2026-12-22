@@ -70,7 +70,7 @@ other property, so a wrong one makes the job fail.
 | `can_frame_tx` | every bit from start of frame to the last CRC bit, stuff bits, arbitration, result byte | proved, depth 4 | reset first | a whole frame | 2 |
 | `can_frame_rx_var` | after which data bit each byte is delivered, any waveform and length | proved, depth 4 | reset first | a whole frame | 2 |
 | `usb_ls_token_rx`, `_eop` | after which data bit each byte is delivered, its contents, CRC-5 and stuff status | proved, depth 4 | reset first | yes | 2 and 3 |
-| `ws2812_tx`, `sk6812_tx` | the line, for every byte sequence, host timing and tick pattern: three equal phases a bit, MSB first, otherwise low | proved, depth 4 | reset first | yes | 3 each |
+| `ws2812_tx`, `sk6812_tx` | the line, for every byte sequence, host timing and tick pattern: high, data and low phases of a bit, MSB first, otherwise low | proved, depth 4 | reset first | yes | 3 each |
 | `hc595_tx` | 8 clock edges a byte, MSB first, data held while the clock is high, latch only after the last byte | proved, depth 4 | reset first | yes | 4 |
 | `servo_tx` | high for 521 + 2v ticks for every value v, then low for 8209; low otherwise | proved, depth 4 | reset first | **no** | 3 |
 | `midi_tx`, `midi_rx` | the compiled tables are identical to `uart_tx` and `uart_rx`, so those proofs apply | comparison | those of the UART proofs | as UART | as UART |
