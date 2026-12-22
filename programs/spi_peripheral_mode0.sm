@@ -4,7 +4,8 @@
 # controller must send whole bytes, and SCK must be quiet and low while the engine is enabled. MISO is always driven.
 # For each byte the host gets the byte received on MOSI. The byte answered on MISO is the next one in the transmit FIFO,
 # loaded between bytes; with an empty FIFO the answer is 0x00.
-# MOSI is sampled after SCK rises, MISO changes after SCK falls. Keep each SCK half period at least 4 ticks, and leave
+# MOSI is sampled after SCK rises, MISO changes after SCK falls. Keep each SCK half period at least 4 ticks plus 2 clocks
+# (the pin synchronizer), and leave
 # at least 8 ticks between queueing a reply byte and the first SCK edge of the byte that should carry it.
 program spi_peripheral_mode0
   # between bytes: load a reply if there is one, otherwise wait for the controller's first rising edge.

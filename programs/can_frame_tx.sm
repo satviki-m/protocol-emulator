@@ -5,6 +5,8 @@
 # SOF(0) ID(11) RTR IDE r0 (3) DLC(4) then the data bytes, packed back to back with the last byte padded with zeros.
 # The CRC-15 and the stuff bits are made by the pipeline. After the CRC the frame has no stuffing: CRC delimiter,
 # ACK slot (we send recessive, a receiver pulls it dominant), ACK delimiter and 7 EOF bits are driven by pin actions.
+# Queue the frame's bytes while the engine is disabled: it starts on the first byte and takes the next one within
+# microseconds. It does not wait for the bus to be idle or keep the 3-bit intermission, so the host picks the moment.
 # Result byte pushed to the host (the counter value): 0 = sent and acknowledged, 1 = sent but nobody acknowledged,
 # 2 = lost arbitration (the bus is released at once; a lost bit is detected when the sampled bus differs from the bit sent).
 # Arbitration is checked on SOF, the identifier and RTR (13 bits) and on stuff bits there; later bit errors are not checked.

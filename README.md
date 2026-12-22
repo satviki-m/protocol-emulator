@@ -642,6 +642,10 @@ Each is a file in `programs/` with a cocotb test in `test/test.py` (**tested**).
 have a program proof (**proved**, section 9.4); the others have none.
 The details of the wiring and of the host bytes are in each file's header.
 
+**Known hardware fault, not yet fixed** (`src/byte_fifo.v`): after the FIFO pointers have wrapped, the "full" flag never
+sets, so a host that only waits for that flag can overwrite queued bytes in a long stream. Until it is fixed, refill the
+transmit FIFO when it reports empty, with at most 8 bytes (the long WS2812 and DMX tests do this).
+
 **UART receive** (`uart_rx.sm`)
 * Supported (**tested**; the sampling instants and delivery are **proved**): 8N1, 8 ticks per bit, back-to-back frames, sender about 3 % fast or slow, short start glitches ignored.
   A bad stop bit drops the byte and pulls the `line` pin low until the next good start bit.
@@ -649,8 +653,8 @@ The details of the wiring and of the host bytes are in each file's header.
   arrive bit-reversed.
 
 **SPI peripheral** (`spi_peripheral_mode0.sm`)
-* Supported (**proved**): mode 0, 8 bits MSB first, full duplex (reply bytes from the transmit FIFO, 0x00 when empty), SCK half
-  period of 4 ticks or more.
+* Supported (**proved** at the engine's inputs, **tested** at the pins): mode 0, 8 bits MSB first, full duplex (reply bytes
+  from the transmit FIFO, 0x00 when empty), SCK half period of at least 4 ticks plus 2 clocks of pin synchronizer.
 * Not supported: **chip select** (an engine has only two inputs, so bytes are framed by counting SCK pulses and MISO is
   never released), modes 1 to 3.
 
@@ -661,6 +665,12 @@ The details of the wiring and of the host bytes are in each file's header.
   input or two gates: the chip cannot drive the complement of an NRZI line by itself.
 * Not supported: automatic replies to the host's packets, retries, data toggle, keep-alive, suspend. Loading another
   program means disabling the engine, so tokens and data packets are not available at the same time on one engine.
+
+**CAN transmit and receive** (`can_frame_tx.sm`, `can_frame_rx_var.sm`): limits found by the tests
+* The host queues a frame while the transmitter is disabled. The transmitter does not wait for an idle bus or keep the
+  intermission, and it does not retry by itself after losing arbitration.
+* The receiver flags a stuffing error in its status byte but does not abort the frame, so after such an error the bytes
+  delivered can be wrong in content and number.
 
 **CAN error frames** (`can_error_frame.sm`)
 * Supported (**tested**): reports a 6-bit dominant flag followed by an 8-bit recessive delimiter; sends an active error flag when
