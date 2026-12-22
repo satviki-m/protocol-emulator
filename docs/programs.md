@@ -69,6 +69,7 @@ The details of the wiring and of the host bytes are in each file's header.
 
 **1-Wire master** (`onewire_master.sm`)
 * Supported: standard-speed reset with presence detect, byte exchange, single time slots (for a ROM search).
+* A reset reports no device if the bus is still low 480 us after release (stuck or shorted bus).
 * Not supported: overdrive speed, strong pull-up for parasite power, CRC-8. Read bytes arrive bit-reversed.
 
 **PS/2 receive** (`ps2_rx.sm`)

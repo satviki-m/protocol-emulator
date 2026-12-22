@@ -6,7 +6,8 @@
 //   * a time slot: low for 1 tick, then the data bit until 10 ticks, then released for 2 ticks. The bus is sampled 2 ticks
 //     after the slot starts. A byte is 8 slots, LSB first; the result byte holds the samples, the first in bit 7
 //   * reset: low for exactly 80 ticks (480 us), then released; presence is the bus LOW 12 ticks (72 us) after release;
-//     the result (1 present, 0 absent) is given no sooner than 93 ticks after release and nothing is driven meanwhile
+//     the result is given no sooner than 93 ticks after release and nothing is driven meanwhile. It is 1 only if presence
+//     was seen AND the bus is high again at the end of that window (a bus stuck low gives 0)
 //   * a command is finished before the next one is taken, and then the next one is taken at once
 `default_nettype none
 `include "table.vh"
@@ -51,7 +52,7 @@ module onewire_proof (
   reg       settled = 1'b1;         // a tick has passed since the last command finished
   wire [2:0] last = cmd == 4'd1 ? 3'd7 : 3'd0;
   wire       byte_done = tick && mode == SLOT && p == 4'd12 && i == last;
-  wire       reset_done = tick && mode == RESET && ((k == 8'd176 && absent) || k == 8'd177);
+  wire       reset_done = tick && mode == RESET && ((k == 8'd176 && (absent || !miso)) || k == 8'd177);
   always @(posedge clk)
     if (!rst_n) begin mode <= NONE; cmd <= 4'd0; k <= 8'd0; p <= 4'd0; i <= 3'd0; samples <= 8'd0; absent <= 1'b0; settled <= 1'b1; end
     else if (pop && mode == NONE) begin cmd <= tx_data[3:0]; k <= 8'd0; mode <= tx_data[3:0] == 4'd0 ? RESET : WANT; end
@@ -85,7 +86,7 @@ module onewire_proof (
     if (rst_n && tick && tx_valid && ((mode == NONE && settled) || (mode == WANT && k == 4))) assert (pop);
     if (rst_n) assert (rx_push == (byte_done || reset_done));
     if (rx_push && byte_done) assert (cmd == 4'd1 ? rx_data == samples : rx_data[0] == samples[0]);
-    if (rx_push && reset_done) assert (rx_data == {7'd0, !absent});
+    if (rx_push && reset_done) assert (rx_data == {7'd0, k == 8'd177});        // 177: present, and the bus came back high
 `ifndef SPEC_ONLY
     assert (rx == samples);
     if (mode == NONE && !settled) assert (state == PUSH || state == CODE);

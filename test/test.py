@@ -1103,6 +1103,7 @@ async def test_onewire_master(dut):
     await host.write(PER_LO, 8)                     # the program's tick is 6 us: here 8 clocks stand for 6 us
     us = 8 / 6                                      # clocks per microsecond of the protocol
     present = [False]
+    shorted = [False]
     presence = [30, 120]                            # the device's delay after a reset and its pulse length, in us
     answers = []                                    # the bit the device puts on the bus, per time slot (1: stays off)
     slots, resets, gaps = [], [], []
@@ -1134,7 +1135,7 @@ async def test_onewire_master(dut):
                 if not delay:
                     hold = int(presence[1] * us)    # presence pulse
             was = master
-            dut.uio_in.value = 0xFE | (master & (0 if hold else 1))
+            dut.uio_in.value = 0xFE | (master & (0 if hold or shorted[0] else 1))
             hold = max(0, hold - 1)
 
     cocotb.start_soon(device())
@@ -1166,6 +1167,10 @@ async def test_onewire_master(dut):
         await send_all(dut, host, [0])
         assert await receive(dut, host, 1) == [1], f"presence after {presence[0]} us for {presence[1]} us"
         await ClockCycles(dut.clk, int(500 * us))
+
+    shorted[0] = True                               # a bus stuck low looks like a presence pulse that never ends
+    await send_all(dut, host, [0])
+    assert await receive(dut, host, 1) == [0], "shorted bus"
 
 
 @cocotb.test()
