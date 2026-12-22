@@ -31,6 +31,7 @@ module can_tx_proof (
   wire [24:0]      tx_state_o;
 
   engine_slice #(.ABITS(ABITS)) dut (
+      .pulse_long(8'hFF), .pulse_timeout(8'hFF), .pulse_rx(1'b0),
       .clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE), .tx_valid(tx_valid), .tx_data(tx_data), .miso(miso), .miso2(1'b1),
       .stuff_en(1'b1), .nrzi_en(1'b0), .stuff_limit(4'd5), .stuff_only_ones(1'b0), .resync_en(1'b0),
       .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0),

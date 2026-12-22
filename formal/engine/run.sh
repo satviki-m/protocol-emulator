@@ -30,6 +30,9 @@ proc
 flatten
 cd engine_proof
 connect -set probe_tx_prev dut.pipe.nrzi.previous
+connect -set probe_seen dut.edge_seen
+connect -set probe_timer dut.timer
+connect -set probe_width dut.width
 cd ..
 prep -top engine_proof
 
@@ -63,7 +66,9 @@ for edit in \
   's/dwell_cnt <= cur_half;/dwell_cnt <= cur_dwell;/' \
   's/if (!(is_recv_op \&\& !rx_valid)) c0/c0/' \
   "s/4'd10, 4'd11: line <= pipe_level;/4'd10: line <= pipe_level;/" \
-  's/\.restart(pull_now)/.restart(1'"'"'b0)/' ; do
+  's/\.restart(pull_now)/.restart(1'"'"'b0)/' \
+  's/edge_now || (edge_seen \&\& !evaluate)/edge_seen \&\& !evaluate/' \
+  's/width <= timer_next;/width <= timer;/' ; do
   n=$((n+1))
   sed "$edit" ../../src/engine_slice.v > mutant/engine_slice.v
   if cmp -s mutant/engine_slice.v ../../src/engine_slice.v; then echo "mutation did not apply: $edit"; exit 1; fi

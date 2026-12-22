@@ -36,7 +36,7 @@ module i2c_arb_proof #(
   wire bus_other;                                 // what the rest of the bus drives (see the end of the module)
   wire sda = line & bus_other;                    // wired-AND bus
 
-  engine_slice #(.ABITS(ABITS)) dut (.clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE), .stuff_en(1'b0), .nrzi_en(1'b0), .resync_en(1'b0), .stuff_limit(4'd5), .stuff_only_ones(1'b0), .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0),
+  engine_slice #(.ABITS(ABITS)) dut (.pulse_long(8'hFF), .pulse_timeout(8'hFF), .pulse_rx(1'b0), .clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE), .stuff_en(1'b0), .nrzi_en(1'b0), .resync_en(1'b0), .stuff_limit(4'd5), .stuff_only_ones(1'b0), .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0),
       .tx_valid(tx_valid), .tx_data(tx_data), .miso(sda), .miso2(1'b1),
       .pop(pop), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .cs_n(cs_n),
       .state(state), .c0(c0), .dwell_o(dw), .sh_o(sh), .rx_o(rx_o));

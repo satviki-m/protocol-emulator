@@ -18,6 +18,9 @@
 //  0x20 STUFF       RW      bit stuffing rule {only_ones[4], limit[3:0]} (reset: even engines 5 / either value, odd engines 6 / ones only)
 //  0x18 CRC_WIDTH (1..16), 0x19/0x1A CRC_POLY lo/hi, 0x1B/0x1C CRC_INIT lo/hi, 0x1D/0x1E CRC_RESIDUE lo/hi, 0x1F CRC_INVERT (bit 0):
 //       the CRC of the selected engine (reset: even engines CAN-15, odd engines USB-5, inverted); see crc_serial.v
+//  0x22 PULSE_LONG  RW      input pulses of at least this many ticks count as long (reset 255)
+//  0x23 PULSE_TIMEOUT RW    `timeout` holds after this many ticks without an input edge (reset 255)
+//  0x24 MODE        RW      bit0 receive pulse widths: recv_* and `sample` take "was the last pulse long?"
 //  0x16  TBL_B6, 0x17  PIN_IN2  second input pin of the engine (condition `se0` = both inputs low; USB end of packet)
 //  0x12  TX_DATA     W       push a byte into the engine's transmit FIFO
 //  0x13  RX_DATA     R       pop a byte from the engine's receive FIFO (0 if empty)
@@ -46,6 +49,9 @@ module host_regs #(
     output wire [N*16-1:0]  period,
     output wire [N*4-1:0]   irq_level,      // per engine: received bytes that raise IRQ (0: never)
     output wire [N*5-1:0]   stuff_cfg,      // per engine: {only_ones, limit[3:0]}
+    output wire [N*8-1:0]   pulse_long,
+    output wire [N*8-1:0]   pulse_timeout,
+    output wire [N-1:0]     pulse_rx,
     output wire [N*54-1:0]  crc_cfg,        // per engine: {invert, residue[15:0], init[15:0], poly[15:0], width[4:0]}
     output wire [N*3*5-1:0] out_pin,
     output wire [N*10-1:0]  in_pin,         // per engine: input pin 1 (low 5 bits), input pin 2
@@ -67,7 +73,8 @@ module host_regs #(
                    A_TBL_STATE = 7'h06, A_TBL_B0 = 7'h07, A_TBL_COMMIT = 7'h0D,
                    A_PIN_LINE = 7'h0E, A_PIN_SCK = 7'h0F, A_PIN_CS = 7'h10, A_PIN_IN = 7'h11,
                    A_TX = 7'h12, A_RX = 7'h13, A_FIFO_STATUS = 7'h14, A_FIFO_CLEAR = 7'h15, A_TBL_B6 = 7'h16, A_PIN_IN2 = 7'h17,
-                   A_CRC_WIDTH = 7'h18, A_CRC_POLY = 7'h19, A_CRC_INIT = 7'h1B, A_CRC_RESIDUE = 7'h1D, A_CRC_INVERT = 7'h1F, A_STUFF = 7'h20, A_IRQ_LEVEL = 7'h21;
+                   A_CRC_WIDTH = 7'h18, A_CRC_POLY = 7'h19, A_CRC_INIT = 7'h1B, A_CRC_RESIDUE = 7'h1D, A_CRC_INVERT = 7'h1F, A_STUFF = 7'h20, A_IRQ_LEVEL = 7'h21,
+                   A_PULSE_LONG = 7'h22, A_PULSE_TIMEOUT = 7'h23, A_MODE = 7'h24;
 
   reg [4:0]  ctrl      [0:N-1];
   reg [15:0] per       [0:N-1];
@@ -79,6 +86,9 @@ module host_regs #(
   reg [3:0]  irq_at    [0:N-1];
   reg [4:0]  stuff     [0:N-1];             // stuffing rule, see stuff_cfg
   reg [53:0] crc       [0:N-1];             // CRC settings, see crc_cfg
+  reg [7:0]  long_at   [0:N-1];
+  reg [7:0]  idle_at   [0:N-1];
+  reg        mode      [0:N-1];
   reg [7:0]  sel;
   reg [AB-1:0] tbl_state;
   reg [55:0] staging;
@@ -97,6 +107,7 @@ module host_regs #(
       for (i = 0; i < N; i = i + 1) begin
         ctrl[i] <= 5'd0;  per[i] <= 16'd1;
         irq_at[i] <= 4'd1;                                // interrupt as soon as one byte waits
+        long_at[i] <= 8'hFF;  idle_at[i] <= 8'hFF;  mode[i] <= 1'b0;
         stuff[i] <= (i % 2 == 0) ? 5'h05 : 5'h16;     // CAN: limit 5, either value; USB: limit 6, ones only
         // CRC at reset: even engines CAN-15, odd engines USB-5 (so the shipped programs work without any setup)
         crc[i] <= (i % 2 == 0) ? {1'b0, 16'h0000, 16'h0000, 16'h4599, 5'd15}
@@ -127,6 +138,9 @@ module host_regs #(
         A_PIN_IN2:  pin_in2[s]  <= wdata[4:0];
         A_IRQ_LEVEL:     irq_at[s]      <= wdata[3:0];
         A_STUFF:         stuff[s]       <= wdata[4:0];
+        A_PULSE_LONG:    long_at[s]     <= wdata;
+        A_PULSE_TIMEOUT: idle_at[s]     <= wdata;
+        A_MODE:          mode[s]        <= wdata[0];
         A_CRC_WIDTH:     crc[s][4:0]    <= wdata[4:0];
         A_CRC_POLY:      crc[s][12:5]   <= wdata;
         A_CRC_POLY + 1:  crc[s][20:13]  <= wdata;
@@ -153,6 +167,9 @@ module host_regs #(
       assign period[e*16 +: 16] = per[e];
       assign crc_cfg[e*54 +: 54] = crc[e];
       assign stuff_cfg[e*5 +: 5] = stuff[e];
+      assign pulse_long[e*8 +: 8] = long_at[e];
+      assign pulse_timeout[e*8 +: 8] = idle_at[e];
+      assign pulse_rx[e] = mode[e];
       assign irq_level[e*4 +: 4] = irq_at[e];
       assign out_pin[(e*3+0)*5 +: 5] = pin_line[e];
       assign out_pin[(e*3+1)*5 +: 5] = pin_sck[e];
@@ -198,6 +215,9 @@ module host_regs #(
       A_PIN_IN2:    rdata = {3'd0, sel_ok ? pin_in2[s]  : 5'd31};
       A_IRQ_LEVEL:     rdata = {4'd0, sel_ok ? irq_at[s] : 4'd0};
       A_STUFF:         rdata = {3'd0, sel_ok ? stuff[s] : 5'd0};
+      A_PULSE_LONG:    rdata = sel_ok ? long_at[s] : 8'd0;
+      A_PULSE_TIMEOUT: rdata = sel_ok ? idle_at[s] : 8'd0;
+      A_MODE:          rdata = {7'd0, sel_ok ? mode[s] : 1'b0};
       A_CRC_WIDTH:     rdata = {3'd0, sel_crc[4:0]};
       A_CRC_POLY:      rdata = sel_crc[12:5];
       A_CRC_POLY + 1:  rdata = sel_crc[20:13];
