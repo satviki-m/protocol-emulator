@@ -179,6 +179,53 @@ while time.ticks_diff(time.ticks_ms(), start) < 10000:
 engine.send(bytes([0xFF, 0x05]))              # all lamps: go to maximum level
 print("sent")
 """, ticks=16, rate=1200, same={"pin_in": "pin_line"}),
+    "midi_tx": _preset(
+        "Send MIDI messages.", {"pin_line": "MIDI out (through the output circuit)"},
+        'engine.start()\nengine.send(bytes([0x90, 60, 100]))     # note on, middle C\n'
+        'start = time.ticks_ms()\nwhile time.ticks_diff(time.ticks_ms(), start) < 500:\n    pass\n'
+        'engine.send(bytes([0x80, 60, 0]))       # note off\nprint("sent")\n', rate=31250),
+    "midi_rx": _preset(
+        "Receive MIDI messages.", {"pin_in": "MIDI in (from the opto-isolator)"},
+        """engine.start()
+print("listening for 10 seconds...")
+start = time.ticks_ms()
+while time.ticks_diff(time.ticks_ms(), start) < 10000:
+    for b in engine.read_available():             # each byte arrives bit-reversed
+        print("MIDI", hex(sum((b >> i & 1) << (7 - i) for i in range(8))))
+""", rate=31250, engine=1),
+    "dmx_tx": _preset(
+        "Send DMX512 lighting data. Needs an RS-485 driver.", {"pin_line": "DMX data"},
+        """engine.start()
+levels = [0, 255, 128, 64]                    # the start code, then channels 1..3
+# 0 = BREAK, then chunks of up to 15 slots, each with its length in front. Repeat this to refresh the lamps.
+engine.send(bytes([0, len(levels)] + levels))
+print("sent")
+""", rate=250000),
+    "nec_tx": _preset(
+        "Send an NEC infrared remote-control code. Needs an IR LED with a driver and a 60 MHz chip clock.",
+        {"pin_sck": "IR LED driver", "pin_line": "nothing (scratch pin, leave open)"},
+        """address, command = 0x04, 0x08
+engine.send(bytes([address, address ^ 0xFF, command, command ^ 0xFF]))     # queue BEFORE starting
+engine.start()
+print("sent")
+""", ticks=None, settings={"period": 526}, same={"pin_in": "pin_line"}),
+    "jtag_master": _preset(
+        "JTAG controller: move through the TAP states and shift registers.",
+        {"pin_line": "TDI", "pin_sck": "TCK", "pin_cs": "TMS", "pin_in": "TDO"},
+        """def reverse(value, n):                        # results have the first bit on top
+    return sum((value >> i & 1) << (n - 1 - i) for i in range(n))
+
+engine.start()
+engine.send(bytes([0x85, 0x1F, 0x81, 0x00, 0x83, 0x01]))     # reset, Run-Test/Idle, Shift-DR
+idcode = 0
+for i in range(4):                            # after reset the data register is IDCODE
+    engine.send(bytes([0x48 if i == 3 else 0x08, 0x00]))
+    result = engine.read(1)
+    if result:
+        idcode |= reverse(result[0], 8) << (8 * i)
+engine.send(bytes([0x82, 0x01]))              # back to Run-Test/Idle
+print("IDCODE", hex(idcode))
+""", ticks=4, rate=1000000, same={"pin_in2": "pin_line"}, master=True),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),

@@ -580,10 +580,25 @@ The details of the wiring and of the host bytes are in each file's header.
   scratch bit (leave it unconnected).
 * Not supported: backward frames, collision detection, frames of other lengths.
 
-**Looked at and not added**
-* MIDI needs no program: it is `uart_tx` / `uart_rx` at `bit_rate=31250` (plus the usual current-loop circuit).
-* NEC infrared transmit: the envelope is easy, but a self-contained version also needs the 38 kHz carrier under it.
-  That wants a carrier modulator on an output (gate one signal with a divided clock) or longer counters than 4 bits.
+**MIDI** (`midi_tx.sm`, `midi_rx.sm`)
+* Supported: 31250 bit/s 8N1 in both directions (the UART programs under their own names, so the host tools know the
+  speed), one engine each.
+* Not supported: any message parsing. Received bytes arrive bit-reversed.
+
+**DMX512 transmit** (`dmx_tx.sm`)
+* Supported: BREAK, mark-after-break, start code and up to 512 slots, 8N2 at 250 kbit/s; the host sends the packet in
+  chunks of 1 to 15 slots.
+* Not supported: receiving, RDM; the host keeps to the minimum packet time.
+
+**NEC infrared transmit** (`nec_tx.sm`)
+* Supported: the 38 kHz carrier, leader, data bytes and final burst on one engine. Uses a second pin as a scratch bit.
+  The leader is 9.3 ms (nominal 9).
+* Not supported: repeat codes, the frame period (the host waits).
+
+**JTAG controller** (`jtag_master.sm`)
+* Supported: any TAP navigation (TMS bit strings) and register shifts of any length in pieces of up to 8 bits, with
+  TDO read back.
+* Not supported: TRST, SWD. Read bits arrive first-bit-on-top in the result byte.
 
 ### How many peripherals at once
 

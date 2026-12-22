@@ -2,7 +2,8 @@
 # 1200 bit/s: 16 ticks per bit (period 3125 at 60 MHz). A 1 is low then high, a 0 is high then low; the line idles high.
 # The output is `sck`. `line` is used as a one-bit scratch register: the program shifts the next bit onto it and reads it
 # back to choose the half-bit levels. So give `line` any free pin of P5..P18, connect nothing to it, and point input 1
-# at the same pin.
+# at the same pin (P5..P10 are read
+# back inside the chip).
 # The host queues the two bytes of a frame together (address, then command). Between frames the line stays high for
 # 15 ms, longer than the stop condition and the settling time between forward frames.
 # A DALI bus needs an interface circuit (about 16 V, current limited). Not done: receiving backward frames, collision

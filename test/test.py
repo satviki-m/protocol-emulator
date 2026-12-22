@@ -1144,3 +1144,197 @@ async def test_dali_tx(dut):
         assert got == expected, f"frame {number}: first difference at clock {next(i for i, (a, b) in enumerate(zip(got, expected)) if a != b)}"
         at = first + len(expected)
     assert all(wire[at:]), "idle high after the last frame"
+
+
+@cocotb.test()
+async def test_midi(dut):
+    """Engine 0 sends a note-on and a note-off at the real MIDI rate (tick period 240), engine 1 receives them from
+    engine 0's pin."""
+    host = await start(dut)
+    for engine, program, pin_register in ((0, "midi_tx", PIN_LINE), (1, "midi_rx", PIN_IN)):
+        await host.load_program(engine, program)
+        await host.write(SEL, engine)
+        await host.write(pin_register, 5)           # P5: engine 0 drives it, engine 1 reads it
+        await host.write(PER_LO, 240)
+    await host.write(SEL, 0)
+    await host.write(CTRL, CTRL_ENABLE)
+    await host.write(SEL, 1)
+    await host.write(CTRL, CTRL_ENABLE)
+    message = [0x90, 0x3C, 0x7F, 0x80, 0x3C, 0x00]
+    await host.write(SEL, 0)
+    await send_all(dut, host, message)
+    await ClockCycles(dut.clk, 240 * 8 * 10 * (len(message) + 1))
+    await host.write(SEL, 1)
+    assert await read_all(host, len(message)) == [bit_reversed(b) for b in message]
+
+
+@cocotb.test()
+async def test_dmx_tx(dut):
+    """Engine 0 sends a DMX512 packet in two chunks and then starts another: BREAK and mark-after-break are long enough
+    and every slot is 8N2 at 8 ticks per bit."""
+    host = await start(dut)
+    await host.load_program(0, "dmx_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)
+    tick = 4
+    await host.write(PER_LO, tick)                  # 8 ticks = one 4 us bit: here 32 clocks
+    bit, us = 8 * tick, 2 * tick                    # clocks
+    await host.write(CTRL, CTRL_ENABLE)
+    await ClockCycles(dut.clk, 20)
+
+    async def capture(count):
+        samples = []
+        for _ in range(count):
+            await RisingEdge(dut.clk)
+            samples.append(int(dut.uio_out.value) & 1)
+        return samples
+
+    first, second = [0x00, 0xFF, 0x01, 0x80, 0x55], [0x00, 0x7E]
+    chunks = [0, 3] + first[:3] + [2] + first[3:] + [0, 2] + second
+    capturing = cocotb.start_soon(capture(2 * (176 + 16) * us + 7 * 11 * bit + 3000))
+    await send_all(dut, host, chunks)
+    wire = await capturing
+
+    at = 0
+    for slots in (first, second):
+        fall = wire.index(0, at)
+        rise = wire.index(1, fall)
+        assert 176 * us <= rise - fall <= 200 * us, f"BREAK of {(rise - fall) / us} us"
+        begin = wire.index(0, rise)
+        assert begin - rise >= 12 * us, f"mark after break of {(begin - rise) / us} us"
+        for value in slots:                         # `begin` is the start bit of this slot
+            assert wire[begin:begin + bit] == [0] * bit, "start bit"
+            got = 0
+            for i in range(8):
+                level = wire[begin + bit * (i + 1):begin + bit * (i + 2)]
+                assert len(set(level)) == 1, "data bit of the wrong length"
+                got |= level[0] << i
+            assert got == value, f"slot {got:#x}, expected {value:#x}"
+            assert wire[begin + 9 * bit:begin + 11 * bit] == [1] * (2 * bit), "two stop bits"
+            at = begin + 11 * bit
+            begin = wire.index(0, at) if 0 in wire[at:] else len(wire)
+    assert all(wire[at:]), "the line idles high"
+
+
+@cocotb.test()
+async def test_nec_tx(dut):
+    """Engine 0 sends an NEC infrared frame: carrier shape, burst lengths and gaps, and the data decoded from them."""
+    host = await start(dut)
+    await host.load_program(0, "nec_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_SCK, 11)                   # the IR LED
+    await host.write(PIN_LINE, 5)                   # scratch pin, read back by the engine
+    await host.write(PIN_IN, 5)
+    tick = 4
+    await host.write(PER_LO, tick)
+    frame = [0x04, 0xFB, 0x08, 0xF7]                # address, ~address, command, ~command
+    for byte in frame:
+        await host.write(TX, byte)
+
+    async def capture(count):
+        rises, falls, last = [], [], 0
+        for cycle in range(count):
+            await RisingEdge(dut.clk)
+            level = int(dut.uio_out.value) & 1
+            if level != last:
+                (rises if level else falls).append(cycle)
+                last = level
+        return rises, falls
+
+    capturing = cocotb.start_soon(capture(9000 * tick))
+    await host.write(CTRL, CTRL_ENABLE)
+    rises, falls = await capturing
+    assert len(rises) == len(falls) and all(f - r == tick for r, f in zip(rises, falls)), "carrier high for one tick"
+
+    bursts = [[rises[0], rises[0], 0]]              # first rise, last rise, carrier cycles
+    for r in rises:
+        if r - bursts[-1][1] > 4 * tick:
+            bursts.append([r, r, 0])
+        else:
+            assert r - bursts[-1][1] in (0, 3 * tick), "carrier period of three ticks"
+        bursts[-1][1] = r
+        bursts[-1][2] += 1
+    cycles = [b[2] for b in bursts]
+    gaps = [(b[0] - a[1]) / tick - 3 for a, b in zip(bursts, bursts[1:])]         # ticks of silence after a burst
+    assert cycles == [352] + [22] * 33, cycles
+    assert 500 <= gaps[0] <= 525, f"leader gap of {gaps[0]} ticks"
+    bits = [1 if gap > 128 else 0 for gap in gaps[1:]]
+    for gap, b in zip(gaps[1:], bits):
+        assert abs(gap - (192 if b else 64)) <= 6, f"gap of {gap} ticks for a {b}"
+    assert [sum(bits[8 * i + j] << j for j in range(8)) for i in range(4)] == frame
+
+
+class TapDevice:
+    """A JTAG device: TAP state machine, 4-bit instruction register, a 32-bit IDCODE (instruction 0xE, selected at reset)
+    and a 1-bit BYPASS register (every other instruction). TDI = uio[0], TCK = uio[1], TMS = uio[2], TDO = uio[3]."""
+    NEXT = {"reset": ("idle", "reset"), "idle": ("idle", "seldr"), "seldr": ("capdr", "selir"),
+            "capdr": ("shdr", "ex1dr"), "shdr": ("shdr", "ex1dr"), "ex1dr": ("pausedr", "upddr"),
+            "pausedr": ("pausedr", "ex2dr"), "ex2dr": ("shdr", "upddr"), "upddr": ("idle", "seldr"),
+            "selir": ("capir", "reset"), "capir": ("shir", "ex1ir"), "shir": ("shir", "ex1ir"),
+            "ex1ir": ("pauseir", "updir"), "pauseir": ("pauseir", "ex2ir"), "ex2ir": ("shir", "updir"),
+            "updir": ("idle", "seldr")}
+    IDCODE = 0x4BA00477
+
+    def __init__(self, dut):
+        self.dut, self.state, self.ir = dut, "shdr", 0xF       # deliberately not in reset
+
+    async def run(self):
+        register, length, tdo, last = 0, 1, 1, 0
+        while True:
+            await RisingEdge(self.dut.clk)
+            pins = int(self.dut.uio_out.value)
+            tdi, tck, tms = pins & 1, pins >> 1 & 1, pins >> 2 & 1
+            if tck and not last:                                # rising edge: act in the current state, then move
+                if self.state == "capdr":
+                    register, length = (self.IDCODE, 32) if self.ir == 0xE else (0, 1)
+                elif self.state == "capir":
+                    register, length = 0x1, 4
+                elif self.state in ("shdr", "shir"):
+                    register = register >> 1 | tdi << (length - 1)
+                self.state = self.NEXT[self.state][tms]
+                if self.state == "reset":
+                    self.ir = 0xE
+                elif self.state == "updir":
+                    self.ir = register
+            elif last and not tck:                              # falling edge: put out the next bit
+                tdo = register & 1 if self.state in ("shdr", "shir") else 1
+            last = tck
+            self.dut.uio_in.value = 0xF6 | tdo << 3 | tdi        # TDI also loops back: the engine reads it
+
+
+@cocotb.test()
+async def test_jtag_master(dut):
+    """Engine 0 resets a model TAP, reads its IDCODE, loads BYPASS (reading the IR capture value) and shifts a pattern
+    through the bypass bit."""
+    host = await start(dut)
+    await host.load_program(0, "jtag_master")
+    await host.write(SEL, 0)
+    for register, pin in ((PIN_LINE, 11), (PIN_SCK, 12), (PIN_CS, 13), (PIN_IN, 14), (PIN_IN2, 11)):
+        await host.write(register, pin)
+    await host.write(PER_LO, 3)
+    device = TapDevice(dut)
+    cocotb.start_soon(device.run())
+    await host.write(CTRL, CTRL_ENABLE)
+
+    async def shift(command, data):
+        """One shift command; the TDO bits, first one as bit 0."""
+        await send_all(dut, host, [command, data])
+        value, n = (await receive(dut, host, 1))[0], command & 15
+        return int(f"{value & ((1 << n) - 1):0{n}b}"[::-1], 2)
+
+    await send_all(dut, host, [0x85, 0x1F, 0x81, 0x00, 0x83, 0x01])       # reset, idle, to Shift-DR
+    idcode = 0
+    for i in range(4):
+        idcode |= await shift((0x40 if i == 3 else 0x00) | 8, 0) << (8 * i)
+    assert idcode == TapDevice.IDCODE, f"IDCODE {idcode:#010x}"
+    await send_all(dut, host, [0x82, 0x01, 0x84, 0x03])                   # update, idle; to Shift-IR
+    assert device.state in ("idle", "seldr", "selir", "capir", "shir")
+    assert await shift(0x44, 0xF) == 0x1, "IR capture value"
+    await send_all(dut, host, [0x82, 0x01, 0x83, 0x01])                   # update, idle; to Shift-DR
+    assert device.ir == 0xF
+    pattern = 0b1011001
+    assert await shift(0x07, pattern) == (pattern << 1) & 0x7F, "bypass delays by one bit"
+    assert await shift(0x41, 1) == pattern >> 6, "a single last bit"
+    await send_all(dut, host, [0x82, 0x01])
+    await ClockCycles(dut.clk, 100)
+    assert device.state == "idle"
