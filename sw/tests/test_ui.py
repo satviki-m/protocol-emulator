@@ -168,7 +168,7 @@ def auto(flags, entry=0, features=0, unit=0, frame=0):
 
 
 class DetectionTest(unittest.TestCase):
-    """Reading the detector's report. The chip side is a fake: the detector is not in this chip's RTL yet."""
+    """Reading the detector's report. The chip side is a fake, not the detector RTL."""
 
     def setUp(self):
         self.fake = FakeChip()

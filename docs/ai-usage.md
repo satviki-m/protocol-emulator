@@ -25,8 +25,11 @@ This file does not record which lines, if any, a person wrote or reviewed line b
 The same agent often wrote the design and the thing that checks it, so agreement between them is weak evidence on its
 own. What guards against that:
 
-* **Formal proofs** on the real RTL, run in CI. What is proved, what is only bounded and what is only tested is listed in
-  [README section 9.4](../README.md#94-what-is-proved-and-what-is-tested).
+* **Formal proofs** on the real RTL, most of them run in CI. What is proved, what is only bounded, what is only tested
+  and which jobs CI leaves out is listed in [verification.md](verification.md).
+* **A review for checks that check nothing:** a separate agent session broke programs and harnesses on purpose to see
+  which checks still passed. Its findings are in the table below and in [verification.md](verification.md), section 6.
+* **Coverage** of `src/`, measured before the pulse timer and the detector were merged.
 * **Mutation checks:** several proof jobs rebuild a deliberately broken design or program and fail if it still passes
   (which jobs: section 9.4).
 * **Simulation** (cocotb) against Python models of the other side of each protocol, and co-simulation of the host tools
@@ -47,5 +50,10 @@ Kept because it says more about the method than the successes do.
 | The first I2C receive template sampled the acknowledge clock as data | Loading it into the RTL in simulation |
 | The first detector model could not decode traffic without pauses, or listening that started mid-message, although its tests passed | Measuring with random traffic instead of the written cases |
 | The detector was first built to run on a PC, which was not what the project needed | The owner |
+| The CAN transmit and receive proofs pass for a program that never sends or never receives | Deliberately breaking the programs. **Still open** |
+| The `cover` statements in the stream-block jobs are never run, and one check-value job passes with its assertion unreached | The same review. **Still open** |
+| The CI step meant to show that a broken program is rejected passes on any tool error | The same review. **Still open** |
+| The design notes quoted an SPI clock of about 15 MHz; with that, register reads come back one bit late | The SPI slave proof. Documented |
+| New registers were added without updating the register-map proof, which now fails | Running the proofs again while writing the verification page. **Open at `6b173e2`** |
 
-At the time of writing the FIFO fix has been reported but is not in this branch.
+The byte FIFO fault is fixed, and the FIFOs now have proofs.

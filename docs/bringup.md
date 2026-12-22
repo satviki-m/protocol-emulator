@@ -13,8 +13,8 @@ Python against the repository's cycle-accurate chip model, with the wiring descr
   `ui` pins (`P0` to `P4`) are inputs. `uio` pins (`P11` to `P18`) are released until an enabled engine uses them.
 * **Inputs you drive must not be driven by the board too.** If your board has switches on the `ui` inputs, leave them off.
 * **CAN, USB, RS-485 (DMX), DALI, MIDI, LIN and infrared** need their transceiver or driver circuit for a real device.
-* The chip needs the byte FIFO fix (commit `ddfa74f`, `src/byte_fifo.v`). Without it, more than 16 bytes through a FIFO can
-  overwrite unsent or unread bytes with no warning. It is **not merged into this branch** at the time of writing.
+* Keep the host's SPI clock at a sixth of the chip clock or slower (`board.py` uses 1 MHz).
+* A chip built before commit `ddfa74f` can overwrite bytes in its FIFOs after 16 of them, with no warning.
 
 | Protocol pin | Chip pin | Direction |
 |--------------|----------|-----------|
@@ -26,8 +26,8 @@ The board's microcontroller uses `ui[0..2]` and `uo[0]` to talk to the chip over
 
 ### The protocol detector
 
-**It is not in the chip built from this branch** (`docs/autodetect.md` is the design; the RTL is in progress). For a chip
-that has it:
+It is in the current RTL (`docs/autodetect.md`, section 11), but that has not been hardened, and apart from the transmit
+gate's proof nothing in the repository tests it.
 
 * **Do not wire `P5` to `P8` to the unknown device.** While the detector is on, the chip drives them.
 * The unknown signal goes to `P11` (`uio[0]`) and, if it has a second wire, `P12` (`uio[1]`). Nothing else.
@@ -158,7 +158,17 @@ sent, not acknowledged, because this receiver does not acknowledge.
 **On a real bus** use a 3.3 V transceiver: TXD on a `uio` pin with `open_drain=0`, RXD on `pin_in`. Do not use a `uo` pin for
 TXD: it is low while the engine is stopped, which holds the whole bus dominant.
 
-### 4.7 USB low speed
+### 4.7 Find out an unknown signal (the detector)
+
+Read the warnings in section 1 first. Keep `ui[5]` low. Wire a 3.3 V UART adapter's TX to `uio[0]` (`P11`), set it to
+115200 8N1, open the page (`python sw/ui/app.py`), press **Find out**, and send a few sentences while it listens.
+
+Expect `KNOWN protocol (a stored signature matched): UART`, a bit rate near 115200, and then what you type coming out of
+`P5` (`uo[2]`) as a UART at 115200. It needs at least 8 good frames; a single short word is not enough. A result that
+starts with `GUESS` was set up from timing alone. The detector keeps running: reset the board or write 0 to register
+`0x28` to stop it. **This demo has not been run anywhere**, not even in simulation from the repository.
+
+### 4.8 USB low speed
 
 A logic analyser only. The programs send and receive packet fragments; there is no line interface, no handshake timing
 and no enumeration. **Do not plug these pins into a computer's USB port.**
@@ -180,4 +190,4 @@ and no enumeration. **Do not plug these pins into a computer's USB port.**
   If demos fail in odd ways, try `board.connect(clock_hz=30000000)` and halve every bit rate.
 * Electrical behaviour: pad levels and speed, open drain with real pull-ups, noise and ringing.
 * Every real device named above. The models in the tests were written in this project.
-* The protocol detector, which is not even in this branch's chip.
+* The protocol detector (not run in simulation from the repository either).

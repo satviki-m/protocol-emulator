@@ -10,12 +10,13 @@ claim table is also in [README section 9.4](../README.md#94-what-is-proved-and-w
 | **tested** | simulation with chosen or random stimulus |
 | **not checked** | nothing in the repository checks it |
 
-Written for the tree at `d4a50eb`.
+Written for the tree at `6b173e2`.
 
 **Short version.** The engine is proved equal to a second description of it for any program table; 17 of the 35 programs
-have proofs of parts of their wire behaviour (two through an identical table), and one more a bounded check. The host interface, FIFOs, tick generator and pins are only tested.
-Nothing has run on an FPGA board or silicon, or against a real device. There is one known RTL defect and one known hole
-in the proofs (section 6).
+have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 17 have
+neither. The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved block by block. Of the protocol detector,
+**only the transmit gate is checked from this repository**. Nothing has run on an FPGA board or silicon, or against a real
+device. The biggest gaps are in section 6.
 
 ## 1. Tools
 
@@ -27,7 +28,7 @@ in the proofs (section 6).
 | Layout, DRC, LVS, precheck, gate-level test | Tiny Tapeout `tt-gds-action` | `.github/workflows/gds.yaml` |
 
 Each proof folder has a `run.sh`: `sh formal/<name>/run.sh sby` (or `yowasp-sby`). CI does **not** yet run `formal/ws2812`,
-`formal/hc595`, `formal/servo` or `formal/midi`.
+`formal/hc595`, `formal/servo`, `formal/midi` or `formal/i2c_full`.
 
 ## 2. Formal: the engine and blocks, for any program table
 
@@ -35,13 +36,22 @@ The table is an unconstrained constant, so these cover programs nobody has writt
 
 | Job | Claim | Kind | Assumptions | Shown not to be empty by |
 |-----|-------|------|-------------|--------------------------|
-| `engine` | `engine_slice` matches a golden model: state, dwell, counters, pins, shift registers, both pipelines, host handshakes | **proved**, depth 4, at 4 and 32 states (the chip has 32) | reset first; CRC width 1 to 16 | cover trace (4 states); five broken engines rejected |
+| `engine` | `engine_slice` matches a golden model: state, dwell, counters, pins, shift registers, both pipelines, host handshakes, pulse-width timer | **proved**, depth 4, at 4 and 32 states (the chip has 32) | reset first; CRC width 1 to 16 | cover trace (4 states); five broken engines rejected |
 | `rx_engine` | received byte, stuff error, CRC, bytes pushed and bit count match a reference receiver written from the protocol rules | **proved**, depth 4, 4 states | reset first; CRC width 1 to 16 | cover trace |
 | `blocks` stuffing, destuffing, NRZI | no run over the limit on the wire; round trip returns the data; violations flagged | **proved**, depth 4 to 6, CAN and USB limits | reset first | no cover or mutant |
 | `blocks` whole frame | a frame through both pipelines comes back with the same data and a good CRC | **bounded**: all data, 11 bits (USB) and 12 bits (CAN) only | zero-delay link | no cover or mutant |
 | `blocks` CRC values | CRC-15/CAN, CRC-5/USB, CRC-16/USB give the published check values | **tested** (fixed vectors) | | |
 
-Not covered by `engine`: table memory, FIFOs, tick generator, input synchronizers, pin matrix, host interface.
+Not covered by `engine`: table memory, tick generator, input synchronizers. The other blocks:
+
+| Job | Claim | Kind | Assumptions | Shown not to be empty by |
+|-----|-------|------|-------------|--------------------------|
+| `host`: SPI slave | SPI mode 0 traffic becomes the right register accesses, and reads return the value, for any bytes and timing | **proved** | each SCK level lasts **3 chip clocks or more**; metastability not modelled | cover; 3 broken copies |
+| `host`: registers | every register, write and read; pulses go to the selected engine only; a running engine's table is never written | **FAILS at `6b173e2`** (section 6); proved before registers `0x22` to `0x2F` were added | | 3 broken copies |
+| `host`: pin matrix | routes as its header says, for every assignment | **proved** (combinational) | | 2 broken copies |
+| `host`, `byte_fifo`: FIFO | level, empty, full, oldest byte, sticky overflow, after any history | **proved** | | cover with wrapped pointers; broken copies |
+| `byte_fifo` with `deep` | order of the data | **bounded**, 20 cycles; not in CI | | |
+| `tx_gate` | the detector's two bus pads never drive high, and pull only when a signature matched, frames are confirmed, the enable pin is high and was low since reset, and the bus has been quiet; transparent with the detector off | **proved** | the block alone: its inputs are free, so not what the detector reports on them | cover; 6 broken copies |
 
 ## 3. Formal: programs on the real engine
 
@@ -64,6 +74,7 @@ other property, so a wrong one makes the job fail.
 | `hc595_tx` (not in CI) | 8 clock edges a byte, MSB first, data held while the clock is high, latch only after the last byte | proved, depth 4 | reset first | yes | 4 |
 | `servo_tx` (not in CI) | high for 521 + 2v ticks for every value v, then low for 8209; low otherwise | proved, depth 4 | reset first | **no** | 3 |
 | `midi_tx`, `midi_rx` (not in CI) | the compiled tables are identical to `uart_tx` and `uart_rx`, so those proofs apply | comparison | those of the UART proofs | as UART | as UART |
+| `i2c_master` (not in CI) | every command against the I2C pin rules, including ACK, NACK, clock stretching and minimum clock times, for any behaviour of the bus | proved, depth 4 | reset first | yes | 3 (2 more with `FULL=1`) |
 | `usb_ls_token_tx` | line levels equal `sw/model/usb_token.py` | **bounded**: six tokens, every cycle a tick | the host offers the four bytes in order | n/a | 1 |
 
 The receive proofs say what is delivered for whatever arrives. They do **not** say the sample points sit inside each bit
@@ -71,7 +82,7 @@ of a real waveform; that is tested only.
 
 ## 4. Simulation
 
-**Directed tests** (`test/test.py`, 42 tests, in CI): each protocol against a Python model of the other side, the host
+**Directed tests** (`test/test.py`, 42 tests, in CI; none for the detector or the pulse-width timer): each protocol against a Python model of the other side, the host
 interface, FIFO overflow flag from reset, interrupt level, two engines watching each other, clock skew for USB, error
 frames. No model is of a real device.
 
@@ -79,58 +90,78 @@ frames. No model is of a real device.
 cycle-accurate Python model (`test/chip_model.py`), every output pin on every clock, with random tables, data, timing
 and SPI host traffic, and each shipped program. It prints a functional coverage report. `test/mutate_random.py` breaks
 single lines of the RTL and expects the random test to notice each. The model was written from the RTL, so this finds
-disagreement between two descriptions, not a wrong intention.
+disagreement between two descriptions, not a wrong intention. The model has neither the detector nor the pulse timer.
+
+**Coverage** (`test/coverage_icarus.py`, random and directed sessions): every line and branch of the `always` blocks in
+`src/` and 7274 of 7284 bits toggled both ways. **Measured before the pulse timer and the detector were merged**, so it
+says nothing about them. Conditional operators are not measured. The Verilator job (`coverage.yaml`) has no result here.
 
 **Host software** (`sw/tests/`, in CI): compiler and upload images, the MicroPython library and web page against a fake
 chip. Never on a board. `test_bringup.py` runs the demos of [bringup.md](bringup.md) on the whole-chip model; it is skipped
 unless `BRINGUP=1`, so CI does not run it.
 
-**Protocol auto-detection** is a Python model only, with synthetic waveforms; accuracy numbers are in
-[autodetect.md](autodetect.md), section 7a. No RTL for it is in the chip.
+**Protocol auto-detection.** The Python model is tested with synthetic waveforms; accuracy numbers are in
+[autodetect.md](autodetect.md), section 7a. The RTL is in the chip (section 11 there) and is reported as co-simulated with
+the model, but **no test of the detector RTL is in the repository**, so nothing here repeats that.
+
+**Pulse-width timer.** Inside the `engine` proof; no shipped program uses it and no test drives it on the whole chip.
 
 **Programs without a behavioural test** in `test/test.py`: `i2c_master_arb`, `i2c_master_write1`, `usb_ls_token_tx`
 (formal jobs only, apart from the random test).
 
 ## 5. Physical
 
-* Last finished layout run quoted in the README (commit `ef7188e`): DRC, LVS and antenna checks passed, about 39 % of the
-  area used, **setup timing failed** at the slow corner (-2.6 ns at 60 MHz). Later timing changes are not measured here.
-* Precheck and gate-level simulation have not run on this design (they passed for an early placeholder design).
-* No netlist equivalence check of the whole chip. No silicon, pad speed or jitter data.
+| Run | Result |
+|-----|--------|
+| Layout of commit `ef7188e` | DRC, LVS and antenna checks passed, about 39 % of the area used, **setup timing failed** at the slow corner (-2.6 ns at 60 MHz) |
+| gds run #12, commit `b4e4820` (as reported from CI; not recorded elsewhere in the repository) | built; precheck and gate-level test passed; **60 MHz timing not yet read** |
+
+`b4e4820` is older than the byte FIFO fix, the pulse-width timer and the detector. **The design in `src/` now has not been
+hardened.** With the detector, Yosys counts 21,705 generic cells for the whole chip against 14,353 before; scaled from the
+last run that is about 59 % of the core against a placement target of 60 % ([autodetect.md](autodetect.md), section 11):
+an estimate, with little room left. No netlist equivalence check of the whole chip. No silicon, pad speed or jitter data.
 
 ## 6. Known defects and gaps
 
-**Defects**
+**Defects and limits found**
 
-* `src/byte_fifo.v` computes `full` at the wrong width. After the pointers wrap, a full FIFO accepts a ninth byte, which
-  overwrites the oldest, with no overflow flag. The directed overflow test starts from reset and passes. The random test
-  reports it; `--allow-fifo-bug` makes the model copy the defect.
+* **The register-map proof fails** (`sh formal/host/run.sh`, job `regs`): its reference expects 0 from every address it
+  does not list, and `host_regs` now has the pulse-timer registers (`0x22` to `0x24`) and the detector report (`0x28` to
+  `0x2F`). The reference is out of date; nothing here shows a fault in the RTL. CI runs this job, so CI will fail until the
+  harness is extended. The script stops there, so in CI the register and later mutants are not reached.
+
+* The SPI proof needs SCK levels of 3 chip clocks or more. With 2, which "SCK at most a quarter of the chip clock"
+  ([info.md](info.md)) still allows, reads come back one bit late. Keep SCK at a sixth of the chip clock or slower.
+  `board.py` uses 1 MHz.
+* The byte FIFO's `full` flag was wrong after its pointers wrapped, so bytes were overwritten. **Fixed**, and proved.
 
 **Holes in the proofs**
 
 * **`formal/can_tx` passes even if the transmitter never sends, and `formal/can_rx` passes even if the receiver never
-  receives.** Reproduced: with the first state's arc changed to `never`, both jobs report a successful proof. Every claim
-  is conditional on the engine sending or delivering something, and neither job has a cover trace or a property that it
-  eventually does. Their mutants break *what* happens, not *whether*. A cover job like the other programs' would close it.
+  receives.** Reproduced at `8f8f065`: with the first state's arc changed to `never`, both jobs report a successful proof.
+  Every claim is conditional on the engine sending or delivering something, and neither job has a cover trace. A cover job
+  like the other programs' would close it.
+* The `cover` statements of the `blocks` jobs are in bounded-check jobs and are never run, and those jobs have no
+  mutants. The CRC check-value job still passes if its assertion is never reached.
 * A mutant counts as rejected when the proof ends in FAIL **or UNKNOWN**. UNKNOWN means induction did not close, which
-  is weaker evidence than a counterexample.
-* The `blocks` jobs have neither cover traces nor mutants.
-* `uart_tx`, `spi_master_mode0` and `i2c_master_arb` have covers but no mutant run in CI. README section 11 and
-  `experiments/` mention mutants run by hand once.
+  is weaker evidence than a counterexample; several of the shipped mutants end that way.
+* The workflow's "broken program" step passes on any failure of the tool, not only on a rejected proof.
+* `uart_tx`, `spi_master_mode0` and `i2c_master_arb` have covers but no mutant run in CI.
 
-**Not proved at all**
+**Not checked**
 
-* Table memory, FIFOs, tick generator, input synchronizers, pin matrix, host SPI and registers.
+* **The protocol detector apart from the transmit gate**: measuring, matching, the ROM, the loader, the byte mover, its
+  registers `0x28` to `0x2F` and its share of the pins. Nor whether the gate's inputs mean what their names say.
+* Table memory, tick generator, input synchronizers, `engine_block` and the top level as formal properties.
 * Two engines together: pins shared, one reading the other.
-* 18 of the 35 programs have no formal result (section 3 lists the 17 that have one).
-* `explore/` holds further checks of design variants (an equivalence proof of engine variants, a capture program). CI runs
-  none of them, and they are not claims about the chip in `src/`.
+* 17 of the 35 programs have no formal result at all, and one has only the bounded check.
+* `explore/` holds checks of design variants. CI runs none of them, and they are not claims about `src/`.
 
 **Limits of the method**
 
 * The golden engine model, the whole-chip model, the peer models, the monitors and the RTL were written in the same
   project, largely by AI agents ([ai-usage.md](ai-usage.md)). Agreement between them is not independent confirmation.
-* There is no code coverage number.
+* The coverage number is older than the newest RTL (section 4).
 
 ## 7. Reproducing
 
