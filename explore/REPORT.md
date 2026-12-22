@@ -77,7 +77,32 @@ PENDING
 The longest path today starts at the TX FIFO pointers and runs: `tx_empty` -> condition select -> next state -> table
 read -> block-op decode -> RX FIFO write (or CRC). One engine block, 32 states (`timing.sh`):
 
-PENDING
+| Variant | Behaviour | Engine block um2 | Path ns | Scaled to real (x1.45) | Verification |
+|---|---|---:|---:|---:|---|
+| today | | 143,700 | 10.4 | ~15.0 (limit 16.6) | |
+| `onehot`: decode arc targets before the priority select | same | 145,800 | 9.4 | ~13.7 | `equiv.sh`: **equivalent** |
+| `lateselect`: read three words, choose last | same | 171,000 | 8.1 | ~11.7 | `equiv.sh`: **equivalent** |
+| `block_txreg`: `tx_valid` from a flip-flop | a byte is seen 1 clock later | 143,600 | 9.3 | ~13.5 | engine proofs unchanged (only `engine_block`) |
+| `block_rxreg`: RX FIFO written 1 clock later | same for the host | 144,000 | 9.2 | ~13.3 | engine proofs unchanged |
+| `block_both`: the two above | | 144,000 | 9.0 | ~13.0 | engine proofs unchanged |
+| `block_both` + `onehot` | | 146,800 | 10.5 | ~15.2 | |
+| `block_both` + `lateselect` | | 171,100 | 8.7 | ~12.6 | |
+| `twophase`: block ops one clock after entering a state | **different**, 2-clock minimum | 144,400 | 6.6 | ~9.6 | golden model and every program proof must be redone |
+
+**Read the path column as +-1 ns.** ABC's mapping changes with unrelated edits (`block_both` + `onehot` comes out worse
+than `block_both` alone), so differences under about 1 ns are not evidence. Measured area of a "same behaviour" variant
+is reliable; its speed gain is not, except `lateselect` and `twophase`.
+
+Recommendation:
+
+1. **Get the gds numbers for the current tree first.** The estimate (about 15.0 ns against 16.6) says the earlier fixes
+   probably closed timing, with too little margin to be sure.
+2. If it misses or the margin is thin: **`block_both`** first (two flip-flops, no engine change, so the engine proofs
+   stand; `formal/` job for FIFOs or host, if merged, needs a look).
+3. Then `lateselect` (+27,000 um2 per engine, proved equivalent). With latch tables it is easily affordable.
+4. Do not do `twophase`: it buys the most and costs the proofs.
+
+`equiv.sh` was checked against a deliberately broken variant, which it does not prove.
 
 ## 4. Chaining between engines
 
