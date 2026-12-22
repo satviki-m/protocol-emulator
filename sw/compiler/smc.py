@@ -114,6 +114,15 @@ def check(order, states):
     return errs
 
 
+def reset_warnings(order, states):
+    """Work in state 0 that is skipped after reset: the engine starts there without "entering" it (only its pin actions
+    and dwell apply). rx_start is left out: the reset leaves the receive pipeline exactly as rx_start would."""
+    st = states[order[0]]
+    if st["ctr"] or st["c1"] or st["blk"] not in (0, BLK["rx_start"]):
+        return [f"{order[0]}: the first state's counter and block ops do not run after reset, only when it is entered again"]
+    return []
+
+
 def abits_for(n):
     b = 1
     while (1 << b) < n:
@@ -157,6 +166,8 @@ def main(argv):
     if errs:
         print("\n".join("error: " + e for e in errs), file=sys.stderr)
         return 1
+    for w in reset_warnings(order, states):
+        print("warning: " + w, file=sys.stderr)
     abits = abits_for(len(order))
     nstates = 1 << abits
     width, words = encode(order, states, abits)

@@ -1,0 +1,63 @@
+# USB low-speed transmitter for DATA packets (SYNC, PID, 0..8 data bytes, CRC16) and HANDSHAKES (SYNC, PID: ACK, NAK,
+# STALL), each ending with a real end of packet. Bit time = 8 ticks.
+# Outputs, for a transceiver with a "force SE0" input (or a small gate: D- = line & !sck, D+ = !line & !sck):
+#   line = the NRZI data level, which is D- (J = 1, K = 0)
+#   sck  = 1 while both data lines must be low (SE0)
+#   cs   = driver enable, active low
+# Host bytes: first N (not sent): 0 = handshake, 1..9 = data packet with N-1 data bytes. Then SYNC, PID and the data
+# bytes, each BIT-REVERSED (the wire is LSB first, send_* ops are MSB first): SYNC is 0x01, ACK 0x4B, NAK 0x5A,
+# STALL 0x78, DATA0 0xC3, DATA1 0xD2. The engine adds the stuff bits and the CRC16.
+# The host must queue SYNC and PID and then the data without falling behind the wire (one byte per 64 ticks).
+# Requires: stuffing on, NRZI on, stuffing limit 6 on ones (engine 1 reset value) and CRC-16 (width 16, poly 0x8005,
+# init 0xFFFF, inverted), which the host writes into the engine's CRC registers.
+# No stuff bit can be due inside SYNC+PID (at most 5 ones in a row), so the header does not check for one.
+program usb_ls_packet_tx
+  state IDLE  { dwell 0; pins line=1 sck=0 cs=1;
+                on tx_nonempty -> LEN;  else -> IDLE }
+  state LEN   { dwell 0; pull;
+                else -> WAIT }
+  state WAIT  { dwell 0;
+                on tx_nonempty -> PULL;  else -> WAIT }
+  # N is in sh: c1 takes it while pull loads SYNC. The driver turns on, the lines at J.
+  state PULL  { dwell 0; pull; c1 = sh; pins cs=0;
+                else -> H1 }
+
+  # SYNC + PID = 16 bits: 14 in a loop, then the last two, where the packet type is decided
+  state H1    { dwell 7; send_raw; c0 = 13;
+                else -> H }
+  state H     { dwell 7; send_raw; c0--;
+                on c0_zero -> H15;  else -> H }
+  state H15   { dwell 7; send_raw;
+                on c1_zero -> HS16;  else -> H16 }
+  state HS16  { dwell 7; send_raw;
+                else -> SE0 }
+  state H16   { dwell 7; send_raw; c1--;
+                on c1_zero -> C1;  else -> D1 }
+
+  # data bytes: first bit, six in a loop, last bit; c1 counts the bytes still to send
+  state D1    { dwell 7; send_data; c0 = 6;
+                on stuff_due -> D_ST;  else -> D_S }
+  state D_S   { dwell 7; send_data; c0--;
+                on stuff_due -> D_ST;  on c0_zero -> D_L;  else -> D_S }
+  state D_ST  { dwell 7; send_stuff;
+                on c0_zero -> D_L;  else -> D_S }
+  state D_L   { dwell 7; send_data; c1--;
+                on stuff_due -> DL_ST;  on c1_zero -> C1;  else -> D1 }
+  state DL_ST { dwell 7; send_stuff;
+                on c1_zero -> C1;  else -> D1 }
+
+  # CRC16
+  state C1    { dwell 7; send_crc; c0 = 15;
+                on stuff_due -> C_ST;  else -> C }
+  state C     { dwell 7; send_crc; c0--;
+                on stuff_due -> C_ST;  on c0_zero -> SE0;  else -> C }
+  state C_ST  { dwell 7; send_stuff;
+                on c0_zero -> SE0;  else -> C }
+
+  # end of packet: SE0 for two bit times, J for one, then release the bus for one more before the next packet
+  state SE0   { dwell 15; pins line=0 sck=1;
+                else -> J }
+  state J     { dwell 7; pins line=1 sck=0;
+                else -> REL }
+  state REL   { dwell 7; pins cs=1;
+                else -> IDLE }

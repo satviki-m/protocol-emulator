@@ -1,0 +1,37 @@
+# SPI PERIPHERAL (the other end of spi_master_mode0): mode 0 (CPOL=0, CPHA=0), 8 bits, MSB first.
+# Wiring: input pin 1 = MOSI, input pin 2 = SCK, `line` = MISO.
+# There is NO chip-select input (an engine has only two inputs): bytes are framed by counting 8 SCK pulses, so the
+# controller must send whole bytes, and SCK must be quiet and low while the engine is enabled. MISO is always driven.
+# For each byte the host gets the byte received on MOSI. The byte answered on MISO is the next one in the transmit FIFO,
+# loaded between bytes; with an empty FIFO the answer is 0x00.
+# MOSI is sampled after SCK rises, MISO changes after SCK falls. Keep each SCK half period at least 4 ticks, and leave
+# at least 8 ticks between queueing a reply byte and the first SCK edge of the byte that should carry it.
+program spi_peripheral_mode0
+  # between bytes: load a reply if there is one, otherwise wait for the controller's first rising edge.
+  # c0 is loaded on the way out, because state 0 is not "entered" after reset and so could not do it itself.
+  state IDLE  { dwell 0; pins line=0;
+                on tx_nonempty -> LOAD;  on in2_high -> EMPTY;  else -> IDLE }
+  state EMPTY { dwell 0; c0 = 8;
+                else -> BIT }
+  state LOAD  { dwell 0; pull;
+                else -> FIRST }
+  # mode 0: the first MISO bit must be out before the first rising edge
+  state FIRST { dwell 0; shift_out_msb; c0 = 8;
+                else -> LOW }
+
+  # SCK is low: wait for the rising edge, then take the MOSI bit
+  state LOW   { dwell 0;
+                on in2_high -> BIT;  else -> LOW }
+  state BIT   { dwell 0; sample; c0--;
+                on c0_zero -> DONE;  else -> HIGH }
+  # SCK is high: wait for the falling edge, then put out the next MISO bit
+  state HIGH  { dwell 0;
+                on in2_low -> NEXT;  else -> HIGH }
+  state NEXT  { dwell 0; shift_out_msb;
+                else -> LOW }
+
+  # 8 bits done: hand the byte to the host and wait for the last falling edge
+  state DONE  { dwell 0; push;
+                else -> END }
+  state END   { dwell 0;
+                on in2_low -> IDLE;  else -> END }

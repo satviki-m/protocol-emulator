@@ -1,0 +1,25 @@
+# UART 8N1 RECEIVER. One bit = 8 ticks, so set the tick period as for uart_tx. Every bit is sampled once, a tick before
+# its middle, so that the receiver is ready again in time for a sender up to about 3 % fast.
+# UART sends the least significant bit first and `sample` shifts in from the bottom, so each byte reaches the host
+# BIT-REVERSED (0x01 arrives as 0x80): the host reverses it.
+# A start bit that is gone by its middle is ignored as a glitch. A byte whose stop bit is low (framing error, or a break)
+# is dropped; the `line` pin, if connected, goes low and stays low until the next good start bit.
+program uart_rx
+  state IDLE  { dwell 0;
+                on in_low -> START;  else -> IDLE }
+  # 3 ticks after the edge: still inside the start bit
+  state START { dwell 2;
+                on in_low -> WAIT;  else -> IDLE }
+  # one bit time later: data bit 0
+  state WAIT  { dwell 7; pins line=1; c0 = 8;
+                else -> DATA }
+  state DATA  { dwell 7; sample; c0--;
+                on c0_zero -> STOP;  else -> DATA }
+  # we are now in the stop bit
+  state STOP  { dwell 0;
+                on in_high -> PUSH;  else -> ERR }
+  # the next start bit may already be there
+  state PUSH  { dwell 0; push;
+                on in_low -> START;  else -> IDLE }
+  state ERR   { dwell 0; pins line=0;
+                on in_high -> IDLE;  else -> ERR }

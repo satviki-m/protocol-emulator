@@ -21,6 +21,61 @@ what is only tested today is listed in [section 9.4](#94-what-is-proved-and-what
 
 ---
 
+## Using the chip from a host
+
+You need Python 3 on your computer and a Tiny Tapeout demo board with MicroPython.
+
+```
+python sw/ui/app.py
+```
+
+This opens a page on your own computer:
+
+1. **Choose what the chip should do** (UART, SPI, I2C, CAN, USB low-speed, or your own `.sm` program).
+2. **Choose pins and a speed.** Everything else each shipped program needs is already set.
+3. **Make the files.** The page writes `sw/ui/out/<program>/`, shows the wiring, and **Run on the board** copies the
+   folder to the board and runs its `main.py` (needs `python -m pip install mpremote`). Edit `main.py` to change what
+   is sent; making the files again overwrites it.
+
+> Tested on a PC against a fake register map, and the example programs in simulation. **Not tried on a board or under
+> MicroPython.** The board setup (`sw/host/board.py`) is written from the source of Tiny Tapeout's SDK and assumes the
+> design is on the board's chip as `tt_um_protocol_emulator`.
+
+### Without the page
+
+Make an image on the computer, then upload it from your own code on the board:
+
+```
+python sw/compiler/smimage.py programs/uart_tx.sm uart_tx.json pin_line=P11 bit_rate=115200
+```
+
+```python
+import board, protoemu           # copy sw/host/board.py, sw/host/protoemu.py and the image to the board
+
+chip = board.connect()          # selects the design, starts a 60 MHz clock, resets, checks the chip answers
+engine = chip.engine(0)         # the chip has engines 0 and 1
+engine.load(protoemu.load_image("uart_tx.json"))     # stops the engine, uploads, empties the FIFOs
+engine.start()
+engine.send(b"hello\r\n")       # waits while the 8-byte transmit FIFO is full
+print(engine.status())          # enabled, busy, FIFO flags, rx_overflow
+engine.stop()
+```
+
+On another board, make the transport yourself: `protoemu.Chip(protoemu.SPITransport(spi, cs_pin))`. The host SPI is
+`ui_in[0]` = SCK, `ui_in[1]` = CS_N, `ui_in[2]` = MOSI, `uo_out[0]` = MISO, mode 0, well below a quarter of the chip clock.
+
+Things to know:
+
+* **CAN and USB transmit:** `send()` the whole frame *before* `start()`, or the engine runs out of bytes mid-frame.
+  For the next frame, `stop()`, `send()`, `start()`. Before `start()` at most 8 bytes fit.
+* **Receiving:** `engine.read(n, timeout_ms=1000)` returns up to `n` bytes, `engine.read_available()` what is waiting
+  now. The receive FIFO holds 8 bytes and drops the rest: check `status()["rx_overflow"]`.
+* **Pins:** `P0`..`P4` are `ui_in[3..7]` (inputs), `P5`..`P10` are `uo_out[2..7]` (outputs), `P11`..`P18` are
+  `uio[0..7]` (both). Open drain only works on `uio`.
+* What a program expects from the host (byte order, result bytes) is in the comment at the top of the program.
+  Settings are listed at the top of [`sw/compiler/smimage.py`](sw/compiler/smimage.py), the shipped programs' presets in
+  [`sw/compiler/presets.py`](sw/compiler/presets.py).
+
 ## Table of contents
 
 1. [Goals and how we are judged](#1-goals-and-how-we-are-judged)
@@ -526,6 +581,43 @@ time; if they do not, the engine is simplified until they do.
 | 10BASE-T | Stretch | Manchester, CRC-32, resync | 2 | 4 | if time | if time |
 | 1-Wire, WS2812, PS/2, JTAG/SWD | Stretch | basic + CRC-8 / coder | 1 | 1-5 | if time | if time |
 | Invented demo protocol | Should | any | 1 | any | planned | planned |
+
+### Programs added after the first set
+
+Each is a file in `programs/` with a cocotb test in `test/test.py`. None of them has a formal program proof yet.
+The details of the wiring and of the host bytes are in each file's header.
+
+**UART receive** (`uart_rx.sm`)
+* Supported: 8N1, 8 ticks per bit, back-to-back frames, sender about 3 % fast or slow, short start glitches ignored.
+  A bad stop bit drops the byte and pulls the `line` pin low until the next good start bit.
+* Not supported: parity, other word lengths, more than one sample per bit, an error report in the receive FIFO. Bytes
+  arrive bit-reversed.
+
+**SPI peripheral** (`spi_peripheral_mode0.sm`)
+* Supported: mode 0, 8 bits MSB first, full duplex (reply bytes from the transmit FIFO, 0x00 when empty), SCK half
+  period of 4 ticks or more.
+* Not supported: **chip select** (an engine has only two inputs, so bytes are framed by counting SCK pulses and MISO is
+  never released), modes 1 to 3.
+
+**USB low-speed transmit** (`usb_ls_packet_tx.sm`, `usb_ls_token_tx_eop.sm`)
+* Supported: DATA packets with 0 to 8 bytes (CRC16, bit stuffing) and handshakes in one program; tokens (CRC5) in the
+  other; both end with SE0 SE0 J. CRC16 needs the engine's CRC registers set by the host.
+* Outputs are the D- level, an SE0 flag and a driver enable. Two differential pins need a transceiver with a force-SE0
+  input or two gates: the chip cannot drive the complement of an NRZI line by itself.
+* Not supported: automatic replies to the host's packets, retries, data toggle, keep-alive, suspend. Loading another
+  program means disabling the engine, so tokens and data packets are not available at the same time on one engine.
+
+**CAN error frames** (`can_error_frame.sm`)
+* Supported: reports a 6-bit dominant flag followed by an 8-bit recessive delimiter; sends an active error flag when
+  the host writes a byte. Can share the bus with a receiver or transmitter on the other engine.
+* Not supported: raising a flag on a stuff, CRC, form or bit error (the programs have no condition for those, and the
+  host is too slow to do it in time), error counters, error-passive and bus-off states. Overload frames look like error
+  frames.
+
+**WS2812 LED strip** (`ws2812_tx.sm`)
+* Supported: 0.4 us / 0.8 us high pulses with a 1.2 us bit at 60 MHz, any number of bytes as long as the host keeps the
+  transmit FIFO fed.
+* Not supported: timing of the latch gap (the host waits), RGBW-specific handling (it is just bytes), reading back.
 
 ### How many peripherals at once
 

@@ -1,0 +1,233 @@
+"""PC tests of the presets, the board setup (with stand-ins for the SDK) and the web page's server."""
+import json
+import os
+import sys
+import tempfile
+import threading
+import types
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+for folder in (HERE, os.path.join(HERE, "..", "host"), os.path.join(HERE, "..", "compiler"), os.path.join(HERE, "..", "ui"),
+               os.path.join(HERE, "..", "model")):
+    sys.path.insert(0, folder)
+
+import app  # noqa: E402
+import can_frame  # noqa: E402
+import protoemu  # noqa: E402
+import smc  # noqa: E402
+import smimage  # noqa: E402
+import usb_token  # noqa: E402
+from fake_chip import FakeChip  # noqa: E402
+from presets import PRESETS  # noqa: E402
+
+
+def source(name):
+    with open(os.path.join(app.PROGRAMS, name + ".sm"), encoding="utf-8") as f:
+        return f.read()
+
+
+def pins_for(name):
+    return ["%s=P%d" % (key, 11 + i) for i, key in enumerate(PRESETS[name]["pins"])]
+
+
+class PresetTest(unittest.TestCase):
+    def test_every_program_has_a_preset_that_needs_only_pins(self):
+        self.assertLessEqual(set(app.program_names()), set(PRESETS))
+        for name in app.program_names():
+            with self.subTest(name):
+                image = smimage.build(source(name), pins_for(name))
+                self.assertLessEqual(set(image["settings"]), set(protoemu.reset_settings(0)))
+                self.assertGreaterEqual(image["settings"]["period"], 1)
+
+    def test_speeds(self):
+        def period(name, *settings):
+            image = smimage.build(source(name), pins_for(name) + list(settings))
+            return image["settings"]["period"], image["bit_rate"]
+        self.assertEqual(period("uart_tx"), (65, 115385))
+        self.assertEqual(period("uart_tx", "bit_rate=9600"), (781, 9603))
+        self.assertEqual(period("can_frame_tx"), (15, 500000))
+        self.assertEqual(period("usb_ls_token_rx"), (5, 1500000))
+        self.assertEqual(period("i2c_master_write1"), (75, 100000))
+        self.assertEqual(period("spi_master_mode0"), (8, 937500))          # the master rounds to the slower side
+        self.assertEqual(period("uart_tx", "period=2"), (2, 3750000))
+        for settings in (["bit_rate=1000000", "period=2"], ["bit_rate=3000000"], ["bit_rate=10"]):
+            with self.assertRaises(smc.CompileError, msg=settings):
+                period("uart_tx", *settings)
+
+    def test_pin_mistakes(self):
+        for name, settings in (("uart_tx", []), ("uart_tx", ["pin_line=none"]),
+                               ("spi_master_mode0", ["pin_line=P11", "pin_sck=P11", "pin_cs=P12", "pin_in=P13"]),
+                               ("can_frame_tx", ["pin_line=P5"])):
+            with self.assertRaises(smc.CompileError, msg=(name, settings)):
+                smimage.build(source(name), settings)
+        self.assertEqual(smimage.build(source("can_frame_tx"), ["pin_line=P12"])["settings"]["pin_in"], 12)
+
+
+class DemoBytesTest(unittest.TestCase):
+    """The bytes in the demos are what the reference models expect."""
+
+    def sent_by(self, name):
+        sent = []
+        engine = types.SimpleNamespace(start=lambda: None, send=sent.extend, read=lambda n: b"\x00")
+        with mock.patch("builtins.print"):
+            exec(PRESETS[name]["demo"], {"engine": engine})
+        return sent
+
+    def test_can(self):
+        bits, _ = can_frame.frame(0x123, [0xA5])
+        body = bits[:19 + 8]                                                 # everything but the CRC
+        self.assertEqual(self.sent_by("can_frame_tx"), [1] + can_frame.pack_bytes(body + [0] * (-len(body) % 8)))
+
+    def test_usb_packet(self):
+        def reverse(byte):
+            return int("{:08b}".format(byte)[::-1], 2)
+        self.assertEqual(self.sent_by("usb_ls_packet_tx"), [0, reverse(0x80), reverse(0xD2)])      # SYNC, ACK
+
+    def test_usb(self):
+        usb_token.token("SETUP", 0, 0)
+        expected = can_frame.pack_bytes(usb_token.token.logical)
+        for name in ("usb_ls_token_tx", "usb_ls_token_tx_eop"):
+            self.assertEqual(self.sent_by(name), expected[:3] + [expected[3] & 0xE0])
+
+
+class DrainingChip(FakeChip):
+    """A running engine takes a byte from its transmit FIFO whenever the host looks at it."""
+
+    def transfer(self, data):
+        if data[0] == protoemu.FIFO_STATUS and self.tx[self.sel] and self.regs[self.sel][3] & 1:
+            self.tx[self.sel].pop(0)
+        return FakeChip.transfer(self, data)
+
+
+class WarningTest(unittest.TestCase):
+    def warnings(self, first_state):
+        order, states = smc.parse("state A { %s else -> B }\nstate B { c0 = 1; pull; else -> A }" % first_state)
+        return smc.reset_warnings(order, states)
+
+    def test_state_0_work_that_reset_skips(self):
+        for item in ("c0 = 8;", "c1--;", "pull;", "shift_out;", "push;"):
+            self.assertEqual(len(self.warnings(item)), 1, item)
+        for item in ("", "pins line=0;", "dwell 3;", "rx_start;"):
+            self.assertEqual(self.warnings(item), [], item)
+
+
+class FilesTest(unittest.TestCase):
+    def test_every_generated_main_runs(self):
+        """main.py of each program runs against the fake chip (with the engine played by nobody)."""
+        clock = [0]
+
+        def ticks_ms():
+            clock[0] += 100
+            return clock[0]
+        fake_time = types.SimpleNamespace(ticks_ms=ticks_ms, ticks_diff=lambda a, b: a - b)
+        with tempfile.TemporaryDirectory() as out:
+            for name in app.program_names():
+                with self.subTest(name):
+                    result = app.make_files(name, dict(p.split("=") for p in pins_for(name)), out=out)
+                    for file in ("protoemu.py", "board.py", "image.json", "main.py"):
+                        self.assertTrue(os.path.isfile(os.path.join(result["folder"], file)), file)
+                    self.assertEqual(len(result["wiring"]), len(PRESETS[name]["pins"]))
+                    fake = DrainingChip()
+                    fake_board = types.SimpleNamespace(connect=lambda **k: protoemu.Chip(fake))
+                    path = os.path.join(result["folder"], "image.json")
+                    fake_protoemu = types.SimpleNamespace(load_image=lambda _: protoemu.load_image(path))
+                    with mock.patch.dict(sys.modules, {"board": fake_board, "protoemu": fake_protoemu,
+                                                       "time": fake_time}), mock.patch("builtins.print"):
+                        exec(result["main"], {})
+                    engine = result["engine"]
+                    self.assertTrue(fake.regs[engine][3] & 1, "the engine must be started")
+                    self.assertTrue(fake.table[engine])
+
+    def test_own_program(self):
+        with tempfile.TemporaryDirectory() as out:
+            result = app.make_files(None, {"pin_line": "P12", "period": "7", "pin_sck": ""},
+                                    "program ../x\nstate A { else -> A }", out=out)
+            self.assertEqual(os.path.dirname(result["folder"]), out)          # the name cannot leave the folder
+            self.assertEqual(result["wiring"], [["line", "P12", "uio[1]"]])
+
+    def test_run_without_mpremote(self):
+        with tempfile.TemporaryDirectory() as out:
+            self.assertFalse(app.run_on_board("uart_tx", out=out)[0])
+            app.make_files("uart_tx", {"pin_line": "P11"}, out=out)
+            with mock.patch.object(app, "mpremote", lambda: None):
+                ok, text = app.run_on_board("uart_tx", out=out)
+            self.assertFalse(ok)
+            self.assertIn("pip install mpremote", text)
+
+
+class ServerTest(unittest.TestCase):
+    def setUp(self):
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = "http://127.0.0.1:%d" % self.server.server_port
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def status(self, path, data=None, headers={}):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.url + path, data, headers)) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            e.close()
+            return e.code
+
+    def test_requests(self):
+        json_type = {"Content-Type": "application/json"}
+        self.assertEqual(self.status("/"), 200)
+        self.assertEqual(self.status("/programs"), 200)
+        self.assertEqual(self.status("/../app.py"), 404)
+        self.assertEqual(self.status("/", headers={"Host": "example.com"}), 403)
+        self.assertEqual(self.status("/make", b"{}", {"Content-Type": "text/plain"}), 403)
+        body = json.dumps({"program": "uart_tx", "settings": {}}).encode()
+        self.assertEqual(self.status("/make", body, json_type), 400)          # no pin chosen
+
+
+class BoardTest(unittest.TestCase):
+    def test_connect(self):
+        calls = []
+
+        class Anything:
+            def __init__(self, name):
+                self.name = name
+
+            def __getattr__(self, attr):
+                return Anything(self.name + "." + attr)
+
+            def __call__(self, *args, **kwargs):
+                calls.append(self.name)
+                return Anything(self.name + "()")
+
+        fake = FakeChip()
+
+        class SoftSPI:
+            def __init__(self, **kwargs):
+                pass
+
+            def write_readinto(self, out, into):
+                into[:] = fake.transfer(out)
+
+        tt = Anything("tt")
+        modules = {
+            "machine": types.SimpleNamespace(Pin=Anything("Pin"), SoftSPI=SoftSPI),
+            "ttboard": types.ModuleType("ttboard"),
+            "ttboard.demoboard": types.SimpleNamespace(DemoBoard=types.SimpleNamespace(get=lambda: tt)),
+            "ttboard.mode": types.SimpleNamespace(RPMode=types.SimpleNamespace(ASIC_RP_CONTROL=1)),
+        }
+        sys.modules.pop("board", None)
+        with mock.patch.dict(sys.modules, modules), mock.patch("time.sleep_ms", create=True):
+            import board
+            board.connect()
+        order = [c for c in calls if c in ("tt.clock_project_PWM", "tt.reset_project")]
+        self.assertEqual(order, ["tt.clock_project_PWM", "tt.reset_project", "tt.reset_project"])
+        self.assertEqual(fake.log, [(0, 0)])                                  # it read the ID
+
+
+if __name__ == "__main__":
+    unittest.main()
