@@ -60,3 +60,7 @@ formal/engine/*.sby
 formal/engine/prove_a*/
 formal/engine/cover/
 formal/engine/mutant*/
+formal/usb_rx/*.sby
+formal/usb_rx/*.vh
+formal/usb_rx/prove_*/
+formal/usb_rx/cover_*/
