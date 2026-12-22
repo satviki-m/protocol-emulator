@@ -64,12 +64,6 @@ CAN and USB need a transceiver or other outside circuit, and each program has li
 > **Not tried on a board or under MicroPython.** The board setup (`sw/host/board.py`) is written from the source of Tiny
 > Tapeout's SDK and assumes the design is on the board's chip as `tt_um_protocol_emulator`.
 
-### Which protocol is this?
-
-If you have a logic analyzer capture of an unknown signal, `python sw/detect/detect.py capture.csv` recognizes UART,
-CAN, I2C, SPI, 1-Wire and NEC infrared, and suggests the program and settings. See
-[`sw/detect/README.md`](sw/detect/README.md).
-
 ### Without the page
 
 Make an image on the computer, then upload it from your own code on the board:

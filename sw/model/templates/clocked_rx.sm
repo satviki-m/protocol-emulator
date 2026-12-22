@@ -1,0 +1,10 @@
+# Generic clocked receiver: sample input 1 on a clock edge at input 2, deliver every 8 bits (first bit in the top).
+# As written it samples on RISING edges; the loader swaps in2_high and in2_low for falling edges.
+# It has no frame marker of its own: enable it while the clock is idle, between words.
+program clocked_rx
+  state IDLE { dwell 0; on in2_low -> ARM;  else -> IDLE }
+  state ARM  { dwell 0; c0 = 8;  else -> WAIT }
+  state WAIT { dwell 0; on in2_high -> BIT;  else -> WAIT }
+  state BIT  { dwell 0; sample; c0--;  on c0_zero -> PUSH;  else -> BACK }
+  state BACK { dwell 0; on in2_low -> WAIT;  else -> BACK }
+  state PUSH { dwell 0; push; c0 = 8;  else -> BACK }

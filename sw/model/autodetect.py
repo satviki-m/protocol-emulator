@@ -1,0 +1,399 @@
+"""Cycle-level reference model of the on-chip protocol detector (docs/autodetect.md). The RTL is to be checked against it.
+
+Every variable of `Detector` stands for a hardware register: counters and timers that saturate, flags, and comparisons
+with constants. There is no edge buffer, no division and no multiplication by a variable (the few `*` and `//` by
+constants are shifts and adds). `segment(a, b, n)` means "the two pins hold these levels for n clocks"; `step(a, b)` is
+one clock. Inputs are assumed to have passed the two flip-flops and the glitch filter.
+
+The detector listens, computes a 16-bit feature word, and matches it against stored signatures (mask, value). A match is a
+KNOWN protocol. Without a match it tries to INFER a way to receive: a generic clocked or asynchronous program from ROM,
+filled in with the measured parameters. Failing that the answer is UNKNOWN.
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "compiler"))
+import smc  # noqa: E402
+
+SAT = (1 << 20) - 1            # timers are 20 bits: 17 ms at 60 MHz
+LEARN_EDGES = 12               # edges of pin A used to find the unit (shortest pulse) before measuring
+DECIDE_EDGES = 200             # enough edges to decide without waiting for silence
+MIN_EDGES = 8                  # fewer than this and the detector keeps listening
+MIN_HALF_PERIOD = 8          # clocks: the generic clocked receiver needs about this much per half clock period
+PAUSE_UNITS = 10               # a high (idle) pulse this long ends a burst
+FRAME_LENGTHS = (7, 8, 9, 10, 11, 12)   # start + 5..10 bits + stop, tried side by side
+FRAMES_NEEDED = 4
+
+# ---- feature bits ----
+(CLOCKED, IDLE_DATA, IDLE_CLOCK, CHANGES_HIGH, CHANGES_LOW, ON_GRID, LOW_LE9, FRAME10,
+ LEAD_NEC, LEAD_1WIRE, PRESENCE, CAN_RATE, UART_RATE, CAN_SHAPE, LINE_CODED, NINE_BITS) = (1 << i for i in range(16))
+
+UART_BAUDS = (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1000000)
+CAN_RATES = (125000, 250000, 500000, 1000000)
+
+
+def _sig(name, ones, zeros, program):
+    """A signature: the features that must be 1, those that must be 0 (all others are ignored), and the ROM program."""
+    return {"name": name, "mask": ones | zeros, "value": ones, "program": program}
+
+
+_SPI = CLOCKED
+SIGNATURES = (                                                     # tried in order, the first match wins
+    _sig("NEC infrared", LEAD_NEC, CLOCKED, None),
+    _sig("1-Wire", LEAD_1WIRE | PRESENCE, CLOCKED, None),
+    _sig("I2C", CLOCKED | IDLE_DATA | IDLE_CLOCK | CHANGES_HIGH | CHANGES_LOW | NINE_BITS, 0, "clocked_rx9"),
+    _sig("SPI mode 0", _SPI | CHANGES_LOW, IDLE_CLOCK | CHANGES_HIGH | NINE_BITS, "clocked_rx"),
+    _sig("SPI mode 1", _SPI | CHANGES_HIGH, IDLE_CLOCK | CHANGES_LOW | NINE_BITS, "clocked_rx"),
+    _sig("SPI mode 2", _SPI | IDLE_CLOCK | CHANGES_HIGH, CHANGES_LOW | NINE_BITS, "clocked_rx"),
+    _sig("SPI mode 3", _SPI | IDLE_CLOCK | CHANGES_LOW, CHANGES_HIGH | NINE_BITS, "clocked_rx"),
+    _sig("CAN", IDLE_DATA | ON_GRID | CAN_RATE | CAN_SHAPE, CLOCKED, "can_frame_rx_var"),
+    _sig("UART", IDLE_DATA | ON_GRID | UART_RATE | FRAME10 | LOW_LE9, CLOCKED | LINE_CODED, "uart_rx"),
+)
+
+
+def match(features, signatures=SIGNATURES):
+    """The one block that checks every pattern: ((features ^ value) & mask) == 0, one entry per clock."""
+    for signature in signatures:
+        if (features ^ signature["value"]) & signature["mask"] == 0:
+            return signature
+
+
+def sat(value, limit=SAT):
+    return value if value < limit else limit
+
+
+class Pin:
+    """What is measured on each of the two pins: enough to tell whether it is a clock."""
+
+    def __init__(self, level):
+        self.level = self.idle = level
+        self.width = 0                 # clocks the present level has lasted
+        self.edges = 0
+        self.shortest = SAT            # shortest complete pulse
+        self.irregular = 0             # pulses that are neither one half period nor a gap
+        self.changes_high = 0          # edges seen while the OTHER pin was high / low
+        self.changes_low = 0
+        self.burst = 0                 # edges since the last gap
+        self.not8 = self.not9 = False  # some burst was not a whole number of 8 / 9 clock pulses
+
+    def edge(self, other_level):
+        if self.edges:                                     # the pulse that just ended is complete
+            w = self.width
+            if w < self.shortest - (self.shortest >> 2):   # a much shorter pulse: what was "regular" before was not
+                self.irregular = 0 if self.edges < 3 else sat(self.irregular + 1, 15)
+            self.shortest = min(self.shortest, w)
+            if w >= self.shortest << 2:                    # a gap: a burst of pulses has ended
+                self.end_burst()
+            elif w > self.shortest + (self.shortest >> 1):
+                self.irregular = sat(self.irregular + 1, 15)
+        self.edges = sat(self.edges + 1, 255)
+        self.burst = sat(self.burst + 1, 255)
+        if other_level:
+            self.changes_high = sat(self.changes_high + 1, 255)
+        else:
+            self.changes_low = sat(self.changes_low + 1, 255)
+
+    def end_burst(self):
+        if self.burst:
+            self.not8 |= self.burst % 16 != 0              # edges, two per clock pulse
+            self.not9 |= self.burst % 18 != 2        # I2C: START and STOP add two edges
+        self.burst = 0
+
+    def is_clock(self):
+        return self.edges >= 16 and self.irregular == 0
+
+
+class Frame:
+    """One trial frame length: after a pause, does every frame of `length` units end with the line idle?"""
+
+    def __init__(self, length):
+        self.length = length
+        self.synced = self.running = self.failed = False
+        self.time = self.units = 0
+        self.good = 0
+
+    def run(self, n, level, idle, unit):
+        if not self.running:
+            return
+        sample_at = unit >> 1                              # the middle of the last unit, the stop bit
+        while self.units < self.length - 1 and self.time + n >= unit:
+            n -= unit - self.time
+            self.time, self.units = 0, self.units + 1
+        if self.units == self.length - 1 and self.time + n >= sample_at:
+            self.running, self.time = False, 0
+            if level == idle:
+                self.good = sat(self.good + 1, 15)
+            else:
+                self.failed = True
+        else:
+            self.time += n
+
+    def edge(self, level, idle):
+        if self.synced and not self.running and level != idle:
+            self.running, self.time, self.units = True, 0, 0
+
+
+class Detector:
+    def __init__(self, clock_hz=60000000, levels=(1, 1)):
+        self.clock = clock_hz
+        self.pins = [Pin(levels[0]), Pin(levels[1])]
+        self.done = False
+        self.quiet = 0
+        # first pulses of pin A, against absolute times
+        self.lows_seen = 0
+        self.lead = 0
+        self.release = 0             # how long the line was high after the first low pulse
+        # asynchronous measurement of pin A
+        self.unit = SAT
+        self.restart_measurement()
+
+    def restart_measurement(self):
+        self.off_grid = 0
+        self.max_low = self.max_high = 0
+        self.burst_units = self.burst_run = 0
+        self.can_shape = False
+        self.measured = 0
+        self.ones_total = self.ones = 0     # to average the unit over single-unit pulses
+        self.sub = self.units = 0
+        self.frames = [Frame(n) for n in FRAME_LENGTHS]
+
+    def us(self, microseconds):
+        return int(self.clock * microseconds // 1000000)
+
+    # ---- one clock, or n clocks with unchanged pins ----
+
+    def step(self, a, b=1):
+        self.segment(a, b, 1)
+
+    def segment(self, a, b, n):
+        if self.done or n <= 0:
+            return
+        changed = [a != self.pins[0].level, b != self.pins[1].level]
+        if changed[0]:
+            self.edge_a(a)
+        for i, level in enumerate((a, b)):
+            if changed[i]:
+                pin = self.pins[i]
+                pin.edge((a, b)[1 - i])
+                pin.level, pin.width = level, 0
+        if any(changed):
+            self.quiet = 0
+        for pin in self.pins:
+            pin.width = sat(pin.width + n)
+        self.quiet = sat(self.quiet + n)
+        self.run_units(n)
+        total = self.pins[0].edges + self.pins[1].edges
+        if total >= DECIDE_EDGES or (self.quiet == SAT and total >= MIN_EDGES):
+            self.finish()
+
+    def run_units(self, n):
+        """Count the present pulse of pin A in units, and run the frame trials."""
+        pin = self.pins[0]
+        if self.unit == SAT:
+            return
+        self.sub += n
+        whole = self.sub // self.unit                      # one subtraction per clock in hardware
+        self.units, self.sub = sat(self.units + whole, 63), self.sub - whole * self.unit
+        for frame in self.frames:
+            frame.run(n, pin.level, pin.idle, self.unit)
+            if pin.level == pin.idle and self.units >= PAUSE_UNITS:
+                frame.synced = True
+
+    def edge_a(self, level):
+        pin = self.pins[0]
+        ended, width = pin.level, pin.width
+        if pin.edges:                                      # a complete pulse ended
+            if ended == 0:
+                self.first_lows(width)
+            elif self.lows_seen == 1:
+                self.release = width
+            if pin.edges <= LEARN_EDGES:
+                self.unit = min(self.unit, width)
+            elif width < self.unit - (self.unit >> 2):     # shorter than anything so far: start measuring again
+                self.unit = width
+                self.restart_measurement()
+            else:
+                self.measure(ended, width)
+        for frame in self.frames:
+            frame.edge(level, pin.idle)
+        self.sub = self.units = 0
+
+    def measure(self, level, width):
+        """The pulse that just ended, in units: `units` whole ones and `sub` clocks."""
+        rounded = self.units + (self.sub + self.sub >= self.unit)
+        remainder = min(self.sub, self.unit - self.sub)
+        pause = level == self.pins[0].idle and rounded >= PAUSE_UNITS
+        self.measured = sat(self.measured + 1, 255)
+        if rounded == 1 and remainder <= self.unit >> 2:   # the shortest pulse reads low under jitter: average eight
+            self.ones_total, self.ones = self.ones_total + width, self.ones + 1
+            if self.ones == 8:
+                self.unit, self.ones_total, self.ones = (self.ones_total + 4) >> 3, 0, 0
+        if not pause and rounded <= 15 and remainder > self.unit >> 2:
+            self.off_grid = sat(self.off_grid + 1, 15)
+        if pause:
+            if self.burst_units >= 30 and self.burst_run <= 5:
+                self.can_shape = True
+            self.burst_units = self.burst_run = 0
+            return
+        self.burst_units = sat(self.burst_units + rounded, 63)
+        self.burst_run = max(self.burst_run, min(rounded, 15))
+        if level:
+            self.max_high = max(self.max_high, min(rounded, 15))
+        else:
+            self.max_low = max(self.max_low, min(rounded, 15))
+
+    def first_lows(self, width):
+        self.lows_seen = sat(self.lows_seen + 1, 3)
+        if self.lows_seen == 1:
+            if self.us(8000) <= width <= self.us(10000):
+                self.lead = LEAD_NEC
+            elif self.us(440) <= width <= self.us(960):
+                self.lead = LEAD_1WIRE
+        elif self.lows_seen == 2 and self.lead == LEAD_1WIRE and self.us(60) <= width <= self.us(240) \
+                and self.us(10) <= self.release <= self.us(70):
+            self.lead |= PRESENCE
+
+    # ---- the decision ----
+
+    def clock_pin(self):
+        """Which pin is a clock for the other one: 0, 1 or None."""
+        clocks = [i for i in (0, 1) if self.pins[i].is_clock() and self.pins[1 - i].edges >= 2]
+        if clocks:
+            return max(clocks, key=lambda i: self.pins[i].edges)
+
+    def rate_is(self, rates):
+        """Is the unit within 3 % of one of these bit rates? (Constant comparisons.)"""
+        return any(abs(self.unit * rate - self.clock) * 100 <= 3 * self.clock for rate in rates)
+
+    def frame_length(self):
+        for frame in self.frames:
+            if not frame.failed and frame.good >= FRAMES_NEEDED:
+                return frame.length
+        return 0
+
+    def features(self):
+        clock = self.clock_pin()
+        f = self.lead
+        if clock is not None:
+            clk, data = self.pins[clock], self.pins[1 - clock]
+            f |= CLOCKED | (IDLE_CLOCK if clk.idle else 0) | (IDLE_DATA if data.idle else 0)
+            if data.changes_high:
+                f |= CHANGES_HIGH
+            if data.changes_low:
+                f |= CHANGES_LOW
+            if not clk.not9 and clk.not8:
+                f |= NINE_BITS
+            return f
+        pin = self.pins[0]
+        f |= IDLE_DATA if pin.idle else 0
+        if self.measured >= MIN_EDGES and self.off_grid <= self.measured >> 5:
+            f |= ON_GRID
+        if 0 < self.max_low <= 9:
+            f |= LOW_LE9
+        if self.frame_length() == 10:
+            f |= FRAME10
+        if self.rate_is(CAN_RATES):
+            f |= CAN_RATE
+        if self.rate_is(UART_BAUDS):
+            f |= UART_RATE
+        if self.can_shape:
+            f |= CAN_SHAPE
+        if self.measured >= 32 and max(self.max_low, self.max_high) <= 2:
+            f |= LINE_CODED
+        return f
+
+    def finish(self):
+        """End listening and decide. (Also called on a long silence, or after DECIDE_EDGES edges.)"""
+        for pin in self.pins:
+            if pin.width >= pin.shortest << 2:             # a burst cut short by the decision proves nothing
+                pin.end_burst()
+        if self.burst_units >= 30 and self.burst_run <= 5 and self.quiet >= self.unit * PAUSE_UNITS:
+            self.can_shape = True                          # the last frame, ended by silence
+        self.done = True
+
+    def result(self):
+        features = self.features()
+        clock = self.clock_pin()
+        signature = match(features)
+        out = {"protocol": "unknown", "known": False, "program": None, "features": features, "parameters": {}}
+        p = out["parameters"]
+        if clock is not None:
+            data = self.pins[1 - clock]
+            # sample on the edge after which the data does not change: data changing while the clock is low -> rising
+            p.update(clock_pin=clock, data_pin=1 - clock, idle_clock=self.pins[clock].idle, idle_data=data.idle,
+                     sample="rising" if data.changes_low >= data.changes_high else "falling",
+                     frame_bits=9 if features & NINE_BITS else 8, half_period=self.pins[clock].shortest)
+        elif self.unit != SAT:
+            p.update(data_pin=0, idle=self.pins[0].idle, unit=self.unit, frame_length=self.frame_length(),
+                     period=max(2, (self.unit + 4) >> 3))      # 8 ticks per bit
+        if signature:
+            out.update(protocol=signature["name"], known=True, program=signature["program"])
+        elif clock is not None and self.pins[1 - clock].edges >= 4:
+            out.update(protocol="clocked", program="clocked_rx9" if features & NINE_BITS else "clocked_rx")
+        elif (clock is None and features & ON_GRID and not features & LINE_CODED
+              and self.unit >= 16 and 7 <= self.frame_length() <= 10):
+            out.update(protocol="asynchronous", program="uart_rx")
+        # recognized, but beyond what the receivers can do: name it and load nothing
+        if out["program"] in ("uart_rx", "can_frame_rx_var") and abs(8 * p["period"] - p["unit"]) > p["unit"] >> 5:
+            out["program"] = None                          # 8 ticks per bit miss this bit time by more than 3 %
+        elif str(out["program"]).startswith("clocked_rx") and p["half_period"] < MIN_HALF_PERIOD:
+            out["program"] = None
+        return out
+
+
+# ---- the loader: ROM program + measured parameters -> what is written through the table write port ----
+
+PROGRAM_DIRS = (os.path.join(HERE, "templates"), os.path.join(HERE, "..", "..", "programs"))
+
+
+def rom_states(name):
+    for folder in PROGRAM_DIRS:
+        path = os.path.join(folder, name + ".sm")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                return smc.parse(f.read())
+    raise ValueError("not in the ROM: " + name)
+
+
+def swap_conditions(states, one, other):
+    swap = {smc.CONDS[one]: smc.CONDS[other], smc.CONDS[other]: smc.CONDS[one]}
+    for state in states.values():
+        state["arcs"] = [(swap.get(c, c), target) for c, target in state["arcs"]]
+
+
+def load(result, pins=(0, 1)):
+    """The table and settings the chip would set for a result, as an image for protoemu; None if nothing is loaded.
+
+    `pins` are the pin numbers of the detector's inputs A and B (P0 and P1, the first two dedicated inputs).
+    Every output pin stays unconnected: the detector only listens.
+    """
+    name, p = result["program"], result["parameters"]
+    if not name:
+        return None
+    order, states = rom_states(name)
+    settings = {}
+    if name.startswith("clocked_rx"):
+        if p["sample"] == "falling":
+            swap_conditions(states, "in2_high", "in2_low")
+        settings = {"period": 1, "pin_in": pins[p["data_pin"]], "pin_in2": pins[p["clock_pin"]]}
+    elif name == "uart_rx":
+        states["WAIT"]["cval"] = p["frame_length"] - 2         # the data bits
+        if not p["idle"]:
+            swap_conditions(states, "in_low", "in_high")
+        settings = {"period": p["period"], "pin_in": pins[0]}
+    else:                                                      # can_frame_rx_var
+        settings = {"period": p["period"], "pin_in": pins[0], "stuffing": 1, "resync": 1, "stuff_limit": 5,
+                    "stuff_only_ones": 0, "crc_width": 15, "crc_poly": 0x4599, "crc_init": 0, "crc_residue": 0,
+                    "crc_invert": 0}
+    _, words = smc.encode(order, states, 5)
+    return {"table": [[(w >> (8 * i)) & 0xFF for i in range(7)] for w in words], "settings": settings}
+
+
+def bit_order(received, sent):
+    """With calibration bytes the sender is known to send: which way round do they arrive? None if it cannot tell."""
+    def reverse(byte):
+        return int("{:08b}".format(byte)[::-1], 2)
+    straight, flipped = list(received) == list(sent), list(received) == [reverse(b) for b in sent]
+    if straight != flipped:
+        return "msb first" if straight else "lsb first"

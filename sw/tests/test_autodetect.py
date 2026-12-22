@@ -1,0 +1,366 @@
+"""The on-chip detector's reference model (sw/model/autodetect.py) on synthesized waveforms."""
+import os
+import random
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+for folder in (os.path.join(HERE, "..", "model"), os.path.join(HERE, "..", "compiler")):
+    sys.path.insert(0, folder)
+
+import autodetect  # noqa: E402
+import can_frame  # noqa: E402
+
+US = 1e-6
+CLOCK = 60000000
+
+
+class Wave:
+    """Build signals by setting levels at increasing times."""
+
+    def __init__(self, **initial):
+        self.t = 100 * US
+        self.initial = initial
+        self.now = dict(initial)
+        self.edges = {name: [] for name in initial}
+
+    def set(self, **levels):
+        for name, level in levels.items():
+            if level != self.now[name]:
+                self.edges[name].append(self.t)
+                self.now[name] = level
+
+    def wait(self, seconds):
+        self.t += seconds
+
+    def segments(self, pins, clock, jitter=0.0, seed=1, tail=0.03):
+        """(a, b, clocks) runs as the detector sees them; `pins` names the signals on pin A and pin B (or None)."""
+        rng = random.Random(seed)
+        changes = []
+        for k, name in enumerate(pins):
+            for t in self.edges.get(name, []):
+                changes.append((round((t + rng.uniform(-jitter, jitter)) * clock), k))
+        levels = [self.initial.get(name, 1) for name in pins]
+        runs, last = [], 0
+        for when, k in sorted(changes):
+            if when > last:
+                runs.append((levels[0], levels[1], when - last))
+                last = when
+            levels[k] ^= 1
+        runs.append((levels[0], levels[1], int(tail * clock)))
+        return runs
+
+
+def uart(data, baud, data_bits=8, parity=None, stop=1, gap=0, error=1.0):
+    wave, bit = Wave(rx=1), error / baud
+    for byte in data:
+        bits = [0] + [(byte >> i) & 1 for i in range(data_bits)]
+        if parity is not None:
+            bits.append((sum(bits) + parity) & 1)
+        for level in bits + [1] * stop:
+            wave.set(rx=level)
+            wave.wait(bit)
+        wave.wait(gap * bit)
+    return wave
+
+
+def i2c(transactions, rate):
+    wave, quarter = Wave(a=1, b=1), 0.25 / rate                    # a = SCL, b = SDA
+    for values in transactions:
+        wave.set(b=0)                                              # START
+        wave.wait(quarter)
+        wave.set(a=0)
+        for value in values:
+            for bit in [(value >> i) & 1 for i in range(7, -1, -1)] + [0]:        # 8 bits and ACK
+                wave.wait(quarter)
+                wave.set(b=bit)
+                wave.wait(quarter)
+                wave.set(a=1)
+                wave.wait(2 * quarter)
+                wave.set(a=0)
+        wave.wait(quarter)
+        wave.set(b=0)
+        wave.wait(quarter)
+        wave.set(a=1)
+        wave.wait(quarter)
+        wave.set(b=1)                                              # STOP
+        wave.wait(20 * quarter)
+    return wave
+
+
+def spi(data, rate, mode, chip_select=True):
+    cpol, cpha = mode >> 1, mode & 1
+    wave, half = Wave(cs=1, clk=cpol, mosi=1), 0.5 / rate
+    for byte in data:
+        if chip_select:
+            wave.set(cs=0)
+        wave.wait(half)
+        for i in range(7, -1, -1):
+            bit = (byte >> i) & 1
+            if cpha == 0:
+                wave.set(mosi=bit)
+                wave.wait(half)
+                wave.set(clk=1 - cpol)
+                wave.wait(half)
+                wave.set(clk=cpol)
+            else:
+                wave.set(clk=1 - cpol)
+                wave.wait(half / 10)
+                wave.set(mosi=bit)
+                wave.wait(half * 0.9)
+                wave.set(clk=cpol)
+                wave.wait(half)
+        wave.wait(half)
+        wave.set(cs=1)
+        wave.wait(8 * half)
+    return wave
+
+
+def can(frames, rate, error=1.0, extra=()):
+    wave, bit = Wave(bus=1), error / rate
+    for identifier, data in frames:
+        _, wire = can_frame.frame(identifier, data)
+        for level in wire + [1, 0, 1] + [1] * 10:                  # CRC delimiter, ACK, delimiter, EOF, gap
+            wave.set(bus=level)
+            wave.wait(bit)
+    return wave
+
+
+def one_wire(command):
+    wave = Wave(dq=1)
+
+    def low(width, high):
+        wave.set(dq=0)
+        wave.wait(width * US)
+        wave.set(dq=1)
+        wave.wait(high * US)
+    low(500, 30)                                                   # reset
+    low(120, 300)                                                  # presence
+    for i in range(8):
+        low(*((6, 64) if command >> i & 1 else (65, 8)))
+    low(6, 64)
+    return wave
+
+
+def nec(address, command, repeat=False):
+    wave = Wave(ir=1)
+
+    def mark(width, space):
+        wave.set(ir=0)
+        wave.wait(width * US)
+        wave.set(ir=1)
+        wave.wait(space * US)
+    mark(9000, 4500)
+    for byte in (address, address ^ 0xFF, command, command ^ 0xFF):
+        for i in range(8):
+            mark(562, 1687 if byte >> i & 1 else 562)
+    mark(562, 40000)
+    if repeat:
+        mark(9000, 2250)
+        mark(562, 1000)
+    return wave
+
+
+def detect(wave, a, b=None, jitter=0.0, clock=CLOCK):
+    runs = wave.segments((a, b), clock, jitter)
+    detector = autodetect.Detector(clock, levels=runs[0][:2])
+    for run in runs:
+        detector.segment(*run)
+    if not detector.done:
+        detector.finish()
+    return detector.result()
+
+
+def bursts(data, baud, burst=6, **kwargs):
+    """UART-like bytes in bursts with a pause between them, as messages usually come."""
+    wave = None
+    for i in range(0, len(data), burst):
+        part = uart(data[i:i + burst], baud, **kwargs)
+        if wave is None:
+            wave = part
+        else:
+            offset = wave.t + 30.0 / baud - 100 * US
+            wave.edges["rx"] += [t + offset for t in part.edges["rx"]]
+            wave.t = part.t + offset
+    return wave
+
+
+def made_up_async(words, bit, data_bits, idle=1):
+    """A protocol nobody has defined: start bit (not idle), `data_bits` bits, stop (idle), its own bit time."""
+    wave = Wave(rx=idle)
+    for word in words:
+        for level in [1 - idle] + [(word >> i) & 1 for i in range(data_bits - 1, -1, -1)] + [idle]:
+            wave.set(rx=level)
+            wave.wait(bit)
+        wave.wait(bit * 14)
+    return wave
+
+
+RNG = random.Random(7)
+BYTES = [RNG.randrange(256) for _ in range(48)]
+
+
+class KnownTest(unittest.TestCase):
+    def known(self, result, name):
+        self.assertEqual((result["protocol"], result["known"]), (name, True), result)
+        return result["parameters"]
+
+    def test_uart(self):
+        for baud in (9600, 115200, 921600):
+            for error in (0.985, 1.015):
+                with self.subTest(baud=baud, error=error):
+                    p = self.known(detect(bursts(BYTES, baud, error=error), "rx", jitter=0.02 / baud), "UART")
+                    self.assertEqual(p["frame_length"], 10)
+                    self.assertLessEqual(abs(p["period"] - CLOCK / baud / 8), 0.02 * CLOCK / baud / 8 + 1)
+
+    def test_i2c_on_either_pin_order(self):
+        wave = i2c([[0xA0, 0x12, 0x34], [0x3D, 0x55]] * 3, 400000)
+        for a, b, clock_pin in (("b", "a", 1), ("a", "b", 0)):
+            p = self.known(detect(wave, a, b), "I2C")
+            self.assertEqual((p["clock_pin"], p["sample"], p["frame_bits"]), (clock_pin, "rising", 9))
+
+    def test_spi_modes(self):
+        for mode in range(4):
+            wave = spi(BYTES[:12], 1000000, mode, chip_select=False)
+            p = self.known(detect(wave, "mosi", "clk"), "SPI mode %d" % mode)
+            self.assertEqual(p["sample"], "rising" if mode in (0, 3) else "falling")
+
+    def test_can(self):
+        frames = [(0x123, [0xA5]), (0x2A3, [0x11, 0x00, 0xFF]), (0x7FF, [0xFF] * 8), (0x555, [0x0F])]
+        for rate in (125000, 250000, 500000):
+            p = self.known(detect(can(frames, rate), "bus", jitter=0.02 / rate), "CAN")
+            self.assertEqual(p["period"], CLOCK // rate // 8)
+
+    def test_named_but_too_fast_to_receive(self):
+        frames = [(0x123, [0xA5]), (0x2A3, [0x11, 0x00, 0xFF]), (0x7FF, [0xFF] * 8), (0x555, [0x0F])]
+        for wave, pins, name in ((can(frames, 1000000), ("bus",), "CAN"),             # 7.5 clocks per tick
+                                 (spi(BYTES[:12], 10000000, 0, False), ("mosi", "clk"), "SPI mode 0")):
+            result = detect(wave, *pins)
+            self.assertEqual((result["protocol"], result["program"]), (name, None), result)
+
+    def test_one_wire(self):
+        self.known(detect(one_wire(0xCC), "dq"), "1-Wire")
+
+    def test_nec(self):
+        self.known(detect(nec(0x04, 0x45), "ir"), "NEC infrared")
+
+
+class MadeUpProtocolTest(unittest.TestCase):
+    def test_asynchronous(self):
+        for bit_us, data_bits, idle in ((37.0, 6, 1), (3.3, 8, 0), (250.0, 7, 0), (11.1, 5, 1)):
+            with self.subTest(bit_us=bit_us, data_bits=data_bits, idle=idle):
+                words = [b & ((1 << data_bits) - 1) for b in BYTES]
+                result = detect(made_up_async(words, bit_us * US, data_bits, idle), "rx", jitter=0.02 * bit_us * US)
+                p = result["parameters"]
+                self.assertEqual((result["protocol"], result["known"], result["program"]), ("asynchronous", False, "uart_rx"))
+                self.assertEqual((p["frame_length"], p["idle"]), (data_bits + 2, idle))
+                self.assertLess(abs(p["unit"] - bit_us * US * CLOCK), 0.05 * bit_us * US * CLOCK)
+
+    def test_clocked_with_its_own_framing(self):
+        """A 24-bit word per burst, clock idle high, data changing while the clock is high: nobody's protocol."""
+        wave = Wave(d=0, c=1)
+        for word in (0xA5C30F, 0x123456, 0xFEDCBA):
+            for i in range(23, -1, -1):
+                wave.set(d=word >> i & 1)
+                wave.wait(1 * US)
+                wave.set(c=0)
+                wave.wait(1 * US)
+                wave.set(c=1)
+            wave.wait(20 * US)
+        result = detect(wave, "d", "c")
+        p = result["parameters"]
+        self.assertEqual((p["clock_pin"], p["sample"], p["idle_clock"], p["frame_bits"]), (1, "falling", 1, 8))
+        self.assertEqual(result["program"], "clocked_rx")
+        # it is indistinguishable from SPI mode 2, and is reported as that: the frame length is not part of a signature
+        self.assertEqual(result["protocol"], "SPI mode 2")
+
+    def test_clocked_that_matches_no_signature(self):
+        wave = Wave(d=1, c=0)
+        for byte in BYTES[:8]:
+            for i in range(8):
+                wave.set(c=1)
+                wave.wait(0.5 * US)
+                wave.set(d=byte >> i & 1)                    # changes while high and, below, while low
+                wave.wait(0.5 * US)
+                wave.set(c=0)
+                wave.wait(0.3 * US)
+                wave.set(d=byte >> (i ^ 1) & 1)
+                wave.wait(0.7 * US)
+            wave.wait(10 * US)
+        result = detect(wave, "d", "c")
+        self.assertEqual((result["protocol"], result["known"], result["program"]), ("clocked", False, "clocked_rx"))
+
+    def test_what_it_will_not_guess(self):
+        rng = random.Random(3)
+        noise = Wave(rx=1)
+        for _ in range(300):
+            noise.wait(rng.uniform(2, 60) * US)
+            noise.set(rx=1 - noise.now["rx"])
+        manchester = Wave(rx=1)
+        for byte in BYTES:
+            for i in range(8):
+                for half in (byte >> i & 1, 1 - (byte >> i & 1)):
+                    manchester.set(rx=half)
+                    manchester.wait(5 * US)
+        for name, wave in (("noise", noise), ("manchester", manchester), ("one byte", uart([0x41], 9600))):
+            with self.subTest(name):
+                result = detect(wave, "rx")
+                self.assertEqual((result["protocol"], result["known"], result["program"]), ("unknown", False, None))
+
+    def test_random_noise_is_never_a_known_protocol(self):
+        for seed in range(40):
+            rng = random.Random(seed)
+            wave = Wave(a=1, b=1)
+            for _ in range(300):
+                wave.wait(rng.uniform(0.3, 50) * US)
+                name = rng.choice("ab")
+                wave.set(**{name: 1 - wave.now[name]})
+            for b in ("b", None):
+                with self.subTest(seed=seed, b=b):
+                    self.assertFalse(detect(wave, "a", b)["known"])
+
+
+class ModelTest(unittest.TestCase):
+    def test_runs_of_clocks_equal_single_clocks(self):
+        runs = bursts(BYTES[:6], 1000000, burst=3).segments(("rx", None), CLOCK, tail=0.0005)
+        fast, slow = autodetect.Detector(CLOCK), autodetect.Detector(CLOCK)
+        for a, b, n in runs:
+            fast.segment(a, b, n)
+            for _ in range(n):
+                slow.step(a, b)
+            for x, y in ((fast, slow),):
+                self.assertEqual((x.unit, x.units, x.sub, x.measured, x.off_grid, x.quiet, x.pins[0].width,
+                                  [(f.good, f.failed, f.time, f.units) for f in x.frames]),
+                                 (y.unit, y.units, y.sub, y.measured, y.off_grid, y.quiet, y.pins[0].width,
+                                  [(f.good, f.failed, f.time, f.units) for f in y.frames]))
+
+    def test_it_decides_on_silence_or_on_enough_edges(self):
+        detector = autodetect.Detector(CLOCK)
+        for i in range(autodetect.MIN_EDGES):
+            detector.segment(i & 1, 1, 100)
+        self.assertFalse(detector.done)
+        detector.segment(detector.pins[0].level, 1, autodetect.SAT)
+        self.assertTrue(detector.done)
+
+    def test_signatures_are_masked_compares(self):
+        for signature in autodetect.SIGNATURES:
+            self.assertEqual(signature["value"] & ~signature["mask"], 0)
+            self.assertLess(signature["mask"], 1 << 16)
+            self.assertIs(autodetect.match(signature["value"], (signature,)), signature)
+
+    def test_loader(self):
+        for name in ("clocked_rx", "clocked_rx9", "uart_rx", "can_frame_rx_var"):
+            result = {"program": name, "parameters": {"sample": "falling", "data_pin": 0, "clock_pin": 1,
+                                                      "frame_length": 8, "idle": 0, "period": 65}}
+            image = autodetect.load(result)
+            self.assertTrue(0 < len(image["table"]) <= 32)
+            self.assertFalse({"pin_line", "pin_sck", "pin_cs"} & set(image["settings"]), "it must only listen")
+
+    def test_bit_order_from_calibration_bytes(self):
+        self.assertEqual(autodetect.bit_order([0x80, 0xC0], [0x01, 0x03]), "lsb first")
+        self.assertEqual(autodetect.bit_order([0x01], [0x01]), "msb first")
+        self.assertIsNone(autodetect.bit_order([0x81], [0x81]))          # a symmetric byte settles nothing
+
+
+if __name__ == "__main__":
+    unittest.main()
