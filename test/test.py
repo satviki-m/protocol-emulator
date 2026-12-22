@@ -376,6 +376,18 @@ async def test_can_tx_loses_arbitration(dut):
     assert got == other_wire, "the bus must carry the winner's frame untouched"
     assert await host.read(RX) == 2, "result: lost arbitration"
 
+    # nothing of the lost frame is left behind: queued again (engine off, so the whole frame is there when it starts),
+    # it goes through
+    assert int(await host.read(FIFO_STATUS)) & 1, "the unused bytes were thrown away"
+    await host.write(CTRL, 0)
+    bits, wire = await can_send(dut, host, 0x123, [0xA5])
+    n = len(wire)
+    bus = cocotb.start_soon(can_bus(dut, [1] * (n + 1) + [0], 16 * (n + 20) + 400))
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_OPEN_DRAIN)
+    start_cycle, log = await bus
+    assert [bit_at(start_cycle, log, i) for i in range(n)] == wire, "retry after lost arbitration"
+    assert await host.read(RX) == 0
+
 
 @cocotb.test()
 async def test_can_tx_variable_length(dut):
@@ -717,6 +729,16 @@ async def test_spi_peripheral(dut):
     assert await spi_controller(dut, [0x5A], half=100) == [0xF0]
     assert await read_all(host, 1) == [0x5A]
 
+    await host.write(CTRL, 0)                       # the fastest clock allowed: a tick every clock, and a half period
+    await host.write(PER_LO, 1)                     # of 4 ticks plus the 2 clocks of the pin synchronizer
+    dut.uio_in.value = 0xF5
+    await host.write(TX, 0x6D)
+    await host.write(TX, 0x92)
+    await host.write(CTRL, CTRL_ENABLE)
+    await ClockCycles(dut.clk, 40)
+    assert await spi_controller(dut, [0x2B, 0xD4], half=6) == [0x6D, 0x92]
+    assert await read_all(host, 2) == [0x2B, 0xD4]
+
 
 async def usb_capture(dut, count, timeout=30000):
     """Record `count` packets from D- level = uio[0], SE0 = uio[1], driver enable (active low) = uio[2]:
@@ -770,6 +792,13 @@ async def test_usb_token_tx_eop(dut):
             await host.write(TX, byte)
         check_usb_packet((await capture)[0], expected, 40)
 
+    tokens = [usb_token.token("IN", 0x7F, 0xF), usb_token.token("SETUP", 0x00, 0x0)]     # both queued at once
+    capture = cocotb.start_soon(usb_capture(dut, 2))
+    for byte in tokens[0][0] + tokens[1][0]:
+        await host.write(TX, byte)
+    for packet, (_, expected) in zip(await capture, tokens):
+        check_usb_packet(packet, expected, 40)
+
 
 @cocotb.test()
 async def test_usb_packet_tx(dut):
@@ -798,6 +827,13 @@ async def test_usb_packet_tx(dut):
             await host.write(TX, byte)
         check_usb_packet((await capture)[0], usb_packet.levels(pid, data), 40)
 
+    capture = cocotb.start_soon(usb_capture(dut, 2))            # two handshakes queued back to back
+    for pid in (usb_packet.ACK, usb_packet.NAK):
+        for byte in [0, usb_packet.reverse(usb_packet.SYNC), usb_packet.reverse(pid)]:
+            await host.write(TX, byte)
+    for packet, pid in zip(await capture, (usb_packet.ACK, usb_packet.NAK)):
+        check_usb_packet(packet, usb_packet.levels(pid), 40)
+
 
 @cocotb.test()
 async def test_can_error_frame(dut):
@@ -820,6 +856,12 @@ async def test_can_error_frame(dut):
         await drive_bits(dut, [0, 0, 1, 0] + [1] * 3 + [0] * flag_bits + [1] * 8, pin=0)
         assert await read_all(host, 1) == [1], f"error frame with {flag_bits} dominant bits"
 
+    # a delimiter cut short by a new flag does not count; only the flag followed by 8 recessive bits is reported
+    await drive_bits(dut, [0] * 6 + [1] * 6 + [0] * 6 + [1] * 10, pin=0)
+    assert await read_all(host, 1) == [1]
+    await drive_bits(dut, [0] * 6 + [1] * 8 + [0] * 6 + [1] * 8, pin=0)       # nothing between two error frames
+    assert await read_all(host, 2) == [1, 1]
+
     for other in (None, [1, 1, 1] + [0] * 6):       # alone, then with another node's flag overlapping ours
         dut.uio_in.value = 0xFF
         bus = cocotb.start_soon(can_bus(dut, other, 16 * 30))
@@ -829,6 +871,29 @@ async def test_can_error_frame(dut):
         assert log.count(0) == 16 * dominant and log[start_cycle:start_cycle + 16 * dominant] == [0] * (16 * dominant), \
             f"expected one dominant run of {dominant} bits, saw {log.count(0)} dominant clocks"
         assert await read_all(host, 1) == [2], "our own error frame"
+
+
+async def ws2812_pulses(dut, count):
+    """The lengths in clocks of the high and low pulses of `count` bits on uio[0] (the last low time is open ended)."""
+    result, length, last = [], 0, 0
+    for _ in range(200 * count + 8000):
+        await RisingEdge(dut.clk)
+        level = int(dut.uio_out.value) & 1
+        if level != last:
+            result.append(length)
+            length, last = 0, level
+            if len(result) == 2 * count:
+                return result[1:]                       # drop the idle time before the first pulse
+        length += 1
+    raise AssertionError(f"only {len(result)} edges")
+
+
+def ws2812_expected(data, tick):
+    result = []
+    for i, bit in enumerate((byte >> (7 - k)) & 1 for byte in data for k in range(8)):
+        low = 24 if bit else 48
+        result += [tick * (48 if bit else 24), tick * (low + (2 if i % 8 == 7 else 0))]     # 2 ticks to fetch a byte
+    return result[:-1]
 
 
 @cocotb.test()
@@ -842,29 +907,24 @@ async def test_ws2812_tx(dut):
     for byte in data:
         await host.write(TX, byte)
 
-    async def pulses(count):
-        result, length, last = [], 0, 0
-        for _ in range(8000):
-            await RisingEdge(dut.clk)
-            level = int(dut.uio_out.value) & 1
-            if level != last:
-                result.append(length)
-                length, last = 0, level
-                if len(result) == 2 * count:
-                    return result[1:]               # drop the idle time before the first pulse
-            length += 1
-        raise AssertionError(f"only {len(result)} edges")
-
-    capture = cocotb.start_soon(pulses(8 * len(data)))
+    capture = cocotb.start_soon(ws2812_pulses(dut, 8 * len(data)))
     await host.write(CTRL, CTRL_ENABLE)             # tick period 1 (reset value): a phase is 24 clocks
     got = await capture
-    expected = []
-    for i, bit in enumerate((byte >> (7 - k)) & 1 for byte in data for k in range(8)):
-        low = 24 if bit else 48
-        expected += [48 if bit else 24, low + (2 if i % 8 == 7 else 0)]
-    assert got == expected[:-1], f"pulse lengths differ at {[i for i, (a, b) in enumerate(zip(got, expected)) if a != b][:4]}"
+    assert got == ws2812_expected(data, 1), "pulse lengths differ"
     await ClockCycles(dut.clk, 500)
     assert int(dut.uio_oe.value) & 1 and not int(dut.uio_out.value) & 1, "the line idles low"
+
+    # a strip longer than the FIFO: the host refills while the bytes go out, and no gap appears. Ticks of 2 clocks here.
+    data = [(37 * i + 5) & 0xFF for i in range(30)]
+    await host.write(CTRL, 0)
+    await host.write(PER_LO, 2)
+    for byte in data[:6]:
+        await host.write(TX, byte)
+    capture = cocotb.start_soon(ws2812_pulses(dut, 8 * len(data)))
+    await host.write(CTRL, CTRL_ENABLE)
+    await send_when_empty(dut, host, data[6:], 6)
+    got = await capture
+    assert got == ws2812_expected(data, 2), "pulse lengths differ in the long strip"
 
 
 def driven_low(dut, bit):
@@ -878,6 +938,16 @@ async def send_all(dut, host, data):
         while int(await host.read(FIFO_STATUS)) & 2:
             await ClockCycles(dut.clk, 40)
         await host.write(TX, byte)
+
+
+async def send_when_empty(dut, host, data, block):
+    """Write bytes in groups of up to 8, each time the transmit FIFO has run empty. (This does not depend on the
+    FIFO's "full" flag.)"""
+    for i in range(0, len(data), block):
+        while not int(await host.read(FIFO_STATUS)) & 1:
+            await ClockCycles(dut.clk, 40)
+        for byte in data[i:i + block]:
+            await host.write(TX, byte)
 
 
 async def receive(dut, host, count):
@@ -901,6 +971,7 @@ class I2CDevice:
     def __init__(self, dut, address, stretch=0):
         self.dut, self.address, self.stretch = dut, address, stretch
         self.registers, self.pointer, self.events = {}, 0, []
+        self.size = 256                                 # writes to registers from here on are not acknowledged
 
     async def run(self):
         sda_out, hold, bit, shift, phase, first, acked = 1, 0, 0, 0, "idle", False, False
@@ -930,10 +1001,10 @@ class I2CDevice:
                         else:
                             phase = "idle"
                     elif phase == "write":
-                        sda_out = 0
+                        sda_out = 0 if first or self.pointer < self.size else 1
                         if first:
                             self.pointer, first = shift, False
-                        else:
+                        elif not sda_out:
                             self.registers[self.pointer] = shift
                             self.pointer += 1
                 elif phase != "idle" and bit == 9:
@@ -992,6 +1063,12 @@ async def test_i2c_master(dut):
     await ClockCycles(dut.clk, 100)
     assert device.events == ["S", "P"] and int(await host.read(STATUS)) & 1 == 0, "the bus is free again"
 
+    device.events, device.size = [], 0x21                   # one register left: the second data byte is refused
+    await send_all(dut, host, [1, 2, 0x90, 2, 0x20, 2, 0x5C, 2, 0x5D, 0])
+    assert [r & 1 for r in await receive(dut, host, 4)] == [0, 0, 0, 1], "the refused byte is reported"
+    await ClockCycles(dut.clk, 100)
+    assert device.registers.get(0x20) == 0x5C and 0x21 not in device.registers and device.events == ["S", "P"]
+
 
 @cocotb.test()
 async def test_onewire_master(dut):
@@ -1005,6 +1082,7 @@ async def test_onewire_master(dut):
     await host.write(PER_LO, 8)                     # the program's tick is 6 us: here 8 clocks stand for 6 us
     us = 8 / 6                                      # clocks per microsecond of the protocol
     present = [False]
+    presence = [30, 120]                            # the device's delay after a reset and its pulse length, in us
     answers = []                                    # the bit the device puts on the bus, per time slot (1: stays off)
     slots, resets, gaps = [], [], []
 
@@ -1024,7 +1102,7 @@ async def test_onewire_master(dut):
                 since_release = 0
                 if low > 400 * us:
                     resets.append(low)
-                    delay = int(30 * us) if present[0] else 0
+                    delay = int(presence[0] * us) if present[0] else 0
                 else:
                     slots.append(low)
                     if answers:
@@ -1033,7 +1111,7 @@ async def test_onewire_master(dut):
             if delay:
                 delay -= 1
                 if not delay:
-                    hold = int(120 * us)            # presence pulse
+                    hold = int(presence[1] * us)    # presence pulse
             was = master
             dut.uio_in.value = 0xFE | (master & (0 if hold else 1))
             hold = max(0, hold - 1)
@@ -1062,6 +1140,11 @@ async def test_onewire_master(dut):
     for low, bit in zip(slots, sent):
         assert (1 * us <= low < 15 * us) if bit else (60 * us <= low <= 120 * us), f"a {bit} was low for {low / us:.0f} us"
     assert all(gap >= 1 * us for gap in gaps[1:]), "recovery time between slots"
+
+    for presence[:] in ((15, 60), (60, 240)):       # the earliest and shortest, the latest and longest presence pulse
+        await send_all(dut, host, [0])
+        assert await receive(dut, host, 1) == [1], f"presence after {presence[0]} us for {presence[1]} us"
+        await ClockCycles(dut.clk, int(500 * us))
 
 
 @cocotb.test()
@@ -1101,6 +1184,20 @@ async def test_ps2_rx(dut):
     await ClockCycles(dut.clk, 300)
     await frame(0x29, 40)
     assert await read_all(host, 1) == [bit_reversed(0x29)]
+
+    for bits in (1, 9, 10):                         # after the start bit, before the parity bit, before the stop bit
+        await frame(0x5A, 40, bits=bits)
+        await ClockCycles(dut.clk, 300)
+        await frame(0x80 | bits, 40)
+        assert await read_all(host, 1) == [bit_reversed(0x80 | bits)], f"clock stopped after {bits} bits"
+
+    await frame(0x5A, 40, bits=5)
+    lines(1, 0)                                     # the clock is held low in mid-frame
+    await ClockCycles(dut.clk, 500)
+    lines(1, 1)
+    await ClockCycles(dut.clk, 300)
+    await frame(0x33, 40)
+    assert await read_all(host, 1) == [bit_reversed(0x33)], "clock held low"
 
 
 @cocotb.test()
@@ -1189,10 +1286,10 @@ async def test_dmx_tx(dut):
             samples.append(int(dut.uio_out.value) & 1)
         return samples
 
-    first, second = [0x00, 0xFF, 0x01, 0x80, 0x55], [0x00, 0x7E]
-    chunks = [0, 3] + first[:3] + [2] + first[3:] + [0, 2] + second
-    capturing = cocotb.start_soon(capture(2 * (176 + 16) * us + 7 * 11 * bit + 3000))
-    await send_all(dut, host, chunks)
+    first, second = [0x00, 0xFF, 0x01, 0x80, 0x55], [(29 * i) & 0xFF for i in range(30)]
+    chunks = [0, 3] + first[:3] + [2] + first[3:] + [0, 15] + second[:15] + [15] + second[15:]     # 15 is the most
+    capturing = cocotb.start_soon(capture(2 * (176 + 16) * us + 35 * 11 * bit + 12000))
+    await send_when_empty(dut, host, chunks, 8)
     wire = await capturing
 
     at = 0
@@ -1218,7 +1315,7 @@ async def test_dmx_tx(dut):
 
 @cocotb.test()
 async def test_nec_tx(dut):
-    """Engine 0 sends an NEC infrared frame: carrier shape, burst lengths and gaps, and the data decoded from them."""
+    """Engine 0 sends NEC infrared frames: carrier shape, burst lengths and gaps, and the data decoded from them."""
     host = await start(dut)
     await host.load_program(0, "nec_tx")
     await host.write(SEL, 0)
@@ -1227,10 +1324,6 @@ async def test_nec_tx(dut):
     await host.write(PIN_IN, 5)
     tick = 4
     await host.write(PER_LO, tick)
-    frame = [0x04, 0xFB, 0x08, 0xF7]                # address, ~address, command, ~command
-    for byte in frame:
-        await host.write(TX, byte)
-
     async def capture(count):
         rises, falls, last = [], [], 0
         for cycle in range(count):
@@ -1241,27 +1334,30 @@ async def test_nec_tx(dut):
                 last = level
         return rises, falls
 
-    capturing = cocotb.start_soon(capture(9000 * tick))
     await host.write(CTRL, CTRL_ENABLE)
-    rises, falls = await capturing
-    assert len(rises) == len(falls) and all(f - r == tick for r, f in zip(rises, falls)), "carrier high for one tick"
+    for frame in ([0x04, 0xFB, 0x08, 0xF7], [0x55, 0x01]):      # address, ~address, command, ~command; then 2 bytes
+        capturing = cocotb.start_soon(capture(9000 * tick))
+        for byte in frame:
+            await host.write(TX, byte)
+        rises, falls = await capturing
+        assert len(rises) == len(falls) and all(f - r == tick for r, f in zip(rises, falls)), "carrier high for one tick"
 
-    bursts = [[rises[0], rises[0], 0]]              # first rise, last rise, carrier cycles
-    for r in rises:
-        if r - bursts[-1][1] > 4 * tick:
-            bursts.append([r, r, 0])
-        else:
-            assert r - bursts[-1][1] in (0, 3 * tick), "carrier period of three ticks"
-        bursts[-1][1] = r
-        bursts[-1][2] += 1
-    cycles = [b[2] for b in bursts]
-    gaps = [(b[0] - a[1]) / tick - 3 for a, b in zip(bursts, bursts[1:])]         # ticks of silence after a burst
-    assert cycles == [352] + [22] * 33, cycles
-    assert 500 <= gaps[0] <= 525, f"leader gap of {gaps[0]} ticks"
-    bits = [1 if gap > 128 else 0 for gap in gaps[1:]]
-    for gap, b in zip(gaps[1:], bits):
-        assert abs(gap - (192 if b else 64)) <= 6, f"gap of {gap} ticks for a {b}"
-    assert [sum(bits[8 * i + j] << j for j in range(8)) for i in range(4)] == frame
+        bursts = [[rises[0], rises[0], 0]]              # first rise, last rise, carrier cycles
+        for r in rises:
+            if r - bursts[-1][1] > 4 * tick:
+                bursts.append([r, r, 0])
+            else:
+                assert r - bursts[-1][1] in (0, 3 * tick), "carrier period of three ticks"
+            bursts[-1][1] = r
+            bursts[-1][2] += 1
+        cycles = [b[2] for b in bursts]
+        gaps = [(b[0] - a[1]) / tick - 3 for a, b in zip(bursts, bursts[1:])]         # ticks of silence after a burst
+        assert cycles == [352] + [22] * (8 * len(frame) + 1), cycles
+        assert 500 <= gaps[0] <= 525, f"leader gap of {gaps[0]} ticks"
+        bits = [1 if gap > 128 else 0 for gap in gaps[1:]]
+        for gap, b in zip(gaps[1:], bits):
+            assert abs(gap - (192 if b else 64)) <= 6, f"gap of {gap} ticks for a {b}"
+        assert [sum(bits[8 * i + j] << j for j in range(8)) for i in range(len(frame))] == frame
 
 
 class TapDevice:
@@ -1334,7 +1430,104 @@ async def test_jtag_master(dut):
     assert device.ir == 0xF
     pattern = 0b1011001
     assert await shift(0x07, pattern) == (pattern << 1) & 0x7F, "bypass delays by one bit"
-    assert await shift(0x41, 1) == pattern >> 6, "a single last bit"
+    carry = pattern >> 6                                                  # the bit still in the bypass register
+    for n in range(1, 9):                                                 # every length of a shift command
+        data = 0xB5 & ((1 << n) - 1)
+        assert await shift(n, data) == ((data << 1) | carry) & ((1 << n) - 1), f"a shift of {n} bits"
+        carry = data >> (n - 1) & 1
+    assert await shift(0x41, 1) == carry, "a single last bit"
     await send_all(dut, host, [0x82, 0x01])
     await ClockCycles(dut.clk, 100)
     assert device.state == "idle"
+
+
+def usb_levels(bits, broken_stuff_bit=False):
+    """NRZI levels (starting from J) for logical bits, with stuffing; `broken_stuff_bit` sends a 1 instead of the 0."""
+    level, ones, levels = 1, 0, []
+    for b in bits:
+        ones = ones + 1 if b else 0
+        symbols = [b]
+        if ones == 6:
+            symbols.append(1 if broken_stuff_bit else 0)
+            ones = 0
+        for symbol in symbols:
+            level ^= 1 - symbol
+            levels.append(level)
+    return levels
+
+
+@cocotb.test()
+async def test_usb_token_rx_errors(dut):
+    """A token with a wrong bit fails the CRC, a missing stuff bit is flagged, and the next token is fine again, also
+    from a sender 6 % fast or slow. Status byte: bit 0 = CRC ok, bit 1 = stuffing error."""
+    host = await start(dut)
+    await host.load_program(1, "usb_ls_token_rx_eop")
+    await host.write(SEL, 1)
+    await host.write(PIN_IN, 12)                    # D-
+    await host.write(PIN_IN2, 13)                   # D+
+    await host.write(PER_LO, 2)
+
+    def lines(minus, plus):
+        dut.uio_in.value = 0xF9 | (minus << 1) | (plus << 2)
+
+    lines(1, 0)
+    await ClockCycles(dut.clk, 10)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI | CTRL_RESYNC)
+
+    async def send(levels, clocks_per_bit=16):
+        lines(1, 0)
+        await ClockCycles(dut.clk, 60)
+        for level in levels:
+            lines(level, 1 - level)
+            await ClockCycles(dut.clk, clocks_per_bit)
+        lines(0, 0)                                 # SE0
+        await ClockCycles(dut.clk, 2 * clocks_per_bit)
+        lines(1, 0)
+        await ClockCycles(dut.clk, 40)
+        return await read_all(host, 5)
+
+    usb_token.token("SETUP", 0x3F, 0x0)
+    good = usb_token.token.logical                  # exactly one stuff bit, with a 0 after it
+    wrong = list(good)
+    wrong[17] ^= 1                                  # one address bit
+    assert (await send(usb_levels(wrong)))[4] == 0x00, "a wrong bit must fail the CRC"
+    got = await send(usb_levels(good, broken_stuff_bit=True))
+    assert got[4] & 2, f"a missing stuff bit must be flagged: {[hex(v) for v in got]}"
+    expected = can_frame.pack_bytes(good)[:4] + [0x01]
+    assert await send(usb_levels(good)) == expected, "the error flags do not stick"
+    usb_token.token("SETUP", 0x00, 0x0)
+    expected = can_frame.pack_bytes(usb_token.token.logical)[:4] + [0x01]
+    for clocks_per_bit in (15, 17):
+        assert await send(usb_levels(usb_token.token.logical), clocks_per_bit) == expected, f"{clocks_per_bit} clocks/bit"
+
+
+@cocotb.test()
+async def test_can_rx_errors(dut):
+    """The variable-length CAN receiver: a wrong bit fails the CRC, a missing stuff bit is flagged, the next frame is fine
+    again, also from a sender 1.5 % fast or slow. Status byte: bit 0 = CRC ok, bit 1 = stuffing error."""
+    host = await start(dut)
+    await host.load_program(0, "can_frame_rx_var")
+    await host.write(SEL, 0)
+    await host.write(PIN_IN, 12)
+    await host.write(PER_LO, 8)                     # 64 clocks per bit
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
+    bits, wire = can_frame.frame(0x2A3, [0xF8, 0x11])
+    expected = can_frame.pack_bytes(bits[:16]) + [can_frame.pack_bytes(bits[11:19])[0], 0xF8, 0x11]
+
+    async def send(levels, clocks_per_bit=64):
+        driver = cocotb.start_soon(drive_bits(dut, levels, clocks_per_bit))
+        got = await receive(dut, host, len(expected) + 1)
+        await driver
+        return got
+
+    wrong = list(bits)
+    wrong[26] ^= 1                                  # a bit of the second data byte
+    assert (await send(stuffed(wrong)))[-1] == 0x00, "a wrong bit must fail the CRC"
+    at = len(stuffed(bits[:24])) - 1                # the stuff bit after the five ones at the start of the first data byte
+    assert wire[at - 5:at + 1] == [1] * 5 + [0]
+    broken = list(wire)
+    broken[at] = 1
+    assert (await send(broken))[-1] & 2, "a missing stuff bit must be flagged"
+    for clocks_per_bit in (64, 63, 65):
+        got = await send(wire, clocks_per_bit)
+        assert got == expected + [0x01], f"{clocks_per_bit} clocks/bit: got {[hex(v) for v in got]}"

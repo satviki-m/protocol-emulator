@@ -23,9 +23,12 @@ program can_error_frame
   state WREL  { dwell 0;
                 on in_high -> DH;  else -> WREL }
   state DH    { dwell 3; c0 = 7;
-                on in_low -> HALF;  else -> DEL }
+                on in_low -> NEW;   else -> DEL }
   state DEL   { dwell 7; c0--;
-                on in_low -> HALF;  on c0_zero -> REP;  else -> DEL }
+                on in_low -> NEW;   on c0_zero -> REP;  else -> DEL }
+  # a new flag before the 8 recessive bits are over: its first dominant bit is already seen at its middle
+  state NEW   { dwell 0; c0 = 5;
+                else -> COUNT }
   state REP   { dwell 0;
                 on c1_zero -> R1;  else -> R2 }
   state R1    { dwell 0; c0 = 1;
