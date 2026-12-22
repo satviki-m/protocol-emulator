@@ -37,7 +37,7 @@ jobs:
         run: sh formal/can_tx/run.sh sby
       - name: USB low-speed token receiver program proofs, with and without end of packet (and mutants)
         run: sh formal/usb_rx/run.sh sby
-      - name: USB low-speed token transmitter vs the Python model (bounded check, about 5 minutes)
+      - name: USB low-speed token transmitter vs the Python model, six tokens (bounded check, and a broken program)
         run: sh formal/usb_token/run.sh sby
       - name: Proofs fail on a broken program (mutation smoke test)
         run: |
