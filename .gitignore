@@ -13,9 +13,7 @@ test/results.xml
 test/gate_level_netlist.v
 
 # formal run outputs
-formal/**/e9_a*/
 formal/**/*.log
-formal/**/e9_a*.sby
 formal/uart_tx/table.vh
 formal/uart_tx/uart_tx/
 formal/uart_tx/uart_tx_cover/
@@ -34,7 +32,7 @@ formal/i2c_master/run.log
 formal/i2c_arb/table.vh
 formal/i2c_arb/invariants.vh
 formal/i2c_arb/i2c_arb_prove/
-formal/i2c_arb/i2c_arb_cover/
+formal/i2c_arb/i2c_arb_cover*/
 formal/i2c_arb/*.log
 formal/blocks/*.sby
 formal/blocks/stuff_can/
@@ -58,3 +56,11 @@ formal/can_rx/mutant.sm
 formal/can_tx/table.vh
 formal/can_tx/can_tx/
 formal/can_tx/mutant.sm
+formal/engine/*.sby
+formal/engine/prove_a*/
+formal/engine/cover/
+formal/engine/mutant*/
+formal/usb_rx/*.sby
+formal/usb_rx/*.vh
+formal/usb_rx/prove_*/
+formal/usb_rx/cover_*/

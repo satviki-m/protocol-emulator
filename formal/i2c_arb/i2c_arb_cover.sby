@@ -1,3 +1,8 @@
+[tasks]
+ack
+nack
+lost
+
 [options]
 mode cover
 depth 110
@@ -15,7 +20,12 @@ read_verilog -formal nrzi_decoder.v
 read_verilog -formal rx_pipeline.v
 read_verilog -formal engine_slice.v
 read_verilog -formal -DCOVER i2c_arb_proof.v
-prep -top i2c_arb_proof
+read_verilog -formal i2c_arb_cover.v
+ack:  chparam -set CMODE 0 i2c_arb_cover
+nack: chparam -set CMODE 1 i2c_arb_cover
+lost: chparam -set CMODE 2 i2c_arb_cover
+prep -flatten -top i2c_arb_cover
+opt -full
 
 [files]
 ../../src/engine_slice.v
@@ -27,5 +37,6 @@ prep -top i2c_arb_proof
 ../../src/nrzi_decoder.v
 ../../src/rx_pipeline.v
 i2c_arb_proof.v
+i2c_arb_cover.v
 table.vh
 invariants.vh
