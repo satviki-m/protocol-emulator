@@ -763,6 +763,10 @@ transmit FIFO when it reports empty, with at most 8 bytes (the long WS2812 and D
   TDO read back.
 * Not supported: TRST, SWD. Read bits arrive first-bit-on-top in the result byte.
 
+**RC servo** (`servo_tx.sm`)
+* Supported (**tested**): 1 to 2 ms pulses in 256 steps, one host byte per frame, about 58 frames a second.
+* Not supported: holding a position without the host, more than one servo per engine.
+
 ### How many peripherals at once
 
 The limit is **engines** (concurrent channels) and **pins**, not "devices":

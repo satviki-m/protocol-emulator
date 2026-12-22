@@ -226,6 +226,13 @@ for i in range(4):                            # after reset the data register is
 engine.send(bytes([0x82, 0x01]))              # back to Run-Test/Idle
 print("IDCODE", hex(idcode))
 """, ticks=4, rate=1000000, same={"pin_in2": "pin_line"}, master=True),
+    "servo_tx": _preset(
+        "Position an RC servo. Needs a 60 MHz chip clock.", {"pin_sck": "servo signal"},
+        """engine.start()
+for position in [128] * 50 + [255] * 50:      # about 58 frames a second: the middle, then one end
+    engine.send(bytes([position]))
+print("done")
+""", ticks=None, settings={"period": 117}),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),

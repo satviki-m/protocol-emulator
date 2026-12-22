@@ -1531,3 +1531,40 @@ async def test_can_rx_errors(dut):
     for clocks_per_bit in (64, 63, 65):
         got = await send(wire, clocks_per_bit)
         assert got == expected + [0x01], f"{clocks_per_bit} clocks/bit: got {[hex(v) for v in got]}"
+
+
+async def watch_uio(dut, on_change, clocks):
+    """Call on_change(clock number, pins) for the first clock and every clock on which the uio outputs changed."""
+    last = None
+    for cycle in range(clocks):
+        await RisingEdge(dut.clk)
+        pins = int(dut.uio_out.value)
+        if pins != last:
+            on_change(cycle, pins)
+            last = pins
+
+
+@cocotb.test()
+async def test_servo_tx(dut):
+    """Engine 0 makes servo pulses: each is exactly 521 + 2 x value ticks, with about 16 ms of low after it."""
+    host = await start(dut)
+    await host.load_program(0, "servo_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_SCK, 11)
+    tick = 1                                        # a short tick for the test (117 on the chip)
+    await host.write(PER_LO, tick)
+    await host.write(CTRL, CTRL_ENABLE)
+    values = [0x00, 0xFF, 0x5A, 0x0F, 0xF0]
+    edges = []
+
+    def edge(cycle, pins):
+        if pins & 1 != (edges[-1][1] if edges else 0):
+            edges.append((cycle, pins & 1))
+
+    watcher = cocotb.start_soon(watch_uio(dut, edge, 10000 * len(values) * tick))
+    await send_all(dut, host, values)
+    await watcher
+    highs = [(edges[i + 1][0] - edges[i][0]) / tick for i in range(0, len(edges), 2)]
+    lows = [(edges[i + 1][0] - edges[i][0]) / tick for i in range(1, len(edges) - 1, 2)]
+    assert highs == [521 + 2 * v for v in values], highs
+    assert all(8100 <= low <= 8300 for low in lows), lows
