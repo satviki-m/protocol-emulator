@@ -84,7 +84,7 @@ module autodetect (
   wire [3:0] found_length;
   wire [3:0] watch_index = frame_length - 4'd7;
   detect_measure measure (
-      .clk(clk), .clear(state == S_CLEAR), .run(state == S_LISTEN), .a(a), .b(b), .decide(decide),
+      .clk(clk), .clear(state == S_CLEAR || !rst_n), .run(state == S_LISTEN), .a(a), .b(b), .decide(decide),
       .watch_start(watch_start), .watch(state == S_RUN), .judge(judge), .kind(kind), .watch_frame(watch_index[2:0]),
       .confirmed(confirmed), .line_idle(line_idle),
       .clocked(clocked), .clock_is_b(clock_is_b), .idle_a(idle_a), .idle_b(idle_b),

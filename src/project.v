@@ -86,12 +86,21 @@ module tt_um_protocol_emulator (
       .frame_length(auto_frame));
 
   // the only way out for the two observed pins while the detector is on
+  wire [1:0] gate_oe;
   tx_gate gate (
       .clk(clk), .rst_n(rst_n), .enable_pin(ui_in[5]), .auto_on(auto_on), .tx_pads(tx_pads),
       .confirmed(auto_confirmed), .ready(auto_ready), .eng_oe(matrix_uio_oe[1:0]), .eng_out(matrix_uio_out[1:0]),
-      .pad_oe(uio_oe[1:0]), .pad_out(uio_out[1:0]), .request(tx_request), .allowed(auto_allowed));
-  assign uio_oe[7:2]  = matrix_uio_oe[7:2];
+      .pad_oe(gate_oe), .pad_out(uio_out[1:0]), .request(tx_request), .allowed(auto_allowed));
+  // No pad is driven while reset is held, also before the first clock edge, when the registers hold anything.
+  assign uio_oe       = {8{rst_n}} & {matrix_uio_oe[7:2], gate_oe};
   assign uio_out[7:2] = matrix_uio_out[7:2];
+
+  // A read of RX_DATA pops only if there was a byte when its value was taken, one clock earlier: otherwise a byte that
+  // arrives in between is popped although the host was given 0.
+  reg [N-1:0] rx_had;
+  integer     k;
+  always @(posedge clk)
+    for (k = 0; k < N; k = k + 1) rx_had[k] <= !fifo_flags[k*5+2];
 
   // ---- engines ----
   wire [N*2-1:0] eng_in;                          // two input values per engine
@@ -108,7 +117,7 @@ module tt_um_protocol_emulator (
           .pulse_long(pulse_long[e*8 +: 8]), .pulse_timeout(pulse_timeout[e*8 +: 8]), .pulse_rx(pulse_rx[e]),
           .tbl_we(tbl_we[e]), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
           .tx_push(tx_push[e] || (e == 1 && auto_move)), .tx_byte((e == 1 && auto_move) ? auto_byte : tx_byte),
-          .rx_pop(rx_pop[e] || (e == 0 && (auto_move || auto_take))), .fifo_clear(fifo_clear[e]), .irq_level(irq_level[e*4 +: 4]), .rx_irq(rx_irq[e]),
+          .rx_pop((rx_pop[e] && rx_had[e]) || (e == 0 && (auto_move || auto_take))), .fifo_clear(fifo_clear[e]), .irq_level(irq_level[e*4 +: 4]), .rx_irq(rx_irq[e]),
           .busy(busy[e]), .rx_head(rx_head[e*8 +: 8]), .fifo_flags(fifo_flags[e*5 +: 5]),
           .pin_in(eng_in[e*2]), .pin_in2(eng_in[e*2+1]), .line(eng_line[e]), .sck(eng_sck[e]), .cs_n(eng_cs_n[e]));
     end
