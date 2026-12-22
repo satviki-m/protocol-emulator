@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compile programs/i2c_master_arb.sm, generate (branching) invariants, prove against the spec monitor, cover both paths.
+# Compile programs/i2c_master_arb.sm, generate (branching) invariants, prove against the spec monitor, cover ACK, NACK and lost arbitration.
 set -e
 cd "$(dirname "$0")"
 python ../../sw/compiler/smc.py ../../programs/i2c_master_arb.sm table.vh

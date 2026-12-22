@@ -18,7 +18,9 @@
 // Environment: no clock stretching; the other master only pulls SDA low inside k in [4,76).
 `default_nettype none
 `include "table.vh"
-module i2c_arb_proof (
+module i2c_arb_proof #(
+    parameter CMODE = 0             // cover runs only, the scripted bus: 0 target ACKs, 1 NACKs, 2 the other master wins bit 2
+) (
     input wire       clk,
     input wire       rst_n,
     input wire       tick,
@@ -31,7 +33,8 @@ module i2c_arb_proof (
   wire [ABITS-1:0] state;
   wire [3:0] c0;
   wire [4:0] dw;
-  wire sda = line & slv_sda;                      // wired-AND bus
+  wire bus_other;                                 // what the rest of the bus drives (see the end of the module)
+  wire sda = line & bus_other;                    // wired-AND bus
 
   engine_slice #(.ABITS(ABITS)) dut (.clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE), .stuff_en(1'b0), .nrzi_en(1'b0), .resync_en(1'b0), .stuff_limit(4'd5), .stuff_only_ones(1'b0), .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0),
       .tx_valid(tx_valid), .tx_data(tx_data), .miso(sda), .miso2(1'b1),
@@ -103,7 +106,7 @@ module i2c_arb_proof (
     if (first) assume (!rst_n);
     if (!first && rst_n && pv && !pp) assume (tx_valid && tx_data == pd);
     // the other master only drives SDA low inside the data/ACK window
-    if (!first) assume (slv_sda || (active && k >= 7'd4 && k < 7'd76));
+    if (!first) assume (bus_other || (active && k >= 7'd4 && k < 7'd76));
   end
 
   always @* if (!first) begin
@@ -123,23 +126,26 @@ module i2c_arb_proof (
     if (active && k >= (lost ? kL : 7'd76)) assert (pushed);       // completeness: the result is always handed to the host
   end
 
+`ifndef COVER
+  assign bus_other = slv_sda;                     // free: any target / second master inside the window assumed above
+
   // Inductive-strengthening invariants: GENERATED from the compiled table (sw/compiler/invgen.py).
   `include "invariants.vh"
   always @* assert (FRAME == 92);
-
-`ifdef COVER
-  (* anyconst *) reg [1:0] cmode;
-  // Non-vacuity: ACK, NACK and a lost arbitration are all reachable, ticks every cycle, byte 0xA5.
-  always @* begin
-    assume (tick); assume (tx_valid); assume (tx_data == 8'hA5);
-    // scripted other master (keeps the search small): ACK in the ACK slot / nothing (NACK) / pulls SDA low in bit 2
-    assume (slv_sda == ((cmode == 2'd0) ? !(k >= 7'd68 && k < 7'd76 && active) :
-                        (cmode == 2'd1) ? 1'b1 : !(k >= 7'd20 && k < 7'd28 && active)));
-    assume (cmode != 2'd3);
-    if (!first) assume (rst_n);
-  end
-  always @* if (!first) cover (active && k == 7'd91 && tick && byte_q == 8'hA5 && ack && !lost);
-  always @* if (!first) cover (active && k == 7'd87 && tick && byte_q == 8'hA5 && !ack && !lost);
-  always @* if (!first) cover (active && lost && lidx == 3'd2 && k == kL + 7'd3 && tick && byte_q == 8'hA5);
+`else
+  // Non-vacuity: ACK, NACK and a lost arbitration are all reachable with byte 0xA5 and a tick every cycle. The bus is
+  // scripted and i2c_arb_cover.v ties every other input to a constant, so the solver only has to run the design.
+  assign bus_other = (CMODE == 0) ? !(active && k >= 7'd68 && k < 7'd76) :    // ACK in the ACK slot
+                     (CMODE == 1) ? 1'b1 :                                    // nothing: NACK
+                                    !(active && k >= 7'd20 && k < 7'd28);     // pulls SDA low in bit 2
+  generate
+    if (CMODE == 0) begin : c_ack
+      always @* if (!first) cover (active && k == 7'd91 && tick && byte_q == 8'hA5 && ack && !lost);
+    end else if (CMODE == 1) begin : c_nack
+      always @* if (!first) cover (active && k == 7'd87 && tick && byte_q == 8'hA5 && !ack && !lost);
+    end else begin : c_lost
+      always @* if (!first) cover (active && lost && lidx == 3'd2 && k == kL + 7'd3 && tick && byte_q == 8'hA5);
+    end
+  endgenerate
 `endif
 endmodule
