@@ -802,7 +802,7 @@ The details of the wiring and of the host bytes are in each file's header.
 * Not supported: reading on its own (the host asks each time); longer than 8 chips needs the host to read while it runs.
 
 **SK6812 LED strip** (`sk6812_tx.sm`)
-* Supported (**tested**): 0.3 us / 0.6 us high pulses, 0.9 us bit, RGB or RGBW.
+* Supported (**tested**): 0.3 us / 0.6 us high pulses with 0.83 us / 0.53 us low, RGB or RGBW.
 * Not supported: WS2811 at 400 kHz (needs its own dwell times; not written).
 
 **LIN master** (`lin_tx.sm`)
