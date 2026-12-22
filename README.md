@@ -516,11 +516,13 @@ them (**tested**). Table memory, host SPI, registers and the pin matrix are
 | `spi_master_mode0` | Mode 0 framing, MOSI data, received byte equals sampled MISO | **proved** |
 | `i2c_master_write1` | Start, data, ACK/NACK, stop for every byte and target response inside the ACK slot; no clock stretching | **proved** |
 | `i2c_master_arb` | The same, plus release of the bus on lost arbitration | **proved** |
+| `uart_rx` | For any waveform: glitch rejection, sample instants, byte delivered (bit-reversed) only with a high stop bit, framing-error flag | **proved** |
+| `spi_peripheral_mode0` | Both directions against a mode 0 controller with SCK levels of 4 ticks or more and replies queued 8 ticks ahead; whole bytes only (no chip select) | **proved** |
 | `can_frame_tx` | Every bit from start of frame to the last CRC bit, stuff bits, arbitration, result byte | **proved** |
 | `can_frame_rx_var` | After which data bit each byte is delivered, for any waveform and length | **proved** |
 | `usb_ls_token_rx`, `usb_ls_token_rx_eop` | After which data bit each byte is delivered, its contents, the CRC-5 and stuff status, for any waveform; the `_eop` program reports status only after SE0 | **proved** |
 | `usb_ls_token_tx` | Line levels equal the Python model's for six tokens covering every place a stuff bit can fall | **tested** |
-| `can_frame_rx`, `flag_watch` | Behaviour in the cocotb suite | **tested** |
+| `can_frame_rx`, `flag_watch`, `can_error_frame`, `usb_ls_packet_tx`, `usb_ls_token_tx_eop`, `ws2812_tx` | Behaviour in the cocotb suite | **tested** |
 
 The receive proofs say what is delivered for whatever arrives. That the sampling
 points sit inside each bit of a real waveform, including a sender off by a few
@@ -529,7 +531,7 @@ end of packet, takes the following SE0 as a new packet and delivers extra bytes;
 use `usb_ls_token_rx_eop`.
 
 **Vacuity and mutation checks.** UART, SPI and I2C have cover traces showing that
-whole frames are reachable. The engine, CAN, USB receive and USB transmit jobs
+whole frames are reachable. The engine, UART receive, SPI peripheral, CAN, USB receive and USB transmit jobs
 rebuild deliberately broken engines or programs on every run and fail if one
 passes; CI does the same for one broken I2C program. The other mutation results
 quoted in section 11 were run by hand once.
@@ -571,9 +573,9 @@ time; if they do not, the engine is simplified until they do.
 
 | Protocol | Tier | Blocks used | Engines | Pins | Proof | Sim vs independent peer |
 |----------|------|-------------|---------|------|-------|-------------------------|
-| UART (TX, RX) | Must | shifter, resync | 1 each | 1 each | TX proved | TX tested |
+| UART (TX, RX) | Must | shifter, resync | 1 each | 1 each | TX and RX proved | tested |
 | SPI controller (0-3) | Must | shifter | 1 | 3 + CS per device | mode 0 proved | mode 0 tested |
-| SPI target | Should | shifter, resync | 1 | 4 | planned | planned |
+| SPI target | Should | shifter, resync | 1 | 4 | mode 0 proved (no chip select) | mode 0 tested |
 | I2C controller | Must | shifter, resync, arb | 1 | 2 | write proved | tested |
 | I2C target | Should | shifter, resync | 1 | 2 | planned | planned |
 | CAN | Should | stuffer, CRC, resync, arb | 1 | 2 | TX, variable RX proved | tested |
@@ -584,23 +586,24 @@ time; if they do not, the engine is simplified until they do.
 
 ### Programs added after the first set
 
-Each is a file in `programs/` with a cocotb test in `test/test.py`. None of them has a formal program proof yet.
+Each is a file in `programs/` with a cocotb test in `test/test.py` (**tested**). UART receive and the SPI peripheral also
+have a program proof (**proved**, section 9.4); the others have none.
 The details of the wiring and of the host bytes are in each file's header.
 
 **UART receive** (`uart_rx.sm`)
-* Supported: 8N1, 8 ticks per bit, back-to-back frames, sender about 3 % fast or slow, short start glitches ignored.
+* Supported (**tested**; the sampling instants and delivery are **proved**): 8N1, 8 ticks per bit, back-to-back frames, sender about 3 % fast or slow, short start glitches ignored.
   A bad stop bit drops the byte and pulls the `line` pin low until the next good start bit.
 * Not supported: parity, other word lengths, more than one sample per bit, an error report in the receive FIFO. Bytes
   arrive bit-reversed.
 
 **SPI peripheral** (`spi_peripheral_mode0.sm`)
-* Supported: mode 0, 8 bits MSB first, full duplex (reply bytes from the transmit FIFO, 0x00 when empty), SCK half
+* Supported (**proved**): mode 0, 8 bits MSB first, full duplex (reply bytes from the transmit FIFO, 0x00 when empty), SCK half
   period of 4 ticks or more.
 * Not supported: **chip select** (an engine has only two inputs, so bytes are framed by counting SCK pulses and MISO is
   never released), modes 1 to 3.
 
 **USB low-speed transmit** (`usb_ls_packet_tx.sm`, `usb_ls_token_tx_eop.sm`)
-* Supported: DATA packets with 0 to 8 bytes (CRC16, bit stuffing) and handshakes in one program; tokens (CRC5) in the
+* Supported (**tested**): DATA packets with 0 to 8 bytes (CRC16, bit stuffing) and handshakes in one program; tokens (CRC5) in the
   other; both end with SE0 SE0 J. CRC16 needs the engine's CRC registers set by the host.
 * Outputs are the D- level, an SE0 flag and a driver enable. Two differential pins need a transceiver with a force-SE0
   input or two gates: the chip cannot drive the complement of an NRZI line by itself.
@@ -608,14 +611,14 @@ The details of the wiring and of the host bytes are in each file's header.
   program means disabling the engine, so tokens and data packets are not available at the same time on one engine.
 
 **CAN error frames** (`can_error_frame.sm`)
-* Supported: reports a 6-bit dominant flag followed by an 8-bit recessive delimiter; sends an active error flag when
+* Supported (**tested**): reports a 6-bit dominant flag followed by an 8-bit recessive delimiter; sends an active error flag when
   the host writes a byte. Can share the bus with a receiver or transmitter on the other engine.
 * Not supported: raising a flag on a stuff, CRC, form or bit error (the programs have no condition for those, and the
   host is too slow to do it in time), error counters, error-passive and bus-off states. Overload frames look like error
   frames.
 
 **WS2812 LED strip** (`ws2812_tx.sm`)
-* Supported: 0.4 us / 0.8 us high pulses with a 1.2 us bit at 60 MHz, any number of bytes as long as the host keeps the
+* Supported (**tested**): 0.4 us / 0.8 us high pulses with a 1.2 us bit at 60 MHz, any number of bytes as long as the host keeps the
   transmit FIFO fed.
 * Not supported: timing of the latch gap (the host waits), RGBW-specific handling (it is just bytes), reading back.
 
