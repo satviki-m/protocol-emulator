@@ -306,6 +306,35 @@ print("done")
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),
+    "servo_rx": _preset(
+        "Measure servo or PWM input pulses, one byte per pulse in units of 8 us.", {"pin_in": "signal"},
+        """engine.start()
+for _ in range(50):
+    pulse = engine.read(1, timeout_ms=100)
+    if pulse:
+        print(pulse[0] * 8, "us")
+""", ticks=None, settings={"period": 480}),
+    "nec_rx": _preset(
+        "Receive an NEC infrared remote control through a receiver module.", {"pin_in": "receiver output"},
+        """engine.start()
+frame = []
+for byte in engine.read(20, timeout_ms=10000):
+    if byte == 8 and len(frame) in (0, 4):
+        print("received", frame if frame else "repeat")
+        frame = []
+    else:
+        frame.append(sum((byte >> i & 1) << (7 - i) for i in range(8)))      # NEC sends LSB first
+""", ticks=None, settings={"period": 2100, "pulse_long": 32, "pulse_timeout": 150, "pulse_rx": 1}),
+    "dht_rx": _preset(
+        "Read a DHT11 or DHT22 temperature and humidity sensor. Needs a pull-up on the data wire.", {"pin_line": "data"},
+        """engine.start()
+engine.send(b"\\x00")
+r = engine.read(5, timeout_ms=100)
+if len(r) == 5 and sum(r[:4]) & 0xFF == r[4]:
+    print("raw humidity", list(r[:2]), "temperature", list(r[2:4]))
+else:
+    print("no answer or bad checksum", list(r))
+""", ticks=None, settings={"period": 240, "open_drain": 1, "pulse_long": 12, "pulse_timeout": 50, "pulse_rx": 1}, same={"pin_in": "pin_line"}),
 }
 
 # for a program of your own

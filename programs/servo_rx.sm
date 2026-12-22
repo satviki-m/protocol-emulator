@@ -1,0 +1,17 @@
+# SERVO / PWM INPUT: measures the width of every high pulse on input pin 1 (idle low) with the pulse timer, one result
+# byte per pulse, in ticks. At 60 MHz a tick period of 480 gives 8 us ticks, so a servo pulse of 1 to 2 ms reads 125 to
+# 250. Widths stop at 255. Accurate to one tick.
+# A pulse or the low time after it must be at least 3 ticks. Nothing is driven; no register needs setting. The pulse the
+# line is in the middle of when the engine starts is ignored.
+program servo_rx
+  state SYNC { dwell 0;
+               on in_low -> LOW;  else -> SYNC }
+  state LOW  { dwell 0;
+               on in_high -> HIGH;  else -> LOW }
+  state HIGH { dwell 0;
+               on in_low -> END;  else -> HIGH }
+  # one tick between the falling edge and the push, so that the timer has saved the width
+  state END  { dwell 0;
+               else -> PUSH }
+  state PUSH { dwell 0; push_time;
+               else -> LOW }

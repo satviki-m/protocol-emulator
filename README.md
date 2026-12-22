@@ -820,6 +820,24 @@ The details of the wiring and of the host bytes are in each file's header.
 * Not supported: 24 or 32-bit slots (most MEMS microphones ask for 64 clocks a frame), slave mode, a gap-free bit clock
   (2 extra ticks at each byte). Overrun loses the frame alignment.
 
+The next three use the pulse-width timer. The host library sets its registers from the settings `pulse_long`,
+`pulse_timeout` and `pulse_rx` (the presets carry the values).
+
+**Servo / PWM input** (`servo_rx.sm`)
+* Supported (**tested**): the width of every high pulse, one byte each, in ticks (8 us: a 1 to 2 ms servo pulse reads 125
+  to 250), up to 255.
+* Not supported: the period or duty cycle of a signal (only high times), pulses under 3 ticks, widths over 255 ticks.
+
+**NEC infrared receive** (`nec_rx.sm`)
+* Supported (**tested**, timing 15 % off either way): NEC frames from a receiver module, repeat codes, short noise bursts
+  ignored, a damaged length reported.
+* Not supported: other remote-control codes (RC5, Sony), checking the inverted bytes (the host does that).
+
+**DHT11 / DHT22 temperature and humidity** (`dht_rx.sm`)
+* Supported (**tested** against a model sensor): the 20 ms start signal, the 40 bits, no answer or a cut-off answer
+  reported by a short result.
+* Not supported: checking the checksum (the host does that), waiting out the sensor's 1 to 2 s between readings.
+
 ### How many peripherals at once
 
 The limit is **engines** (concurrent channels) and **pins**, not "devices":

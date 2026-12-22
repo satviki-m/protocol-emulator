@@ -1,0 +1,31 @@
+# NEC INFRARED remote-control RECEIVER. Input pin 1 = the output of an IR receiver module (demodulated: idle high, low
+# during a burst). The data is in the length of the gap after each burst, which the pulse timer measures.
+# Registers: tick period 2100 (35 us at 60 MHz), PULSE_LONG = 32 (1.1 ms), PULSE_TIMEOUT = 150 (5.25 ms),
+# MODE = 1 (`sample` takes "was the last pulse long?").
+# Result bytes: the data, one byte per 8 bits, the first bit received in bit 7 (NEC sends LSB first, so reverse the bits
+# of each byte), then a marker byte: 8 if the frame was whole bytes. A normal frame gives 4 bytes (address, ~address,
+# command, ~command) and the marker; a repeat code gives only the marker. Any other marker means a damaged frame.
+# A first burst shorter than PULSE_LONG is noise and is ignored. The 4.5 ms gap after the leader is not checked.
+# Nothing is driven.
+program nec_rx
+  state IDLE   { dwell 0;
+                 on in_low -> LEADM;  else -> IDLE }
+  state LEADM  { dwell 0;
+                 on in_high -> CHECK;  else -> LEADM }
+  state CHECK  { dwell 0;
+                 on long_pulse -> LSPACE;  else -> IDLE }
+  state LSPACE { dwell 0; c0 = 8;
+                 on in_low -> MARK;  on timeout -> IDLE;  else -> LSPACE }
+  state MARK   { dwell 0;
+                 on in_high -> SPACE;  on timeout -> IDLE;  else -> MARK }
+  # the next burst ends the bit; the line staying high ends the frame
+  state SPACE  { dwell 0;
+                 on in_low -> MEAS;  on timeout -> END;  else -> SPACE }
+  state MEAS   { dwell 0;
+                 else -> BIT }
+  state BIT    { dwell 0; sample; c0--;
+                 on c0_zero -> BYTE;  else -> MARK }
+  state BYTE   { dwell 0; push; c0 = 8;
+                 else -> MARK }
+  state END    { dwell 0; push_c0;
+                 else -> IDLE }

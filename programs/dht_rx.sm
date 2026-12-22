@@ -1,0 +1,43 @@
+# DHT11 / DHT22 (AM2302) temperature and humidity sensor. One open-drain data wire with a pull-up: `line` and input pin 1
+# on the same pin. Each byte the host queues (any value) starts one reading.
+# Registers: tick period 240 (4 us at 60 MHz), PULSE_LONG = 12 (48 us), PULSE_TIMEOUT = 50 (200 us), MODE = 1 (`sample`
+# takes "was the last pulse long?"), open drain.
+# The engine holds the wire low for 20 ms, releases it and reads the 40 bits (a high pulse of 26 us is a 0, of 70 us a 1).
+# Result: 5 bytes, MSB first: humidity (2), temperature (2), checksum (the low byte of the sum of the four). Fewer than 5
+# bytes means the sensor did not answer or stopped. In that case the last byte is not data: it is the number of bits the
+# byte in progress still lacked (1 to 8). The host checks the checksum.
+# The sensor needs 1 s (DHT11) or 2 s (DHT22) between readings; the host waits.
+program dht_rx
+  state IDLE  { dwell 0; pins line=1;
+                on tx_nonempty -> START;  else -> IDLE }
+  # the 20 ms start signal: 10 x 16 passes of 32 ticks
+  state START { dwell 0; pull; pins line=0; c1 = 10;
+                else -> OUTER }
+  state OUTER { dwell 0; c0 = 0;
+                else -> HOLD }
+  state HOLD  { dwell 31; c0--;
+                on c0_zero -> NEXT;  else -> HOLD }
+  state NEXT  { dwell 0; c1--;
+                on c1_zero -> REL;  else -> OUTER }
+  # release. The sensor answers with 80 us low, 80 us high, then the bits. (The short wait lets the rising edge of the
+  # release restart the timer before the first timeout check.)
+  state REL   { dwell 3; pins line=1; c1 = 5;
+                else -> ACKL }
+  state ACKL  { dwell 0; c0 = 8;
+                on in_low -> ACKH;  on timeout -> FAIL;  else -> ACKL }
+  state ACKH  { dwell 0;
+                on in_high -> ACKE;  on timeout -> FAIL;  else -> ACKH }
+  state ACKE  { dwell 0;
+                on in_low -> BL;  on timeout -> FAIL;  else -> ACKE }
+  state BL    { dwell 0;
+                on in_high -> BH;  on timeout -> FAIL;  else -> BL }
+  state BH    { dwell 0;
+                on in_low -> MEAS;  on timeout -> FAIL;  else -> BH }
+  state MEAS  { dwell 0;
+                else -> BIT }
+  state BIT   { dwell 0; sample; c0--;
+                on c0_zero -> BYTE;  else -> BL }
+  state BYTE  { dwell 0; push; c0 = 8; c1--;
+                on c1_zero -> IDLE;  else -> BL }
+  state FAIL  { dwell 0; push_c0;
+                else -> IDLE }

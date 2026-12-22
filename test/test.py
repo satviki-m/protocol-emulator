@@ -1926,3 +1926,123 @@ async def test_i2s_rx(dut):
     got = await receive(dut, host, 2 * len(samples))
     await host.write(CTRL, 0)
     assert [got[i] << 8 | got[i + 1] for i in range(0, len(got), 2)] == samples, [hex(v) for v in got]
+
+
+PULSE_LONG, PULSE_TIMEOUT, MODE = 0x22, 0x23, 0x24
+
+
+async def pulse_engine(host, name, long_from=255, timeout=255, sample_long=0, ctrl=0, line=31):
+    """Engine 0 running `name` with 4 clocks per tick, input 1 = uio[1] and the pulse timer set up."""
+    await host.load_program(0, name)
+    await host.write(SEL, 0)
+    await host.write(PIN_IN, 12)                    # uio[1]
+    await host.write(PIN_LINE, line)
+    await host.write(PER_LO, 4)
+    await host.write(PULSE_LONG, long_from)
+    await host.write(PULSE_TIMEOUT, timeout)
+    await host.write(MODE, sample_long)
+    await host.write(CTRL, ctrl | CTRL_ENABLE)
+
+
+async def hold(dut, level, ticks):
+    """Drive uio[1] to `level` for `ticks` ticks of 4 clocks."""
+    dut.uio_in.value = 0xFD | level << 1
+    await ClockCycles(dut.clk, 4 * ticks)
+
+
+@cocotb.test()
+async def test_servo_rx(dut):
+    """Engine 0 measures high pulses of 3 to 300 ticks: one byte each, within a tick, stopping at 255."""
+    host = await start(dut)
+    dut.uio_in.value = 0xFD                         # idle low
+    await pulse_engine(host, "servo_rx")
+    await hold(dut, 0, 20)
+    for width in (3, 4, 10, 125, 187, 250, 300):
+        await hold(dut, 1, width)
+        await hold(dut, 0, 30)
+        got = await receive(dut, host, 1)
+        assert abs(got[0] - min(width, 255)) <= 1, f"a pulse of {width} ticks read as {got[0]}"
+    assert int(await host.read(FIFO_STATUS)) & 4, "one byte per pulse"
+
+
+@cocotb.test()
+async def test_nec_rx(dut):
+    """Engine 0 decodes NEC frames with timing 15 % off either way, a repeat code, noise and a frame cut short."""
+    host = await start(dut)
+    await pulse_engine(host, "nec_rx", long_from=32, timeout=150, sample_long=1)
+
+    async def burst(mark, space, scale):
+        await hold(dut, 0, int(mark * scale))
+        await hold(dut, 1, int(space * scale))
+
+    async def frame(data, scale=1.0, leader_space=128):
+        await burst(257, leader_space, scale)
+        for byte in data:
+            for i in range(8):
+                await burst(16, 48 if byte >> i & 1 else 16, scale)
+        await burst(16, 200, scale)                 # the final burst, then idle
+
+    await hold(dut, 1, 50)
+    for scale in (1.0, 0.85, 1.15):
+        data = [0x04, 0xFB, 0x5A, 0xA5]
+        await frame(data, scale)
+        got = await receive(dut, host, 5)
+        assert got == [bit_reversed(v) for v in data] + [8], f"timing x{scale}: {[hex(v) for v in got]}"
+    await frame([], leader_space=64)                # repeat code
+    assert await receive(dut, host, 1) == [8]
+    await burst(10, 200, 1.0)                       # noise: a short first burst
+    assert int(await host.read(FIFO_STATUS)) & 4, "noise gave a result"
+    await burst(257, 128, 1.0)                      # three bits, then nothing
+    for _ in range(3):
+        await burst(16, 16, 1.0)
+    await burst(16, 200, 1.0)
+    assert await receive(dut, host, 1) == [5]
+    await frame([0x81])
+    assert await receive(dut, host, 2) == [0x81, 8], "good again"
+
+
+async def dht_sensor(dut, data, bits=40):
+    """A DHT sensor on uio[1] (the engine drives it open drain): wait for the start signal, answer with `bits` bits of
+    `data`. Returns the length of the start signal in clocks."""
+    def driven_low():
+        return int(dut.uio_oe.value) >> 1 & 1
+    while not driven_low():
+        await RisingEdge(dut.clk)
+    low = 0
+    while driven_low():
+        dut.uio_in.value = 0xFD                     # the wire is low while the engine pulls it
+        await RisingEdge(dut.clk)
+        low += 1
+    await hold(dut, 1, 8)
+    await hold(dut, 0, 20)
+    await hold(dut, 1, 20)
+    for i in range(bits):
+        await hold(dut, 0, 12)
+        await hold(dut, 1, 17 if data[i // 8] >> (7 - i % 8) & 1 else 7)
+    await hold(dut, 0, 12)
+    dut.uio_in.value = 0xFF
+    return low
+
+
+@cocotb.test()
+async def test_dht_rx(dut):
+    """Engine 0 reads a DHT sensor twice, then finds no sensor, then one that stops after 12 bits."""
+    host = await start(dut)
+    await pulse_engine(host, "dht_rx", long_from=12, timeout=50, sample_long=1, ctrl=CTRL_OPEN_DRAIN, line=12)
+    for data in ([0x02, 0x8C, 0x01, 0x5F, 0xEE], [0xFF, 0x00, 0xAA, 0x55, 0xFE]):
+        sensor = cocotb.start_soon(dht_sensor(dut, data))
+        await host.write(TX, 0)
+        low = await sensor
+        assert low >= 4 * 4500, f"start signal of only {low} clocks"        # 18 ms of 4 us ticks
+        assert await receive(dut, host, 5) == data
+
+    await host.write(TX, 0)                         # nothing answers
+    await ClockCycles(dut.clk, 4 * 5500)
+    assert await receive(dut, host, 1) == [8]
+    assert int(await host.read(FIFO_STATUS)) & 4
+
+    sensor = cocotb.start_soon(dht_sensor(dut, [0x37, 0xC0, 0, 0, 0], bits=12))
+    await host.write(TX, 0)
+    await sensor
+    await ClockCycles(dut.clk, 400)
+    assert await receive(dut, host, 2) == [0x37, 4], "one whole byte, then 4 bits still missing"
