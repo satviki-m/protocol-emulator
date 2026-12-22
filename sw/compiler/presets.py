@@ -115,7 +115,7 @@ start = time.ticks_ms()
 while time.ticks_diff(time.ticks_ms(), start) < 10000:
     data = engine.read_available()
     if data:                                        # each byte arrives bit-reversed
-        print("received", bytes(int("{:08b}".format(b)[::-1], 2) for b in data))
+        print("received", bytes(sum((b >> i & 1) << (7 - i) for i in range(8)) for b in data))
 if engine.status()["rx_overflow"]:
     print("some bytes were lost: the 8-byte receive FIFO filled up")
 """, rate=115200),
@@ -153,7 +153,7 @@ else:
 
 def exchange(value):                          # the result arrives bit-reversed
     result = command(1, value)
-    return int("{:08b}".format(result[0])[::-1], 2) if result else None
+    return sum((result[0] >> i & 1) << (7 - i) for i in range(8)) if result else None
 
 engine.start()
 if command(0) == b"\x01":
@@ -170,7 +170,7 @@ print("listening for 10 seconds...")
 start = time.ticks_ms()
 while time.ticks_diff(time.ticks_ms(), start) < 10000:
     for b in engine.read_available():             # each byte arrives bit-reversed
-        print("scan code", hex(int("{:08b}".format(b)[::-1], 2)))
+        print("scan code", hex(sum((b >> i & 1) << (7 - i) for i in range(8))))
 """, ticks=None, settings={"period": 600}),
     "dali_tx": _preset(
         "Send DALI lighting commands (Manchester). Needs a DALI interface circuit.",
