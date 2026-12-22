@@ -50,7 +50,7 @@ receive a bit through the stream blocks), and which state comes next on which co
 
 * **For any table**, including ones not written yet, the engine is proved equal to a second description of it
   (k-induction).
-* **24 of the 38 programs** have proofs about their wire behaviour, two of them because their tables are identical to the
+* **28 of the 38 programs** have proofs about their wire behaviour, two of them because their tables are identical to the
   UART ones; one more has a bounded check.
 * The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved.
 * The detector's **transmit gate is proved**: the chip cannot drive the observed bus without every safeguard. The rest of

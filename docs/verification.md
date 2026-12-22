@@ -28,8 +28,8 @@ device. The biggest gaps are in section 6.
 | Layout, DRC, LVS, precheck, gate-level test | Tiny Tapeout `tt-gds-action` | `.github/workflows/gds.yaml` |
 
 Each proof folder has a `run.sh`: `sh formal/<name>/run.sh sby` (or `yowasp-sby`), and `formal.yaml` runs every one of
-them. A further CI job, `formal/vacuity.sh`, requires a program suite to fail for a program that does nothing; its list
-does **not** include `servo_rx`, `nec_rx`, `dht_rx`, `hc165`, `i2s_tx`, `onewire` or `ps2_rx`.
+them. A further CI job, `formal/vacuity.sh`, requires a program suite to fail for a program that does nothing (not
+`midi`, which is a table comparison).
 
 ## 2. Formal: the engine and blocks, for any program table
 
@@ -81,6 +81,10 @@ other property, so a wrong one makes the job fail.
 | `i2s_tx` | bit clock, word select and data for every byte sequence and host timing | proved | reset first | yes | 3 |
 | `onewire_master` | reset, slot and sample timing and the bytes read, for any command, data and bus behaviour | proved | reset first | yes | 5 |
 | `ps2_rx` | parity and stop checks and the byte read; recovery to idle for any waveform | proved | for bytes: a device within the protocol's clock timing | **no** | 3 |
+| `lin_tx` | break, delimiter and 8N1 bytes for every command and data byte, host timing and tick pattern | proved | reset first | yes | 5 |
+| `dmx_tx` | break, mark after break and 8N2 slots, likewise | proved | reset first | yes | 5 |
+| `swd_master` | SWCLK, the bits written and read, for any target | proved | reset first; input 2 is `line` through two flip-flops | yes | 4 |
+| `i2s_rx` | bit clock, word select, the bytes read, for any tick pattern and data | proved | reset first | yes | 3 |
 | `midi_tx`, `midi_rx` | the compiled tables are identical to `uart_tx` and `uart_rx`, so those proofs apply | comparison | those of the UART proofs | as UART | as UART |
 | `i2c_master` | every command against the I2C pin rules, including ACK, NACK, clock stretching and minimum clock times, for any behaviour of the bus | proved, depth 4 | reset first | yes | 5 |
 | `usb_ls_token_tx` | line levels equal `sw/model/usb_token.py` | **bounded**: six tokens, every cycle a tick | the host offers the four bytes in order | n/a | 1 |
@@ -175,11 +179,11 @@ an estimate, with little room left. No netlist equivalence check of the whole ch
 
 * Earlier, the CAN proofs passed for a program that never sends or receives, and the `cover` statements of the `blocks`
   jobs never ran. CAN progress covers, block covers and deadlines, and `formal/vacuity.sh` were added.
-* In the later program proofs (those sharing `formal/progkit`, and `servo_rx`, `nec_rx`, `dht_rx`, `hc165`, `i2s_tx`, `onewire`, `ps2_rx`) a
+* In the later program proofs (those sharing `formal/progkit`, and `servo_rx`, `nec_rx`, `dht_rx`, `hc165`, `i2s_tx`, `onewire`, `ps2_rx`, `lin_tx`, `dmx_tx`, `swd`, `i2s_rx`) a
   broken program counts as rejected only with a counterexample from reset. Some older jobs still accept UNKNOWN
   (induction did not close), which is weaker evidence; the UART receive, SPI peripheral, CAN and USB receive mutants must
   also fail on scripted traffic, except one USB mutant that behaves correctly on every well-formed packet.
-* `vacuity.sh` leaves out seven suites (section 1). `uart_tx`, `spi_master_mode0` and `i2c_master_arb` have no mutant run
+* `uart_tx`, `spi_master_mode0` and `i2c_master_arb` have no mutant run
   of their own in CI; `vacuity.sh` covers only the do-nothing case for them.
 
 **Not checked**

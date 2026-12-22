@@ -15,8 +15,12 @@ the engine RTL (**proved**): UART receive and the SPI peripheral ([verification.
 * `formal/i2s_tx`: the bit clock, word select and data bits for every byte sequence and host timing.
 * `formal/onewire`: reset, slot and sample timing and the bytes read, for any behaviour of the bus.
 * `formal/ps2_rx`: the parity and stop checks and the byte read for an in-spec device, and recovery to idle for any waveform.
+* `formal/lin_tx`: the break, the delimiter and every data byte on the wire.
+* `formal/dmx_tx`: the break, the mark after break and every slot.
+* `formal/swd`: the clock, the bits written and the bits read, for any target.
+* `formal/i2s_rx`: the bit clock, word select and bytes read, for every data waveform.
 A broken copy of the program counts as caught only with a counterexample from reset (`formal/progkit`).
-CI runs these twelve in the `program-proofs` job of `formal.yaml`. The other programs have no proof.
+CI runs these sixteen in the `program-proofs` job of `formal.yaml`. The other programs have no proof.
 The details of the wiring and of the host bytes are in each file's header.
 
 **UART receive** (`uart_rx.sm`)

@@ -82,7 +82,7 @@ Details, assumptions and gaps: [docs/verification.md](docs/verification.md).
 | The engine does what a second, simpler description of it does | **any program table**, including ones nobody has written |
 | The receive path delivers what a reference receiver does | any program table, 4-state engine |
 | The host side works: SPI slave, registers, byte FIFOs, pin matrix | block by block |
-| Programs behave as their protocol requires on the wire, in the parts stated | **24 of the 38** (two because their tables are identical to the UART ones); one more has a bounded check; 13 have neither |
+| Programs behave as their protocol requires on the wire, in the parts stated | **28 of the 38** (two because their tables are identical to the UART ones); one more has a bounded check; 9 have neither |
 | The detector cannot drive the observed bus unless every safeguard holds | the transmit gate only |
 
 The golden models and monitors were written inside the project, mostly by AI agents, so agreement with them is not
