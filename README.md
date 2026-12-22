@@ -628,6 +628,8 @@ quoted in section 11 were run by hand once.
 | Claim | Evidence |
 |-------|----------|
 | Protocol works against a peer | **tested**: cocotb against Python models. No real device |
+| The whole chip matches a cycle-accurate Python model on every output pin, every clock, under seeded random tables, data, timing and host traffic over SPI | **tested**: `test/run_random.py`. The model was written from this RTL, so it catches disagreement between two descriptions, not a wrong intention. `test/mutate_random.py` breaks ten lines of the RTL and the test catches each |
+| Known defect | `byte_fifo` computes `full` at the wrong width: once the pointers wrap, a full FIFO accepts a ninth byte, which overwrites the oldest without setting the overflow flag. The random test reports it unless run with `--allow-fifo-bug` |
 | Silicon matches RTL | Only the gate-level test job of the Tiny Tapeout flow (**tested**, where that job passes). No netlist equivalence yet |
 | Timing at 60 MHz closes | STA from the Tiny Tapeout flow; not a claim of the proofs |
 | Pad speed and jitter | Assumed from Tiny Tapeout estimates; no silicon data |
