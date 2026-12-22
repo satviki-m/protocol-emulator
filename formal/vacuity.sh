@@ -56,5 +56,6 @@ check ws2812         sk6812_tx            's/on tx_nonempty -> LOAD/on never -> 
 check servo          servo_tx             's/on tx_nonempty -> LOAD/on never -> LOAD/'
 check lin_tx         lin_tx               's/on tx_nonempty -> CMD/on never -> CMD/'
 check dmx_tx         dmx_tx               's/on tx_nonempty -> CMD/on never -> CMD/'
+check swd            swd_master           's/on tx_nonempty -> CMD/on never -> CMD/'
 rm -rf "$work"
 exit $status
