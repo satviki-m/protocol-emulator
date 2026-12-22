@@ -235,6 +235,10 @@ def session(seed, cycles=30000, program=None):
         for engine in (0, 1):
             s.load(engine, [(1 << W) - 1] * NS)
             s.load(engine, [0] * NS)
+        for engine in (0, 1):                           # every bit of the stuffing rule set and cleared
+            s.select(engine)
+            for value in (0x1F, 0x00, 0x1F):
+                s.write(0x20, value)
         s.select(0)
         s.write(0x05, 0x81)                             # period 0x8101
         s.control(1)
