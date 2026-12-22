@@ -226,6 +226,83 @@ for i in range(4):                            # after reset the data register is
 engine.send(bytes([0x82, 0x01]))              # back to Run-Test/Idle
 print("IDCODE", hex(idcode))
 """, ticks=4, rate=1000000, same={"pin_in2": "pin_line"}, master=True),
+    "servo_tx": _preset(
+        "Position an RC servo. Needs a 60 MHz chip clock.", {"pin_sck": "servo signal"},
+        """engine.start()
+for position in [128] * 50 + [255] * 50:      # about 58 frames a second: the middle, then one end
+    engine.send(bytes([position]))
+print("done")
+""", ticks=None, settings={"period": 117}),
+    "hc595_tx": _preset(
+        "Set the outputs of a 74HC595 shift-register chain.",
+        {"pin_line": "data (SER)", "pin_sck": "shift clock (SRCLK)", "pin_cs": "latch (RCLK)"},
+        """engine.start()
+engine.send(bytes([2, 0x0F, 0xA5]))           # two bytes, then the latch
+print("sent")
+""", ticks=4, rate=1000000),
+    "hc165_rx": _preset(
+        "Read the inputs of a 74HC165 shift-register chain.",
+        {"pin_line": "load (SH/LD)", "pin_sck": "clock (CLK)", "pin_in": "serial out (QH)"},
+        """engine.start()
+engine.send(bytes([2]))                       # a chain of two chips
+print("inputs", list(engine.read(2)))
+""", ticks=4, rate=1000000),
+    "sk6812_tx": _preset(
+        "Drive SK6812 LEDs. Needs a 60 MHz chip clock.", {"pin_line": "LED data in"},
+        """# two RGB LEDs, three bytes each in the order green, red, blue
+engine.send(bytes([0, 32, 0,  32, 0, 0]))       # queue BEFORE starting: a slow host would leave gaps that latch
+engine.start()
+print("sent")
+""", ticks=None, settings={"period": 1}),
+    "lin_tx": _preset(
+        "Send a LIN bus frame as the master. Needs a LIN transceiver.", {"pin_line": "TXD"},
+        """engine.start()
+# 0 = break, then a count and that many bytes: sync, identifier 0x23 with its parity bits, two data bytes, checksum
+engine.send(bytes([0, 5, 0x55, 0xA3, 0x01, 0x02, 0x59]))
+print("sent")
+""", rate=19200),
+    "manchester_rx": _preset(
+        "Receive Manchester code (DALI): data bytes, then 8 at the end of each frame.", {"pin_in": "signal"},
+        _LISTEN, ticks=16, rate=1200),
+    "swd_master": _preset(
+        "Talk SWD to an ARM chip. SWDIO is driven through a 1 k resistor.",
+        {"pin_sck": "SWCLK", "pin_line": "SWDIO through a resistor", "pin_in": "SWDIO"},
+        """def write(value, n):                          # n bits, LSB first
+    for i in range(0, n, 8):
+        engine.send(bytes([min(8, n - i), value >> i & 0xFF]))
+
+def read(n):                                  # n bits of at most 8; the first one comes back on top
+    engine.send(bytes([0x80 | n]))
+    result = engine.read(1)
+    return sum((result[0] >> (n - 1 - i) & 1) << i for i in range(n)) if result else 0
+
+engine.start()
+write((1 << 56) - 1, 56)                      # line reset
+write(0xE79E, 16)                             # switch from JTAG to SWD
+write((1 << 56) - 1, 56)
+write(0, 8)
+write(0xA5, 8)                                # read the ID code register
+read(1)
+ack = read(3)
+value = 0
+for i in range(4):
+    value |= read(8) << (8 * i)
+read(1)                                       # parity
+read(1)                                       # turnaround
+print("acknowledge", ack, "ID code", hex(value))
+""", ticks=4, rate=1000000, same={"pin_in2": "pin_line"}, master=True),
+    "i2s_tx": _preset(
+        "Play a tone as I2S audio.", {"pin_line": "SD", "pin_sck": "BCK", "pin_cs": "WS"},
+        """frame = bytes([0x20, 0, 0x20, 0, 0xE0, 0, 0xE0, 0])     # two stereo samples: high, then low
+engine.send(frame)                            # queue whole frames BEFORE starting
+engine.start()
+for _ in range(2000):
+    engine.send(frame)
+print("done")
+""", ticks=2, rate=1500000),
+    "i2s_rx": _preset(
+        "Read an I2S microphone.", {"pin_in": "SD", "pin_sck": "BCK", "pin_cs": "WS"},
+        _LISTEN, ticks=4, rate=1500000),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),

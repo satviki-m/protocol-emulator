@@ -1,0 +1,44 @@
+# RC SERVO pulses with 8-bit position. Output on `sck` (the servo's signal wire), idle low. One host byte = one frame:
+# a high pulse of 1 ms (value 0) to 2 ms (value 255), then about 16 ms low. The host keeps sending the position (about
+# 58 frames a second) for as long as the servo should hold it; with an empty FIFO the output stays low.
+# Tick period 117 at 60 MHz (1.95 us, 512 ticks in a millisecond). The pulse is exactly 521 + 2 x value ticks.
+# `line` is not used (leave it unassigned).
+# The value is split in halves: each unit of the low four bits is 2 ticks, each unit of the high four bits 32 ticks.
+program servo_tx
+  state IDLE  { dwell 0; pins sck=0;
+                on tx_nonempty -> LOAD;  else -> IDLE }
+  state LOAD  { dwell 0; pull;
+                else -> BASE }
+  # the fixed millisecond: c0 wraps from 0, so 16 passes of 32 ticks
+  state BASE  { dwell 0; pins sck=1; c0 = 0;
+                else -> BASEW }
+  state BASEW { dwell 31; c0--;
+                on c0_zero -> FINE;  else -> BASEW }
+  state FINE  { dwell 0; c1 = sh;
+                else -> F }
+  state F     { dwell 0;
+                on c1_zero -> S1;  else -> F2 }
+  state F2    { dwell 0; c1--;
+                else -> F }
+  # bring the high four bits down (the bits that appear on `line` meanwhile mean nothing)
+  state S1    { dwell 0; shift_out;
+                else -> S2 }
+  state S2    { dwell 0; shift_out;
+                else -> S3 }
+  state S3    { dwell 0; shift_out;
+                else -> S4 }
+  state S4    { dwell 0; shift_out;
+                else -> COARSE }
+  state COARSE { dwell 0; c1 = sh;
+                else -> C }
+  state C     { dwell 0;
+                on c1_zero -> LOW;  else -> C2 }
+  state C2    { dwell 30; c1--;
+                else -> C }
+  # the rest of the frame: 16 x 16 passes of 32 ticks
+  state LOW   { dwell 0; pins sck=0; c0 = 0; c1 = 0;
+                else -> LOWW }
+  state LOWW  { dwell 31; c0--;
+                on c0_zero -> LOWN;  else -> LOWW }
+  state LOWN  { dwell 0; c1--;
+                on c1_zero -> IDLE;  else -> LOWW }

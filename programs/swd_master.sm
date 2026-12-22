@@ -1,0 +1,33 @@
+# SWD (ARM Serial Wire Debug) HOST, as a bit shifter that the host software sequences. `sck` = SWCLK. `line` drives SWDIO
+# through a resistor (about 1 k), input pin 1 reads SWDIO itself, input pin 2 = the same pin as `line` (the engine reads
+# its own command bit back). Tick period 2 or more; SWCLK is 1 / (4 ticks).
+# Host bytes: a command, 0x00 | n = write the low n bits (1..8) of the next byte, LSB first; 0x80 | n = release SWDIO
+# and read n bits (the result byte has the first bit read in bit n-1, the last in bit 0; bits above are old).
+# Everything else is host software: line reset and the JTAG-to-SWD sequence are writes; a transaction is write 8
+# (request), read 1 (turnaround), read 3 (acknowledge), then either read 32 + 1 (data, parity) and read 1, or read 1,
+# write 32 + 1; WAIT and FAULT handling and parity included.
+program swd_master
+  state IDLE  { dwell 0; pins sck=0;
+                on tx_nonempty -> CMD;  else -> IDLE }
+  state CMD   { dwell 0; pull;
+                else -> DIR }
+  # c1 = the number of bits (from sh as pulled); bit 7 goes out on `line` and is read back to choose the direction
+  state DIR   { dwell 2; c1 = sh; shift_out_msb;
+                on in2_high -> RDS;  else -> WW }
+  state WW    { dwell 0;
+                on tx_nonempty -> WP;  else -> WW }
+  state WP    { dwell 0; pull;
+                else -> WL }
+  state WL    { dwell 1; pins sck=0; shift_out;
+                else -> WH }
+  state WH    { dwell 1; pins sck=1; c1--;
+                on c1_zero -> IDLE;  else -> WL }
+  state RDS   { dwell 0; pins line=1;
+                else -> RL }
+  state RL    { dwell 1; pins sck=0;
+                else -> RH }
+  # sampled as SWCLK rises: the value the target has held since the previous rising edge
+  state RH    { dwell 1; pins sck=1; sample; c1--;
+                on c1_zero -> PUSH;  else -> RL }
+  state PUSH  { dwell 0; push;
+                else -> IDLE }

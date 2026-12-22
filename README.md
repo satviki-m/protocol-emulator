@@ -763,6 +763,50 @@ transmit FIFO when it reports empty, with at most 8 bytes (the long WS2812 and D
   TDO read back.
 * Not supported: TRST, SWD. Read bits arrive first-bit-on-top in the result byte.
 
+**RC servo** (`servo_tx.sm`)
+* Supported (**tested**): 1 to 2 ms pulses in 256 steps, one host byte per frame, about 58 frames a second.
+* Not supported: holding a position without the host, more than one servo per engine.
+
+**Shift-register outputs** (`hc595_tx.sm`)
+* Supported (**tested**): 74HC595 chains of 1 to 15 bytes per update, latched after the last byte. Through a 595 this also
+  drives a character LCD (HD44780, tested against a model) and other parallel parts; an LCD with an I2C backpack uses
+  `i2c_master` instead. The host forms the LCD's nibbles and waits out its instruction times.
+* Not supported: an HD44780 wired directly (it needs at least 6 outputs; an engine has 3).
+
+**Shift-register inputs** (`hc165_rx.sm`)
+* Supported (**tested**): 74HC165 chains of 1 to 15 chips, all inputs loaded together.
+* Not supported: reading on its own (the host asks each time); longer than 8 chips needs the host to read while it runs.
+
+**SK6812 LED strip** (`sk6812_tx.sm`)
+* Supported (**tested**): 0.3 us / 0.6 us high pulses, 0.9 us bit, RGB or RGBW.
+* Not supported: WS2811 at 400 kHz (needs its own dwell times; not written).
+
+**LIN master** (`lin_tx.sm`)
+* Supported (**tested**): break, delimiter, sync, identifier, data and checksum at any LIN bit rate. Responses are
+  received by `uart_rx` on the other engine, which drops the break.
+* Not supported: answering as a slave (the host is too slow to start the response), identifier parity and checksum
+  in hardware, break detection as a reported event.
+
+**Manchester / DALI receive** (`manchester_rx.sm`)
+* Supported (**tested**): frames of whole bytes, resynchronised on every bit, sender up to 10 % fast or slow; a frame
+  with another number of bits is marked. Receives DALI backward and forward frames.
+* Not supported: 10BASE-T (6 clocks per bit at 60 MHz is too fast for the engine), a separate frame-start marker.
+
+**SWD host** (`swd_master.sm`)
+* Supported (**tested** against a model target): any sequence of bit writes and reads up to the host's needs: line reset,
+  the switch from JTAG, DP and AP transfers. Needs one resistor between `line` and SWDIO.
+* Not supported: whole transfers in hardware (they need about 49 states, more than the 32 there are), so acknowledge,
+  parity and retries are host software and each piece costs an SPI round trip.
+
+**I2S transmit** (`i2s_tx.sm`)
+* Supported (**tested**): 16-bit stereo master at 46.875 kHz (other rates by the tick period), an even bit clock.
+* Not supported: 24 or 32-bit slots, a master clock output, slave mode. The host must keep the FIFO fed.
+
+**I2S receive** (`i2s_rx.sm`)
+* Supported (**tested**): 16-bit stereo master for a microphone or ADC, 46.875 kHz.
+* Not supported: 24 or 32-bit slots (most MEMS microphones ask for 64 clocks a frame), slave mode, a gap-free bit clock
+  (2 extra ticks at each byte). Overrun loses the frame alignment.
+
 ### How many peripherals at once
 
 The limit is **engines** (concurrent channels) and **pins**, not "devices":

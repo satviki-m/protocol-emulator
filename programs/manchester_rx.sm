@@ -1,0 +1,36 @@
+# MANCHESTER RECEIVER (DALI and other self-clocked links). Input pin 1 = the signal, idle high. A 1 is low then high,
+# a 0 is high then low; a frame starts with a start bit 1 and ends when there is no transition for more than a bit.
+# 16 ticks per bit: tick period 3125 at 60 MHz for DALI (1200 bit/s). The receiver re-times itself on the middle
+# transition of every bit, so the sender's rate may be off by 10 %.
+# Result bytes: the data bits after the start bit, MSB first, 8 per byte, then one marker byte when the frame has ended:
+# 8 if the frame was whole bytes. (Any other marker: leftover bits, i.e. a damaged frame or another length; the leftover
+# bits are lost.) A DALI backward frame gives 2 bytes (data, marker), a forward frame 3.
+# Nothing is driven. Not done: telling the host where a frame starts other than by the marker before it.
+program manchester_rx
+  state IDLE   { dwell 0;
+                 on in_low -> ARM;  else -> IDLE }
+  # the start bit's middle transition (rising) must come within a bit
+  state ARM    { dwell 0; c0 = 8;
+                 else -> ARM2 }
+  state ARM2   { dwell 0; c1 = 15;
+                 else -> STARTW }
+  state STARTW { dwell 0; c1--;
+                 on in_high -> SKIP;  on c1_zero -> QUIET;  else -> STARTW }
+  # skip past the bit boundary: look at the line 3/4 of a bit after the middle transition
+  state SKIP   { dwell 9;
+                 else -> LOOK }
+  state LOOK   { dwell 0; c1 = 15;
+                 on in_high -> TOLOW;  else -> TOHIGH }
+  # the next transition is the middle of the next bit; the level after it is the bit
+  state TOLOW  { dwell 0; c1--;
+                 on in_low -> GOT;  on c1_zero -> END;  else -> TOLOW }
+  state TOHIGH { dwell 0; c1--;
+                 on in_high -> GOT;  on c1_zero -> END;  else -> TOHIGH }
+  state GOT    { dwell 0; sample; c0--;
+                 on c0_zero -> BYTE;  else -> SKIP }
+  state BYTE   { dwell 0; push; c0 = 8;
+                 else -> SKIP }
+  state END    { dwell 0; push_c0;
+                 else -> QUIET }
+  state QUIET  { dwell 0;
+                 on in_high -> IDLE;  else -> QUIET }

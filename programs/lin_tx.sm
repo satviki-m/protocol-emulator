@@ -1,0 +1,30 @@
+# LIN bus MASTER transmitter: break, delimiter and 8N1 bytes, 8 ticks per bit (tick period 391 at 60 MHz for 19200 bit/s).
+# `line` goes to the TXD pin of a LIN transceiver; idle high. Host bytes: 0 = send a break (14 bits low) and its
+# delimiter; N (1..15) = send the N bytes that follow. A frame header is therefore: 0, 2, 0x55, identifier with its
+# parity bits. When the master also publishes the data: 0, N, 0x55, identifier, data..., checksum. The host computes
+# the identifier's parity and the checksum.
+# To receive (a slave's response, or this master's own echo) run uart_rx on the other engine at the same bit rate: a
+# break shows there as a framing error and is dropped, then the sync byte 0x55 and the rest arrive.
+program lin_tx
+  state IDLE  { dwell 0; pins line=1;
+                on tx_nonempty -> CMD;  else -> IDLE }
+  state CMD   { dwell 0; pull;
+                else -> TAKE }
+  state TAKE  { dwell 0; c1 = sh;
+                on c1_zero -> BRK;  else -> NEXT }
+  state BRK   { dwell 0; pins line=0; c0 = 14;
+                else -> BRKW }
+  state BRKW  { dwell 7; c0--;
+                on c0_zero -> DEL;  else -> BRKW }
+  state DEL   { dwell 15; pins line=1;
+                else -> IDLE }
+  state NEXT  { dwell 0;
+                on tx_nonempty -> LOAD;  else -> NEXT }
+  state LOAD  { dwell 0; pull; c0 = 8;
+                else -> START }
+  state START { dwell 7; pins line=0;
+                else -> BIT }
+  state BIT   { dwell 7; shift_out; c0--;
+                on c0_zero -> STOP;  else -> BIT }
+  state STOP  { dwell 7; pins line=1; c1--;
+                on c1_zero -> IDLE;  else -> NEXT }

@@ -1531,3 +1531,398 @@ async def test_can_rx_errors(dut):
     for clocks_per_bit in (64, 63, 65):
         got = await send(wire, clocks_per_bit)
         assert got == expected + [0x01], f"{clocks_per_bit} clocks/bit: got {[hex(v) for v in got]}"
+
+
+async def watch_uio(dut, on_change, clocks):
+    """Call on_change(clock number, pins) for the first clock and every clock on which the uio outputs changed."""
+    last = None
+    for cycle in range(clocks):
+        await RisingEdge(dut.clk)
+        pins = int(dut.uio_out.value)
+        if pins != last:
+            on_change(cycle, pins)
+            last = pins
+
+
+@cocotb.test()
+async def test_servo_tx(dut):
+    """Engine 0 makes servo pulses: each is exactly 521 + 2 x value ticks, with about 16 ms of low after it."""
+    host = await start(dut)
+    await host.load_program(0, "servo_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_SCK, 11)
+    tick = 1                                        # a short tick for the test (117 on the chip)
+    await host.write(PER_LO, tick)
+    await host.write(CTRL, CTRL_ENABLE)
+    values = [0x00, 0xFF, 0x5A, 0x0F, 0xF0]
+    edges = []
+
+    def edge(cycle, pins):
+        if pins & 1 != (edges[-1][1] if edges else 0):
+            edges.append((cycle, pins & 1))
+
+    watcher = cocotb.start_soon(watch_uio(dut, edge, 10000 * len(values) * tick))
+    await send_all(dut, host, values)
+    await watcher
+    highs = [(edges[i + 1][0] - edges[i][0]) / tick for i in range(0, len(edges), 2)]
+    lows = [(edges[i + 1][0] - edges[i][0]) / tick for i in range(1, len(edges) - 1, 2)]
+    assert highs == [521 + 2 * v for v in values], highs
+    assert all(8100 <= low <= 8300 for low in lows), lows
+
+
+@cocotb.test()
+async def test_hc595_tx(dut):
+    """Engine 0 fills a chain of two model 74HC595s and a single one that drives a model character LCD in 4-bit mode."""
+    host = await start(dut)
+    await host.load_program(0, "hc595_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)                  # data
+    await host.write(PIN_SCK, 12)                   # shift clock
+    await host.write(PIN_CS, 13)                    # latch
+    await host.write(PER_LO, 2)
+    await host.write(CTRL, CTRL_ENABLE)
+    state = {"shift": 0, "last": 0}
+    latched = []
+
+    def edge(cycle, pins):
+        rose = pins & ~state["last"]
+        if rose & 2:
+            state["shift"] = (state["shift"] << 1 | pins & 1) & 0xFFFF
+        if rose & 4:
+            latched.append(state["shift"])
+        state["last"] = pins
+
+    cocotb.start_soon(watch_uio(dut, edge, 10**6))
+    await send_all(dut, host, [2, 0x12, 0x34, 2, 0xAB, 0xCD])
+    await ClockCycles(dut.clk, 800)
+    assert latched == [0x1234, 0xABCD], [hex(v) for v in latched]
+    await send_all(dut, host, [2, 0x56])            # the second byte comes late: no latch until it has arrived
+    await ClockCycles(dut.clk, 500)
+    assert len(latched) == 2
+    await send_all(dut, host, [0x78])
+    await ClockCycles(dut.clk, 500)
+    assert latched[2:] == [0x5678]
+
+    # LCD wiring: outputs 7..4 = D7..D4, output 2 = E, output 0 = RS. The LCD takes a nibble when E falls.
+    del latched[:]
+    text = b"Hi!"
+    updates = []
+    for byte in text:
+        for nibble in (byte & 0xF0, byte << 4 & 0xF0):
+            updates += [1, nibble | 0x05, 1, nibble | 0x01]     # E high, then low, with RS = 1 (character data)
+    await send_all(dut, host, updates)
+    await ClockCycles(dut.clk, 1000)
+    outputs = [v & 0xFF for v in latched]
+    nibbles = [a >> 4 for a, b in zip(outputs, outputs[1:]) if a & 4 and not b & 4 and a & 1]
+    assert bytes(nibbles[i] << 4 | nibbles[i + 1] for i in range(0, len(nibbles), 2)) == text, nibbles
+
+
+@cocotb.test()
+async def test_hc165_rx(dut):
+    """Engine 0 reads chains of one and three model 74HC165s: SH/LD = uio[0], CLK = uio[1], Q = uio[3]."""
+    host = await start(dut)
+    await host.load_program(0, "hc165_rx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)
+    await host.write(PIN_SCK, 12)
+    await host.write(PIN_IN, 14)
+    await host.write(PER_LO, 2)
+    inputs = [0, 0, 0]                              # the parallel inputs, nearest chip first
+
+    async def chain():
+        register, last = 0, 0
+        while True:
+            await RisingEdge(dut.clk)
+            pins = int(dut.uio_out.value)
+            if not pins & 1:                        # SH/LD low: take the inputs
+                register = inputs[0] << 16 | inputs[1] << 8 | inputs[2]
+            elif pins & 2 and not last & 2:
+                register = register << 1 & 0xFFFFFF
+            last = pins
+            dut.uio_in.value = 0xF7 | (register >> 23) << 3
+
+    cocotb.start_soon(chain())
+    await host.write(CTRL, CTRL_ENABLE)
+    for values, chips in (([0xA5, 0, 0], 1), ([0x81, 0x3C, 0x7E], 3), ([0x00, 0xFF, 0x01], 3)):
+        inputs[:] = values
+        await send_all(dut, host, [chips])
+        assert await receive(dut, host, chips) == values[:chips]
+        assert int(await host.read(FIFO_STATUS)) & 4
+
+
+@cocotb.test()
+async def test_sk6812_tx(dut):
+    """Engine 0 drives an SK6812 strip: 0.3 us or 0.6 us high pulses in a 0.9 us bit."""
+    host = await start(dut)
+    await host.load_program(0, "sk6812_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)
+    data = [0x00, 0xFF, 0xA5, 0x80]
+    for byte in data:
+        await host.write(TX, byte)
+    capture = cocotb.start_soon(ws2812_pulses(dut, 8 * len(data)))
+    await host.write(CTRL, CTRL_ENABLE)
+    got = await capture
+    expected = []
+    for i, bit in enumerate((byte >> (7 - k)) & 1 for byte in data for k in range(8)):
+        expected += [36 if bit else 18, (18 if bit else 36) + (2 if i % 8 == 7 else 0)]
+    assert got == expected[:-1], got
+
+
+@cocotb.test()
+async def test_lin_tx(dut):
+    """Engine 0 sends a LIN frame on P5; the wire is decoded here and also received by uart_rx on engine 1."""
+    host = await start(dut)
+    for engine, program in ((0, "lin_tx"), (1, "uart_rx")):
+        await host.load_program(engine, program)
+        await host.write(SEL, engine)
+        await host.write(PER_LO, 4)                 # a bit is 32 clocks
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 5)
+    await host.write(CTRL, CTRL_ENABLE)
+    await host.write(SEL, 1)
+    await host.write(PIN_IN, 5)
+    await host.write(CTRL, CTRL_ENABLE)
+    bit = 32
+    wire = []
+
+    async def capture():
+        while True:
+            await RisingEdge(dut.clk)
+            wire.append(int(dut.uo_out.value) >> 2 & 1)         # P5 is uo_out[2]
+
+    cocotb.start_soon(capture())
+    identifier, data = 0x23, [0x11, 0x00, 0xFF, 0xA5]
+    p0 = (identifier ^ identifier >> 1 ^ identifier >> 2 ^ identifier >> 4) & 1
+    p1 = 1 ^ (identifier >> 1 ^ identifier >> 3 ^ identifier >> 4 ^ identifier >> 5) & 1
+    protected = identifier | p0 << 6 | p1 << 7
+    total = protected + sum(data)
+    while total > 0xFF:
+        total = (total & 0xFF) + (total >> 8)
+    frame = [0x55, protected] + data + [total ^ 0xFF]
+    await host.write(SEL, 0)
+    await send_all(dut, host, [0, len(frame)] + frame)
+    await ClockCycles(dut.clk, bit * (20 + 11 * len(frame)))
+
+    fall = wire.index(0)
+    rise = wire.index(1, fall)
+    assert 13 * bit <= rise - fall <= 15 * bit, f"break of {(rise - fall) / bit} bits"
+    at = wire.index(0, rise)
+    assert at - rise >= bit, "break delimiter"
+    got = []
+    while 0 in wire[at:]:
+        at = wire.index(0, at)                      # a start bit
+        levels = [wire[at + bit * i + bit // 2] for i in range(10)]
+        assert levels[0] == 0 and levels[9] == 1, "framing"
+        got.append(sum(level << i for i, level in enumerate(levels[1:9])))
+        at += 9 * bit + bit // 2
+    assert got == frame, [hex(v) for v in got]
+    await host.write(SEL, 1)
+    received = await receive(dut, host, len(frame))             # the break itself is not delivered
+    assert received == [bit_reversed(v) for v in frame], [hex(v) for v in received]
+
+
+@cocotb.test()
+async def test_manchester_rx(dut):
+    """Engine 0 receives Manchester frames of 8, 16 and 24 bits at the nominal rate and 10 % off, then a damaged one."""
+    host = await start(dut)
+    await host.load_program(0, "manchester_rx")
+    await host.write(SEL, 0)
+    await host.write(PIN_IN, 12)                    # uio[1]
+    await host.write(PER_LO, 4)                     # a bit is 16 ticks = 64 clocks
+    await host.write(CTRL, CTRL_ENABLE)
+
+    async def send(data, bits=None, half=32):
+        """A start bit, then the bits (MSB first of the data bytes), then idle."""
+        if bits is None:
+            bits = [byte >> (7 - i) & 1 for byte in data for i in range(8)]
+        for b in [1] + bits:
+            for level in (1 - b, b):
+                dut.uio_in.value = 0xFD | level << 1
+                await ClockCycles(dut.clk, half)
+        dut.uio_in.value = 0xFF
+        await ClockCycles(dut.clk, 6 * half)
+
+    await ClockCycles(dut.clk, 100)
+    for half in (32, 29, 35):                       # nominal, 10 % fast, 10 % slow
+        for data in ([0x5A], [0x00], [0xFF, 0x00], [0xA2, 0x81, 0x7E]):
+            await send(data, half=half)
+            got = await receive(dut, host, len(data) + 1)
+            assert got == data + [8], f"half bit of {half} clocks, {data}: got {got}"
+            assert int(await host.read(FIFO_STATUS)) & 4
+    await send(None, bits=[1, 0, 1, 1, 0])          # a frame cut short: 3 bits of the byte still missing
+    assert await receive(dut, host, 1) == [3]
+    await send([0x3C])
+    assert await receive(dut, host, 2) == [0x3C, 8], "good again"
+
+
+class SwdTarget:
+    """An SWD target on SWCLK = uio[1], SWDIO: the host's drive (uio[0]) through a resistor, seen on uio[2]. It takes a bit
+    on each rising clock edge and changes its own output just after one."""
+
+    def __init__(self, dut):
+        self.dut, self.drive = dut, None            # None: not driving, the host's level is on the wire
+        self.registers = {(0, 0): 0x2BA01477}       # DP IDCODE
+        self.acks, self.ones, self.resets, self.seen = [], 0, 0, []
+
+    def bus(self):
+        return (int(self.dut.uio_out.value) & 1) if self.drive is None else self.drive
+
+    async def clock(self):
+        """Wait for a rising SWCLK edge; return the bit on the wire at that moment."""
+        while True:
+            last = int(self.dut.uio_out.value) >> 1 & 1
+            await RisingEdge(self.dut.clk)
+            bit = self.bus()
+            self.dut.uio_in.value = 0xFA | bit << 2 | int(self.dut.uio_out.value) & 1    # the pin itself loops back
+            if int(self.dut.uio_out.value) >> 1 & 1 and not last:
+                return bit
+
+    async def run(self):
+        while True:
+            bit = await self.clock()
+            if self.ones >= 50 and not bit:
+                self.resets += 1
+            self.ones = self.ones + 1 if bit else 0
+            if not bit or self.ones > 1 or not self.resets:
+                continue                                        # waiting for a start bit
+            request = [bit] + [await self.clock() for _ in range(7)]
+            _, apndp, rnw, a2, a3, parity, stop, park = request
+            if stop or not park or parity != (apndp + rnw + a2 + a3) % 2:
+                continue
+            key = (apndp, a2 << 2 | a3 << 3)
+            await self.clock()                                  # turnaround
+            ack = self.acks.pop(0) if self.acks else 1          # 1 OK, 2 WAIT, 4 FAULT (sent LSB first)
+            for i in range(3):
+                self.drive = ack >> i & 1
+                await self.clock()
+            if ack == 1 and rnw:
+                value = self.registers.get(key, 0)
+                for b in [value >> i & 1 for i in range(32)] + [bin(value).count("1") % 2]:
+                    self.drive = b
+                    await self.clock()
+            self.drive = None
+            await self.clock()                                  # turnaround
+            if ack == 1 and not rnw:
+                bits = [await self.clock() for _ in range(33)]
+                value = sum(b << i for i, b in enumerate(bits[:32]))
+                if bits[32] == bin(value).count("1") % 2:
+                    self.registers[key] = value
+            self.ones = 0
+
+
+@cocotb.test()
+async def test_swd_master(dut):
+    """Engine 0 resets a model SWD target, reads its IDCODE, writes and reads back a register, and sees a WAIT reply."""
+    host = await start(dut)
+    await host.load_program(0, "swd_master")
+    await host.write(SEL, 0)
+    for register, pin in ((PIN_LINE, 11), (PIN_SCK, 12), (PIN_IN, 13), (PIN_IN2, 11)):
+        await host.write(register, pin)
+    await host.write(PER_LO, 3)
+    target = SwdTarget(dut)
+    cocotb.start_soon(target.run())
+    await host.write(CTRL, CTRL_ENABLE)
+
+    async def write_bits(value, n):
+        for i in range(0, n, 8):
+            await send_all(dut, host, [min(8, n - i), value >> i & 0xFF])
+
+    async def read_bits(n):
+        value = 0
+        for i in range(0, n, 8):
+            count = min(8, n - i)
+            await send_all(dut, host, [0x80 | count])
+            byte = (await receive(dut, host, 1))[0]
+            value |= int(f"{byte & ((1 << count) - 1):0{count}b}"[::-1], 2) << i
+        return value
+
+    async def transfer(apndp, rnw, address, data=None):
+        a2, a3 = address >> 2 & 1, address >> 3 & 1
+        parity = (apndp + rnw + a2 + a3) % 2
+        await write_bits(0x81 | apndp << 1 | rnw << 2 | a2 << 3 | a3 << 4 | parity << 5, 8)
+        await read_bits(1)
+        ack = await read_bits(3)
+        if ack == 1 and rnw:
+            data, check = await read_bits(32), await read_bits(1)
+            assert check == bin(data).count("1") % 2, "read parity"
+        await read_bits(1)
+        if ack == 1 and not rnw:
+            await write_bits(data | (bin(data).count("1") % 2) << 32, 33)
+        await write_bits(0, 8)                                  # idle cycles
+        return ack, data
+
+    await write_bits((1 << 56) - 1, 56)                         # line reset
+    await write_bits(0, 8)
+    got = await transfer(0, 1, 0x0)
+    assert got == (1, 0x2BA01477), f"IDCODE {got} {target.resets} {target.ones}"
+    assert target.resets == 1
+    assert (await transfer(0, 0, 0x4, 0x50000F01))[0] == 1
+    assert await transfer(0, 1, 0x4) == (1, 0x50000F01)
+    target.acks = [2]
+    assert await transfer(1, 1, 0xC) == (2, None), "WAIT"
+    assert (await transfer(0, 1, 0x0))[1] == 0x2BA01477, "in step again after WAIT"
+
+
+@cocotb.test()
+async def test_i2s_tx(dut):
+    """Engine 0 sends stereo frames; a model receiver takes SD on each rising BCK edge and finds the channels by WS."""
+    host = await start(dut)
+    await host.load_program(0, "i2s_tx")
+    await host.write(SEL, 0)
+    for register, pin in ((PIN_LINE, 11), (PIN_SCK, 12), (PIN_CS, 13)):
+        await host.write(register, pin)
+    await host.write(PER_LO, 20)
+    bits, rises = [], []                            # (WS, SD) and the clock number of every rising BCK edge
+    state = [0]
+
+    def edge(cycle, pins):
+        if pins & 2 and not state[0] & 2:
+            bits.append((pins >> 2 & 1, pins & 1))
+            rises.append(cycle)
+        state[0] = pins
+
+    cocotb.start_soon(watch_uio(dut, edge, 10**6))
+    samples = [0x8001, 0x7FFE, 0x1234, 0xABCD, 0x0000, 0xFFFF]
+    data = [b for s in samples for b in (s >> 8, s & 0xFF)]
+    for byte in data[:8]:                           # two frames queued before the start, the third while they play
+        await host.write(TX, byte)
+    await host.write(CTRL, CTRL_ENABLE)
+    await send_all(dut, host, data[8:])
+    await ClockCycles(dut.clk, 3000)
+    assert len(bits) == 16 * len(samples), f"{len(bits)} clock pulses {[hex(sum(sd << (15 - k) for k, (_, sd) in enumerate(bits[i:i + 16]))) for i in range(0, len(bits), 16)]} {set(b - a for a, b in zip(rises, rises[1:]))}"
+    assert {b - a for a, b in zip(rises, rises[1:])} == {40}, "an even bit clock"
+    for i, sample in enumerate(samples):
+        word = bits[16 * i:16 * i + 16]
+        assert sum(sd << (15 - k) for k, (_, sd) in enumerate(word)) == sample, f"sample {i}"
+        channel = i % 2
+        assert [ws for ws, _ in word] == [channel] * 15 + [1 - channel], "WS changes with the last bit"
+
+
+@cocotb.test()
+async def test_i2s_rx(dut):
+    """Engine 0 clocks a model microphone (SD on uio[3], changing after BCK falls) and reads four stereo frames."""
+    host = await start(dut)
+    await host.load_program(0, "i2s_rx")
+    await host.write(SEL, 0)
+    for register, pin in ((PIN_SCK, 12), (PIN_CS, 13), (PIN_IN, 14)):
+        await host.write(register, pin)
+    await host.write(PER_LO, 40)                    # slow, so that the test's host keeps up
+    samples = [0x8001, 0x7FFE, 0x1234, 0xABCD, 0x0000, 0xFFFF, 0x5A5A, 0xC3C3]
+
+    async def microphone():
+        stream = [s >> (15 - k) & 1 for s in samples for k in range(16)]
+        last, at = 0, 0
+        while True:
+            await RisingEdge(dut.clk)
+            bck = int(dut.uio_out.value) >> 1 & 1
+            if last and not bck:
+                at += 1
+            last = bck
+            dut.uio_in.value = 0xF7 | (stream[at] if at < len(stream) else 0) << 3
+
+    cocotb.start_soon(microphone())
+    await host.write(CTRL, CTRL_ENABLE)
+    got = await receive(dut, host, 2 * len(samples))
+    await host.write(CTRL, 0)
+    assert [got[i] << 8 | got[i + 1] for i in range(0, len(got), 2)] == samples, [hex(v) for v in got]
