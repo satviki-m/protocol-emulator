@@ -121,3 +121,5 @@ jobs:
         run: sh formal/dmx_tx/run.sh sby
       - name: SWD host program proof (and four mutants)
         run: sh formal/swd/run.sh sby
+      - name: I2S receiver program proof (and three mutants)
+        run: sh formal/i2s_rx/run.sh sby
