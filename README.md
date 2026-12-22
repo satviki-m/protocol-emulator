@@ -20,6 +20,61 @@ spine of this project, not a late phase.
 
 ---
 
+## Using the chip from a host
+
+You need Python 3 on your computer and a Tiny Tapeout demo board with MicroPython.
+
+```
+python sw/ui/app.py
+```
+
+This opens a page on your own computer:
+
+1. **Choose what the chip should do** (UART, SPI, I2C, CAN, USB low-speed, or your own `.sm` program).
+2. **Choose pins and a speed.** Everything else each shipped program needs is already set.
+3. **Make the files.** The page writes `sw/ui/out/<program>/`, shows the wiring, and **Run on the board** copies the
+   folder to the board and runs its `main.py` (needs `python -m pip install mpremote`). Edit `main.py` to change what
+   is sent; making the files again overwrites it.
+
+> Tested on a PC against a fake register map, and the example programs in simulation. **Not tried on a board or under
+> MicroPython.** The board setup (`sw/host/board.py`) is written from the source of Tiny Tapeout's SDK and assumes the
+> design is on the board's chip as `tt_um_protocol_emulator`.
+
+### Without the page
+
+Make an image on the computer, then upload it from your own code on the board:
+
+```
+python sw/compiler/smimage.py programs/uart_tx.sm uart_tx.json pin_line=P11 bit_rate=115200
+```
+
+```python
+import board, protoemu           # copy sw/host/board.py, sw/host/protoemu.py and the image to the board
+
+chip = board.connect()          # selects the design, starts a 60 MHz clock, resets, checks the chip answers
+engine = chip.engine(0)         # the chip has engines 0 and 1
+engine.load(protoemu.load_image("uart_tx.json"))     # stops the engine, uploads, empties the FIFOs
+engine.start()
+engine.send(b"hello\r\n")       # waits while the 8-byte transmit FIFO is full
+print(engine.status())          # enabled, busy, FIFO flags, rx_overflow
+engine.stop()
+```
+
+On another board, make the transport yourself: `protoemu.Chip(protoemu.SPITransport(spi, cs_pin))`. The host SPI is
+`ui_in[0]` = SCK, `ui_in[1]` = CS_N, `ui_in[2]` = MOSI, `uo_out[0]` = MISO, mode 0, well below a quarter of the chip clock.
+
+Things to know:
+
+* **CAN and USB transmit:** `send()` the whole frame *before* `start()`, or the engine runs out of bytes mid-frame.
+  For the next frame, `stop()`, `send()`, `start()`. Before `start()` at most 8 bytes fit.
+* **Receiving:** `engine.read(n, timeout_ms=1000)` returns up to `n` bytes, `engine.read_available()` what is waiting
+  now. The receive FIFO holds 8 bytes and drops the rest: check `status()["rx_overflow"]`.
+* **Pins:** `P0`..`P4` are `ui_in[3..7]` (inputs), `P5`..`P10` are `uo_out[2..7]` (outputs), `P11`..`P18` are
+  `uio[0..7]` (both). Open drain only works on `uio`.
+* What a program expects from the host (byte order, result bytes) is in the comment at the top of the program.
+  Settings are listed at the top of [`sw/compiler/smimage.py`](sw/compiler/smimage.py), the shipped programs' presets in
+  [`sw/compiler/presets.py`](sw/compiler/presets.py).
+
 ## Table of contents
 
 1. [Goals and how we are judged](#1-goals-and-how-we-are-judged)
