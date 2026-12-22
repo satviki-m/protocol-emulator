@@ -81,8 +81,9 @@ module detect_measure (
       wire        shorter    = w < shortest[p];
       // the shortest pulse including the one that just ended (frozen once detection is over)
       wire [19:0] new_short  = (shorter && !watch) ? w : shortest[p];
-      wire        gap        = {2'd0, w} >= {new_short, 2'b00};
-      wire        odd_len    = {1'b0, w} > {1'b0, new_short} + {2'b00, new_short[19:1]};
+      // a pulse shorter than the shortest is neither, so `shortest` serves as well as `new_short` in both
+      wire        gap        = long_pulse[p];
+      wire        odd_len    = {1'b0, w} > {1'b0, shortest[p]} + {2'b00, shortest[p][19:1]};
       wire        gap_seen   = chg[p] && judging && (watch || edges[p] != 0) && gap;    // a burst ended at this edge
       wire        end_cut    = run && decide && long_pulse[p];                         // or is cut off by silence
       wire        ended      = (gap_seen || end_cut) && (burst[p] != 0);
@@ -162,25 +163,24 @@ module detect_measure (
 
   // ---- the first pulses of input A ----
   reg  [1:0]  lows_seen;
-  reg  [19:0] release_len;             // how long the line was high after the first low pulse
+  reg         release_ok;              // the line was high for 10 to 70 us after the first low pulse
   wire        edge_a_now = step && chg[0];
   wire        pulse_a    = listen && chg[0] && (edges[0] != 0);  // a complete pulse of input A ends in this clock
   wire [19:0] wa         = width[0];
 
   always @(posedge clk) begin
     if (clear) begin
-      lows_seen <= 0;  lead <= 0;  release_len <= 0;
+      lows_seen <= 0;  lead <= 0;  release_ok <= 1'b0;
     end else if (pulse_a) begin
       if (!level[0]) begin
         if (lows_seen != 2'd3) lows_seen <= lows_seen + 2'd1;
         if (lows_seen == 2'd0) begin
           if (wa >= 20'd480000 && wa <= 20'd600000)    lead <= 3'b001;      // 8 to 10 ms at 60 MHz
           else if (wa >= 20'd26400 && wa <= 20'd57600) lead <= 3'b010;      // 440 to 960 us
-        end else if (lows_seen == 2'd1 && lead == 3'b010 && wa >= 20'd3600 && wa <= 20'd14400 &&
-                     release_len >= 20'd600 && release_len <= 20'd4200)
+        end else if (lows_seen == 2'd1 && lead == 3'b010 && wa >= 20'd3600 && wa <= 20'd14400 && release_ok)
           lead <= 3'b110;                                                   // then 60 to 240 us low after 10 to 70 us
       end else if (lows_seen == 2'd1)
-        release_len <= wa;
+        release_ok <= wa >= 20'd600 && wa <= 20'd4200;
     end
   end
 
@@ -197,10 +197,10 @@ module detect_measure (
   wire restart = pulse_a && !learn && wa < unit_r - (unit_r >> 2);
   wire measure = pulse_a && !learn && !restart;
 
-  wire        half_up   = {sub, 1'b0} >= {1'b0, unit_r};
+  wire [19:0] to_next   = unit_r - sub;                        // sub < unit_r: it restarts at every edge and unit
+  wire        half_up   = sub >= to_next;
   wire [6:0]  rounded   = {1'b0, units} + {6'd0, half_up};
-  wire [19:0] to_next   = unit_r - sub;
-  wire [19:0] remainder = (sub < to_next) ? sub : to_next;
+  wire [19:0] remainder = half_up ? to_next : sub;
   wire        pause     = rounded >= PAUSE_UNITS;
   wire        single    = rounded == 7'd1 && remainder <= (unit_r >> 2);
   wire        refine    = measure && single && ones == 3'd7;
@@ -216,9 +216,10 @@ module detect_measure (
   wire [19:0] sub1  = edge_a_now ? 20'd0 : sub;
   wire [5:0]  units1 = edge_a_now ? 6'd0 : units;
   wire        counting = unit1 != SAT;
-  wire [20:0] sub_diff  = {1'b0, sub1} + 21'd1 - {1'b0, unit1};        // top bit: the unit is not yet full
-  wire        unit_done = !sub_diff[20];
-  wire [19:0] sub2   = !counting ? sub1 : unit_done ? sub_diff[19:0] : sub1 + 20'd1;
+  // the unit changes only at an edge of A, where sub1 is 0: the count reaches it exactly, it never passes it
+  wire [19:0] sub_inc   = sub1 + 20'd1;
+  wire        unit_done = sub_inc == unit1;
+  wire [19:0] sub2   = !counting ? sub1 : unit_done ? 20'd0 : sub_inc;
   wire [5:0]  units2 = (counting && unit_done && units1 != 6'd63) ? units1 + 6'd1 : units1;
 
   assign unit = unit_r;
@@ -272,8 +273,9 @@ module detect_measure (
   end
 
   // a burst long enough, in which no level lasted over 5 units, is what bit stuffing leaves behind
-  wire [23:0] a_pause = {1'b0, unit_r, 3'b000} + {3'b000, unit_r, 1'b0} + {4'd0, unit_r};     // 11 units
-  wire        long_quiet = {4'd0, width[0]} >= a_pause && {4'd0, width[1]} >= a_pause;
+  // The decision falls in the first clock that allows it: on the 500th edge (nothing has been quiet) or on silence, when
+  // both inputs have been quiet for the full 20 bits. So "quiet for 11 units" is silence and 11 units fitting in that.
+  wire        long_quiet = silent && unit_r <= 20'd95325;
   always @(posedge clk)
     if (clear || restart) can_shape <= 1'b0;
     else if ((measure && pause && stuffed) || (run && decide && stuffed && long_quiet)) can_shape <= 1'b1;

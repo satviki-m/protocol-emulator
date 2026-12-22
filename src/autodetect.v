@@ -121,12 +121,12 @@ module autodetect (
                           found_length >= 4'd7 && found_length <= 4'd10) ? P_UART_RX : P_NONE;
   wire [2:0]  wanted = known ? matched_prog : inferred;
   // 8 ticks a bit: the tick period is unit / 8, rounded, and must give the bit time to within 3 %
+  // The distance from 8 periods to the unit is that to the nearest multiple of 8. Under 12 clocks the period would have
+  // to be held at 2, which never comes within 3 %.
   wire [20:0] unit_4   = {1'b0, unit} + 21'd4;
-  wire [17:0] eighth   = unit_4[20:3];
-  wire [17:0] period_w = (eighth < 18'd2) ? 18'd2 : eighth;
-  wire [20:0] eight_p  = {period_w, 3'b000};
-  wire [20:0] miss     = (eight_p > {1'b0, unit}) ? eight_p - {1'b0, unit} : {1'b0, unit} - eight_p;
-  wire        timed_ok = miss <= {6'd0, unit[19:5]} && period_w[17:16] == 2'd0;
+  wire [15:0] period_w = unit_4[18:3];
+  wire [2:0]  miss     = unit[2] ? (3'd0 - unit[2:0]) : unit[2:0];        // 4 wraps to 4
+  wire        timed_ok = unit >= 20'd12 && {12'd0, miss} <= unit[19:5] && unit_4[20:19] == 2'd0;
   wire        clocked_prog = wanted == P_CLOCKED || wanted == P_CLOCKED9;
   wire        loadable = (wanted == P_UART_RX || wanted == P_CAN) ? timed_ok :
                          clocked_prog ? clock_half >= 20'd8 : 1'b0;
@@ -301,7 +301,7 @@ module autodetect (
           frame_length <= found_length;
           if (loadable) begin
             state <= S_LOAD; part <= L_STOP; which <= 1'b0; row <= 0; prog <= wanted;
-            period    <= clocked_prog ? 16'd1 : period_w[15:0];
+            period    <= clocked_prog ? 16'd1 : period_w;
             falling   <= clocked_prog && data_falling;
             inverted  <= wanted == P_UART_RX && !line_idle;
             data_is_b <= clocked_prog && !clock_is_b;

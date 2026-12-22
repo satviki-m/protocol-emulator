@@ -10,6 +10,8 @@ passes the bytes on, with no host.
    counts once it has lasted **4 clocks** (`deglitch()`; per pin, the believed level and a 2-bit count). They are inputs; bidirectional so that an allowed reply can use the same wire.
 2. **Measure.** Counters and timers only; no sample buffer, no divider, no multiplier.
 3. **Decide** after 500 edges, or after 17 ms of silence following at least 8.
+   Each input's edge count stops at 255, so with only one wire busy the 500 are never reached and the decision
+   waits for the silence.
 4. **Match** the measurements against stored signatures. A match is a **known** protocol.
 5. Else **infer** a way to receive it: a generic template filled with the measured parameters.
 6. Else **unknown**: clear and listen again.
@@ -335,8 +337,6 @@ pads, only when an engine asks, only while the frames are confirmed and `P2` is 
 reset and the bus has been quiet; with the detector off the block is transparent. Items 2 to 8 of section 9 are not
 proved.
 
-**Cost (measured, Yosys 0.72 `synth`, generic cells).** The detector with its gate is 6,455 cells and 489 flip-flops,
-of which the measurements are 4,693 and 366, the ROM about 300 and the gate 30. The whole chip goes from 14,353 to
-21,705 cells. Scaled by the last hardening run this is about 59 % of the 8x4 core, against a placement target of 60 %:
-an estimate, not a hardening result, and it leaves little room for further blocks.
-
+**Cost (measured, Yosys 0.72 `synth`, generic cells).** The whole chip is 21,126 cells, against 14,353 without the
+detector: about 57 % of the 8x4 core if scaled by the last hardening run without it, against a placement target of
+60 %. That is an estimate, not a hardening result.
