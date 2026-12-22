@@ -1,0 +1,13 @@
+# MIDI transmitter: a UART, 8N1 at 31250 bit/s, 8 ticks per bit (period 240 at 60 MHz). The same states as uart_tx;
+# it is a program of its own so that the host tools know the speed and what to wire.
+# The host sends the bytes of the messages as they are (LSB first on the wire). `line` goes to the usual MIDI output
+# circuit (the line level is the UART level: idle high, no current in the loop).
+program midi_tx
+  state IDLE  { dwell 0; pins line=1;
+                on tx_nonempty -> START;  else -> IDLE }
+  state START { dwell 7; pins line=0; pull; c0 = 8;
+                else -> DATA }
+  state DATA  { dwell 7; shift_out; c0--;
+                on c0_zero -> STOP;  else -> DATA }
+  state STOP  { dwell 7; pins line=1;
+                else -> IDLE }

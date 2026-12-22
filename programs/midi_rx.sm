@@ -1,0 +1,24 @@
+# MIDI receiver: a UART, 8N1 at 31250 bit/s (period 240 at 60 MHz). The same states as uart_rx; it is a program of
+# its own so that the host tools know the speed and what to wire. Input 1 takes the output of the MIDI input circuit
+# (opto-isolator: idle high). Each byte reaches the host BIT-REVERSED, as in uart_rx. A byte with a bad stop bit is
+# dropped and `line`, if connected, goes low until the next start bit. Messages are not parsed: running status, real-time
+# bytes and system exclusive arrive as the bytes they are.
+program midi_rx
+  state IDLE  { dwell 0;
+                on in_low -> START;  else -> IDLE }
+  # 3 ticks after the edge: still inside the start bit
+  state START { dwell 2;
+                on in_low -> WAIT;  else -> IDLE }
+  # one bit time later: data bit 0
+  state WAIT  { dwell 7; pins line=1; c0 = 8;
+                else -> DATA }
+  state DATA  { dwell 7; sample; c0--;
+                on c0_zero -> STOP;  else -> DATA }
+  # we are now in the stop bit
+  state STOP  { dwell 0;
+                on in_high -> PUSH;  else -> ERR }
+  # the next start bit may already be there
+  state PUSH  { dwell 0; push;
+                on in_low -> START;  else -> IDLE }
+  state ERR   { dwell 0; pins line=0;
+                on in_high -> IDLE;  else -> ERR }

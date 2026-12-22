@@ -1,0 +1,66 @@
+# JTAG CONTROLLER. `line` = TDI, `sck` = TCK, `cs` = TMS, input 1 = TDO, input 2 = TDI again (the same pin as `line`,
+# which the program reads back). 4 ticks per TCK cycle; TDI and TMS change while TCK is low, TDO is taken as TCK rises.
+# Put TDI on P5..P10 if possible: those are read back inside the chip (on P11..P18 the value comes back through the pad).
+# Each command is two host bytes, a command and a data byte; n = 1..8 bits, LSB of the data byte first:
+#   0x80 | n, tms    clock n TMS bits (to move through the TAP states). No result.
+#   0x00 | n, tdi    shift n bits with TMS low (stay in Shift-DR / Shift-IR). One result byte.
+#   0x40 | n, tdi    the same, but TMS high on the last bit (leave the shift state). One result byte.
+# The result holds the n bits read from TDO in its low n bits, FIRST BIT ON TOP (bit n-1); higher bits mean nothing.
+# Longer registers are shifted in pieces of up to 8 bits; only the last piece uses 0x40.
+# Example, from reset: 0x85 0x1F (Test-Logic-Reset), 0x81 0x00 (Run-Test/Idle), 0x83 0x01 (Shift-DR), then shift.
+# Not done: TRST, SWD, waiting in states for a given time (clock TMS bits instead).
+program jtag_master
+  state IDLE  { dwell 0; pins sck=0;
+                on tx_nonempty -> CMD;  else -> IDLE }
+  state CMD   { dwell 0; pull;
+                else -> CNT }
+  # n goes to c1; bits 7 and 6 of the command are then shifted onto TDI and read back on input 2 to choose the kind
+  state CNT   { dwell 0; c1 = sh;
+                else -> F1 }
+  state F1    { dwell 1; shift_out_msb;
+                on in2_high -> TW;  else -> F2 }
+  state F2    { dwell 1; shift_out_msb;
+                on in2_high -> XW;  else -> SW }
+
+  # TMS bits: each is put on TDI (which does not matter outside the shift states), read back and copied to TMS
+  state TW    { dwell 0;
+                on tx_nonempty -> TL;  else -> TW }
+  state TL    { dwell 0; pull;
+                else -> T0 }
+  state T0    { dwell 1; pins sck=0; shift_out;
+                on in2_high -> T1;  else -> TZ }
+  state T1    { dwell 0; pins cs=1;
+                else -> TR }
+  state TZ    { dwell 0; pins cs=0;
+                else -> TR }
+  state TR    { dwell 1; pins sck=1; c1--;
+                on c1_zero -> TE;  else -> T0 }
+  state TE    { dwell 0; pins sck=0;
+                else -> IDLE }
+
+  # shift, TMS low
+  state SW    { dwell 0;
+                on tx_nonempty -> SL;  else -> SW }
+  state SL    { dwell 0; pull;
+                else -> S }
+  state S     { dwell 1; pins sck=0 cs=0; shift_out; c1--;
+                else -> SR }
+  state SR    { dwell 1; pins sck=1; sample;
+                on c1_zero -> PUSH;  else -> S }
+
+  # shift, TMS high on the last bit
+  state XW    { dwell 0;
+                on tx_nonempty -> XL;  else -> XW }
+  state XL    { dwell 0; pull;
+                else -> X }
+  state X     { dwell 1; pins sck=0 cs=0; shift_out; c1--;
+                on c1_zero -> XT;  else -> XH }
+  state XH    { dwell 1; pins sck=1; sample;
+                else -> X }
+  state XT    { dwell 0; pins cs=1;
+                else -> XR }
+  state XR    { dwell 1; pins sck=1; sample;
+                else -> PUSH }
+
+  state PUSH  { dwell 1; pins sck=0; push;
+                else -> IDLE }

@@ -1,0 +1,76 @@
+# NEC INFRARED remote-control TRANSMITTER, carrier included. One tick = 8.77 us (period 526 at 60 MHz), so a carrier
+# cycle of 1 tick high and 2 low is 38.0 kHz. A frame: 9.3 ms burst, 4.5 ms gap, the data bits, a final burst. A bit is
+# a 0.58 ms burst and a gap of 0.56 ms (a 0) or 1.69 ms (a 1).
+# The output is `sck` (to the transistor that drives the IR LED; idle low). `line` is a scratch bit: the program shifts
+# the next data bit onto it and reads it back. So give `line` any free pin of P5..P18, connect nothing to it, and point
+# input 1 at the same pin (P5..P10 are read back inside the chip).
+# The host queues all the bytes of a frame before it starts, normally four: address, ~address, command, ~command (sent
+# LSB first, as they are). The frame ends when the transmit FIFO is empty after a byte.
+# Not done: repeat codes, the 108 ms frame period (the host waits between frames).
+program nec_tx
+  state IDLE  { dwell 0; pins sck=0;
+                on tx_nonempty -> LEAD;  else -> IDLE }
+  # leader: 16 passes (c1 wraps from 0) of 11 x 2 carrier cycles
+  state LEAD  { dwell 0; c1 = 0;
+                else -> LINIT }
+  state LINIT { dwell 0; c0 = 11;
+                else -> LA }
+  state LA    { dwell 0; pins sck=1; c0--;
+                else -> LB }
+  state LB    { dwell 1; pins sck=0;
+                else -> LC }
+  state LC    { dwell 0; pins sck=1;
+                else -> LD }
+  state LD    { dwell 0; pins sck=0;
+                on c0_zero -> LOUT;  else -> LE }
+  state LE    { dwell 0;
+                else -> LA }
+  state LOUT  { dwell 0; c0 = 11; c1--;
+                on c1_zero -> GAP;  else -> LA }
+  # 16 x 32 ticks = 4.5 ms (c0 wraps from 0)
+  state GAP   { dwell 0; c0 = 0;
+                else -> GAPW }
+  state GAPW  { dwell 31; c0--;
+                on c0_zero -> PULL;  else -> GAPW }
+
+  state PULL  { dwell 0; pull; c1 = 8;
+                else -> MARK }
+  # a bit: burst of 22 carrier cycles, then the gap. Its length in ticks: 64 for a 0, 193 for a 1.
+  state MARK  { dwell 0; c0 = 11;
+                else -> MA }
+  state MA    { dwell 0; pins sck=1; c0--;
+                else -> MB }
+  state MB    { dwell 1; pins sck=0;
+                else -> MC }
+  state MC    { dwell 0; pins sck=1;
+                else -> MD }
+  state MD    { dwell 0; pins sck=0;
+                on c0_zero -> SEL;  else -> ME }
+  state ME    { dwell 0;
+                else -> MA }
+  state SEL   { dwell 1; shift_out;
+                on in_high -> ONE;  else -> SH1 }
+  state ONE   { dwell 0; c0 = 4;
+                else -> LONG }
+  state LONG  { dwell 31; c0--;
+                on c0_zero -> SH1;  else -> LONG }
+  state SH1   { dwell 31;
+                else -> SH2 }
+  state SH2   { dwell 27; c1--;
+                on c1_zero -> BYTE;  else -> MARK }
+  state BYTE  { dwell 0;
+                on tx_nonempty -> PULL;  else -> STOP }
+
+  # final burst
+  state STOP  { dwell 0; c0 = 11;
+                else -> SA }
+  state SA    { dwell 0; pins sck=1; c0--;
+                else -> SB }
+  state SB    { dwell 1; pins sck=0;
+                else -> SC }
+  state SC    { dwell 0; pins sck=1;
+                else -> SD }
+  state SD    { dwell 0; pins sck=0;
+                on c0_zero -> IDLE;  else -> SE }
+  state SE    { dwell 0;
+                else -> SA }

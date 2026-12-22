@@ -1,0 +1,58 @@
+# 1-WIRE MASTER (standard speed): reset with presence detect, byte exchange, single bits. One tick = 6 us
+# (period 360 at 60 MHz). The wire is open drain with a pull-up; input 1 reads the same pin.
+# Host commands:
+#   0         reset pulse; one result byte: 1 = a device answered with a presence pulse, 0 = none
+#   1, byte   send `byte` (LSB first) and read the bus at the same time; to read, send 0xFF.
+#             One result byte, BIT-REVERSED (the first bit received is in the top)
+#   2, bit    a single time slot sending bit 0 of `bit` (1 to read); the bit read is bit 0 of the result byte, the other
+#             bits of it mean nothing. This is what a ROM search needs.
+# Slot: low for 6 us, the data bit from then on, sampled 12 us after the start, released after 60 us, 12 us recovery.
+# Not done: overdrive speed, strong pull-up for parasite power, CRC-8 (the host checks it).
+program onewire_master
+  state INIT  { dwell 0; pins line=1;
+                on tx_nonempty -> CMD;  else -> INIT }
+  state CMD   { dwell 0; pull;
+                else -> D0 }
+  state D0    { dwell 0; c1 = sh;
+                on c1_zero -> R0;  else -> D1 }
+  state D1    { dwell 0; c1--;
+                on c1_zero -> BY;  else -> BT }
+
+  state BY    { dwell 0; c0 = 8;
+                else -> WAIT }
+  state BT    { dwell 0; c0 = 1;
+                else -> WAIT }
+  state WAIT  { dwell 0;
+                on tx_nonempty -> LOAD;  else -> WAIT }
+  state LOAD  { dwell 0; pull;
+                else -> LOW }
+  # one time slot per bit
+  state LOW   { dwell 0; pins line=0;
+                else -> DATA }
+  state DATA  { dwell 0; shift_out; c0--;
+                else -> SMP }
+  state SMP   { dwell 7; sample;
+                else -> REL }
+  state REL   { dwell 1; pins line=1;
+                on c0_zero -> PUSH;  else -> LOW }
+  state PUSH  { dwell 0; push;
+                else -> INIT }
+
+  # reset: 5 x 16 ticks = 480 us low, sample presence 72 us after release, then 480 us more
+  state R0    { dwell 0; c0 = 5;
+                else -> RL }
+  state RL    { dwell 15; pins line=0; c0--;
+                on c0_zero -> RP;  else -> RL }
+  state RP    { dwell 11; pins line=1;
+                else -> RS }
+  state RS    { dwell 0; sample; c0 = 5;
+                else -> RT }
+  state RT    { dwell 15; c0--;
+                on c0_zero -> RQ;  else -> RT }
+  # c0 is 0 here: that is the "no device" result
+  state RQ    { dwell 0;
+                on rx_lsb -> CODE;  else -> ONE }
+  state ONE   { dwell 0; c0 = 1;
+                else -> CODE }
+  state CODE  { dwell 0; push_c0;
+                else -> INIT }

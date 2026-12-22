@@ -115,7 +115,7 @@ start = time.ticks_ms()
 while time.ticks_diff(time.ticks_ms(), start) < 10000:
     data = engine.read_available()
     if data:                                        # each byte arrives bit-reversed
-        print("received", bytes(int("{:08b}".format(b)[::-1], 2) for b in data))
+        print("received", bytes(sum((b >> i & 1) << (7 - i) for i in range(8)) for b in data))
 if engine.status()["rx_overflow"]:
     print("some bytes were lost: the 8-byte receive FIFO filled up")
 """, rate=115200),
@@ -133,6 +133,99 @@ engine.send(bytes([0, 32, 0,  32, 0, 0]))       # queue BEFORE starting: a slow 
 engine.start()
 print("sent")
 """, ticks=None, settings={"period": 1}),
+    "i2c_master": _preset(
+        "I2C master: write and read, any number of bytes. Needs pull-up resistors on SDA and SCL.", _I2C_PINS,
+        """engine.start()
+# read two bytes from register 0 of device 0x48: START, address, register, START again, address+1, two reads, STOP
+engine.send(bytes([1, 2, 0x48 << 1, 2, 0x00, 1, 2, (0x48 << 1) | 1, 3, 4, 0]))
+result = engine.read(5)                       # three ACK results (bit 0 = 0: acknowledged), then the two bytes
+if len(result) == 5 and not any(r & 1 for r in result[:3]):
+    print("read", list(result[3:]))
+else:
+    print("no answer", list(result))
+""", rate=100000, settings={"open_drain": 1}, same={"pin_in": "pin_line", "pin_in2": "pin_sck"}, master=True, ticks=9),
+    # fixed timing: the tick periods below are for a 60 MHz chip clock
+    "onewire_master": _preset(
+        "1-Wire master (reset, read, write). Needs a pull-up resistor and a 60 MHz chip clock.", {"pin_line": "DQ"},
+        """def command(*bytes_):
+    engine.send(bytes(bytes_))
+    return engine.read(1)
+
+def exchange(value):                          # the result arrives bit-reversed
+    result = command(1, value)
+    return sum((result[0] >> i & 1) << (7 - i) for i in range(8)) if result else None
+
+engine.start()
+if command(0) == b"\x01":
+    exchange(0x33)                            # READ ROM (one device on the bus)
+    print("ROM code", [exchange(0xFF) for i in range(8)])
+else:
+    print("no device answered the reset")
+""", ticks=None, settings={"period": 360, "open_drain": 1}, same={"pin_in": "pin_line"}),
+    "ps2_rx": _preset(
+        "Receive from a PS/2 keyboard or mouse (5 V device: use level shifting). Needs a 60 MHz chip clock.",
+        {"pin_in": "DATA", "pin_in2": "CLOCK"},
+        """engine.start()
+print("listening for 10 seconds...")
+start = time.ticks_ms()
+while time.ticks_diff(time.ticks_ms(), start) < 10000:
+    for b in engine.read_available():             # each byte arrives bit-reversed
+        print("scan code", hex(sum((b >> i & 1) << (7 - i) for i in range(8))))
+""", ticks=None, settings={"period": 600}),
+    "dali_tx": _preset(
+        "Send DALI lighting commands (Manchester). Needs a DALI interface circuit.",
+        {"pin_sck": "DALI output", "pin_line": "nothing (scratch pin, leave open)"},
+        """engine.start()
+engine.send(bytes([0xFF, 0x05]))              # all lamps: go to maximum level
+print("sent")
+""", ticks=16, rate=1200, same={"pin_in": "pin_line"}),
+    "midi_tx": _preset(
+        "Send MIDI messages.", {"pin_line": "MIDI out (through the output circuit)"},
+        'engine.start()\nengine.send(bytes([0x90, 60, 100]))     # note on, middle C\n'
+        'start = time.ticks_ms()\nwhile time.ticks_diff(time.ticks_ms(), start) < 500:\n    pass\n'
+        'engine.send(bytes([0x80, 60, 0]))       # note off\nprint("sent")\n', rate=31250),
+    "midi_rx": _preset(
+        "Receive MIDI messages.", {"pin_in": "MIDI in (from the opto-isolator)"},
+        """engine.start()
+print("listening for 10 seconds...")
+start = time.ticks_ms()
+while time.ticks_diff(time.ticks_ms(), start) < 10000:
+    for b in engine.read_available():             # each byte arrives bit-reversed
+        print("MIDI", hex(sum((b >> i & 1) << (7 - i) for i in range(8))))
+""", rate=31250, engine=1),
+    "dmx_tx": _preset(
+        "Send DMX512 lighting data. Needs an RS-485 driver.", {"pin_line": "DMX data"},
+        """engine.start()
+levels = [0, 255, 128, 64]                    # the start code, then channels 1..3
+# 0 = BREAK, then chunks of up to 15 slots, each with its length in front. Repeat this to refresh the lamps.
+engine.send(bytes([0, len(levels)] + levels))
+print("sent")
+""", rate=250000),
+    "nec_tx": _preset(
+        "Send an NEC infrared remote-control code. Needs an IR LED with a driver and a 60 MHz chip clock.",
+        {"pin_sck": "IR LED driver", "pin_line": "nothing (scratch pin, leave open)"},
+        """address, command = 0x04, 0x08
+engine.send(bytes([address, address ^ 0xFF, command, command ^ 0xFF]))     # queue BEFORE starting
+engine.start()
+print("sent")
+""", ticks=None, settings={"period": 526}, same={"pin_in": "pin_line"}),
+    "jtag_master": _preset(
+        "JTAG controller: move through the TAP states and shift registers.",
+        {"pin_line": "TDI", "pin_sck": "TCK", "pin_cs": "TMS", "pin_in": "TDO"},
+        """def reverse(value, n):                        # results have the first bit on top
+    return sum((value >> i & 1) << (n - 1 - i) for i in range(n))
+
+engine.start()
+engine.send(bytes([0x85, 0x1F, 0x81, 0x00, 0x83, 0x01]))     # reset, Run-Test/Idle, Shift-DR
+idcode = 0
+for i in range(4):                            # after reset the data register is IDCODE
+    engine.send(bytes([0x48 if i == 3 else 0x08, 0x00]))
+    result = engine.read(1)
+    if result:
+        idcode |= reverse(result[0], 8) << (8 * i)
+engine.send(bytes([0x82, 0x01]))              # back to Run-Test/Idle
+print("IDCODE", hex(idcode))
+""", ticks=4, rate=1000000, same={"pin_in2": "pin_line"}, master=True),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),

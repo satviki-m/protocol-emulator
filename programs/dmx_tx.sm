@@ -1,0 +1,33 @@
+# DMX512 TRANSMITTER (lighting). 250 kbit/s, 8N2, 8 ticks per bit (period 30 at 60 MHz). `line` feeds an RS-485 driver.
+# The host sends chunks:
+#   0             start a new packet: BREAK (176 us low), then mark-after-break (16 us high)
+#   N, N bytes    N = 1..15 slots of the current packet
+# A packet is therefore: 0, then chunks. The first slot of a packet is the start code (0 for dimmer data), then channel
+# 1, 2, ... up to 512. The line stays high while the host is away, which DMX allows for up to a second between slots.
+# The host is responsible for the minimum packet time (1.2 ms from break to break: 24 slots or a pause).
+# Not done: receiving, RDM.
+program dmx_tx
+  state IDLE  { dwell 0; pins line=1;
+                on tx_nonempty -> CMD;  else -> IDLE }
+  state CMD   { dwell 0; pull;
+                else -> D0 }
+  state D0    { dwell 0; c1 = sh;
+                on c1_zero -> BRK;  else -> WAIT }
+
+  # 11 x 32 ticks = 176 us
+  state BRK   { dwell 0; c0 = 11;
+                else -> LOW }
+  state LOW   { dwell 31; pins line=0; c0--;
+                on c0_zero -> MAB;  else -> LOW }
+  state MAB   { dwell 31; pins line=1;
+                else -> IDLE }
+
+  # slots: c1 counts those left in the chunk
+  state WAIT  { dwell 0;
+                on tx_nonempty -> START;  else -> WAIT }
+  state START { dwell 7; pins line=0; pull; c0 = 8;
+                else -> DATA }
+  state DATA  { dwell 7; shift_out; c0--;
+                on c0_zero -> STOP;  else -> DATA }
+  state STOP  { dwell 15; pins line=1; c1--;
+                on c1_zero -> IDLE;  else -> WAIT }
