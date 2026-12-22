@@ -1,8 +1,8 @@
 name: formal
 
-# Formal proofs: engine equivalence for any table (E9), plus program-level proofs on the engine RTL
-# (UART, SPI, I2C): generate invariants from the compiled table, prove by k-induction, check cover.
-# Runs in a few minutes; the 80-minute gds flow is separate.
+# Formal proofs: the engine against a golden model for any table, plus program-level proofs on the engine RTL
+# (UART, SPI, I2C, CAN, USB). README section 9 says which claims are unbounded proofs, bounded or tests.
+# Runs in well under an hour; the 80-minute gds flow is separate.
 on:
   push:
   pull_request:
@@ -17,11 +17,8 @@ jobs:
       - uses: YosysHQ/setup-oss-cad-suite@v3
         with:
           github-token: ${{ github.token }}
-      - name: Engine equivalence for any table (E9), 4 / 8 / 16 states
-        run: |
-          cd formal/e9
-          sh run_e9.sh sby 2 3 4 | tee e9.out
-          ! grep -q "rc=[1-9]" e9.out
+      - name: Engine vs a golden model, for any program table, 4 and 32 states (and five broken engines)
+        run: sh formal/engine/run.sh sby
       - name: UART TX program proof
         run: sh formal/uart_tx/run.sh sby
       - name: SPI master program proof

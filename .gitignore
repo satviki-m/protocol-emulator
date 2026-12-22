@@ -13,9 +13,7 @@ test/results.xml
 test/gate_level_netlist.v
 
 # formal run outputs
-formal/**/e9_a*/
 formal/**/*.log
-formal/**/e9_a*.sby
 formal/uart_tx/table.vh
 formal/uart_tx/uart_tx/
 formal/uart_tx/uart_tx_cover/
@@ -58,3 +56,7 @@ formal/can_rx/mutant.sm
 formal/can_tx/table.vh
 formal/can_tx/can_tx/
 formal/can_tx/mutant.sm
+formal/engine/*.sby
+formal/engine/prove_a*/
+formal/engine/cover/
+formal/engine/mutant*/
