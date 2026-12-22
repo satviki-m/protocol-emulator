@@ -44,6 +44,8 @@ The details of the wiring and of the host bytes are in each file's header.
   intermission, and it does not retry by itself after losing arbitration.
 * The receiver flags a stuffing error in its status byte but does not abort the frame, so after such an error the bytes
   delivered can be wrong in content and number.
+* The receiver handles remote frames and DLC 9 to 15, and waits for 6 recessive bit times after each frame. It takes
+  standard (11-bit identifier) frames only and does not drive the ACK slot.
 
 **CAN error frames** (`can_error_frame.sm`)
 * Supported (**tested**): reports a 6-bit dominant flag followed by an 8-bit recessive delimiter; sends an active error flag when

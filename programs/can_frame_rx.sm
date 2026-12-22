@@ -33,4 +33,10 @@ program can_frame_rx
   state P6    { dwell 0; push;
                 else -> ST }
   state ST    { dwell 0; push_status;
-                else -> IDLE }
+                else -> QL }
+  # the frame is still on the bus (CRC delimiter, ACK slot, end of frame): wait for 6 recessive bit times in a row before
+  # looking for the next start bit, or the ACK would be taken for one
+  state QL    { dwell 0; c0 = 12;
+                else -> QH }
+  state QH    { dwell 3; c0--;
+                on in_low -> QL;  on c0_zero -> IDLE;  else -> QH }

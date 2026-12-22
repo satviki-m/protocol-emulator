@@ -21,8 +21,9 @@ def msb_first(value, n):
     return [(value >> i) & 1 for i in range(n - 1, -1, -1)]
 
 
-def frame(identifier, data):
-    bits = [0] + msb_first(identifier, 11) + [0, 0, 0] + msb_first(len(data), 4)
+def frame(identifier, data, rtr=0, dlc=None):
+    """rtr=1 is a remote frame; dlc defaults to len(data) and may differ (remote frames, or 9..15 for 8 bytes)."""
+    bits = [0] + msb_first(identifier, 11) + [rtr, 0, 0] + msb_first(len(data) if dlc is None else dlc, 4)
     for byte in data:
         bits += msb_first(byte, 8)
     bits += msb_first(crc15(bits), 15)

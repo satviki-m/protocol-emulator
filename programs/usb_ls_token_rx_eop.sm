@@ -1,6 +1,7 @@
 # USB low-speed TOKEN receiver that also waits for the end of packet. Same as usb_ls_token_rx (SYNC, PID, address +
 # endpoint, CRC5; the host gets SYNC, PID, two field bytes and a status byte), but the status byte is only pushed once
 # the line shows SE0 (both data lines low), so the host knows the packet really ended.
+# A handshake (ACK, NAK, STALL) has no fields: the host gets SYNC, PID and the status byte (CRC bad), three bytes.
 # Input pin 1 = D- (J = 1, K = 0; NRZI data), input pin 2 = D+ (the condition `se0` is "both inputs low").
 # Needs the engine configured with NRZI on, stuffing on, CRC-5 (see src/project.v, engine 1).
 program usb_ls_token_rx_eop
@@ -17,7 +18,7 @@ program usb_ls_token_rx_eop
   state P2    { dwell 0; push; c0 = 8;
                 else -> D1 }
   state D1    { dwell 7; recv_data; c0--;
-                on c0_zero -> P3;  else -> D1 }
+                on c0_zero -> P3;  on se0 -> ST;  else -> D1 }     # SE0 here: a handshake, it has no more bytes
   state P3    { dwell 0; push; c0 = 8;
                 else -> D2 }
   state D2    { dwell 7; recv_data; c0--;

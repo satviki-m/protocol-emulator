@@ -6,7 +6,8 @@
 //   * no data bit is skipped or counted twice, and a stuff bit is never counted
 //   * then one status byte {stuff error, CRC ok} is delivered: CRC-5 over data bits 17..32 only, residue 01100
 //   * a packet starts only on a K (D- low; with EOP: D+ high)
-//   * with EOP: the status byte is delivered only after SE0 (both data lines low) was seen
+//   * with EOP: the status byte is delivered only after SE0 (both data lines low) was seen, and a packet that shows SE0
+//     before its first field byte is complete (a handshake) ends there with the status byte
 // It says where the program delivers what for whatever arrives; it does not say the sampling points are well placed
 // inside a bit (that is checked by the test vector in usb_rx_cover.v and the cocotb tests).
 `default_nettype none
@@ -119,8 +120,10 @@ module usb_rx_proof (
         P4:   assert (n == 32 && c0 == 0);
 `ifdef EOP
         EOPW: assert (n == 32);
-`endif
+        ST:   assert (n == 32 || n <= 24);      // or SE0 came early, in the first field byte: a handshake
+`else
         ST:   assert (n == 32);
+`endif
         default: ;
       endcase
     end

@@ -457,6 +457,27 @@ async def test_usb_token_rx_waits_for_eop(dut):
         await ClockCycles(dut.clk, 40)
         assert await host.read(RX) == 0x01, "status after EOP: CRC ok, no stuff error"
 
+    # a handshake (SYNC, PID, end of packet) is shorter than a token: it ends at its SE0 with a status byte (CRC bad, as
+    # there is none), and the packet after it is received
+    async def packet(levels):
+        for level in levels:
+            lines(level)
+            await ClockCycles(dut.clk, 16)
+        dut.uio_in.value = 0xF9                     # SE0
+        await ClockCycles(dut.clk, 32)
+        lines(1)
+        await ClockCycles(dut.clk, 40)
+
+    await packet(usb_packet.levels(usb_packet.ACK))
+    got = [await host.read(RX) for _ in range(3)]
+    assert got[:2] == [usb_packet.reverse(usb_packet.SYNC), usb_packet.reverse(usb_packet.ACK)] and not got[2] & 1, got
+    assert int(await host.read(FIFO_STATUS)) & 4, "nothing else for a handshake"
+    _, levels = usb_token.token("IN", 0x15, 0xE)
+    expected = can_frame.pack_bytes(usb_token.token.logical)[:4] + [0x01]
+    await packet(levels)
+    got = [await host.read(RX) for _ in range(5)]
+    assert got == expected, f"token after a handshake: {[hex(v) for v in got]}"
+
 
 @cocotb.test()
 async def test_engine_watches_other_engine(dut):
@@ -2050,3 +2071,31 @@ async def test_dht_rx(dut):
     await sensor
     await ClockCycles(dut.clk, 400)
     assert await receive(dut, host, 2) == [0x37, 4], "one whole byte, then 4 bits still missing"
+
+
+@cocotb.test()
+async def test_can_rx_real_bus(dut):
+    """The variable-length CAN receiver on a bus with other nodes: they drive the ACK slot dominant, and frames follow each
+    other after the 3-bit intermission. Also remote frames (they have a DLC but no data) and DLC 9..15 (8 data bytes)."""
+    host = await start(dut)
+    await host.load_program(0, "can_frame_rx_var")
+    await host.write(SEL, 0)
+    await host.write(PIN_IN, 12)
+    await host.write(PER_LO, 8)                     # 64 clocks per bit
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
+    tail = [1, 0, 1] + [1] * 7 + [1] * 3            # CRC delimiter, ACK (dominant), ACK delimiter, EOF, intermission
+    eight = [1, 2, 3, 4, 5, 6, 7, 8]
+    frames = [(0x123, [0xA5], {}), (0x000, [], {}), (0x2A3, [], {"rtr": 1, "dlc": 4}), (0x001, [0x11, 0x22], {}),
+              (0x456, eight, {}), (0x7FF, [], {"rtr": 1, "dlc": 15}), (0x555, eight, {"dlc": 12}), (0x0F0, eight, {"dlc": 9}),
+              (0x7FF, [0x5A], {})]
+    wire, expected = [], []
+    for identifier, data, kind in frames:
+        bits, on_bus = can_frame.frame(identifier, data, **kind)
+        wire += on_bus + tail
+        expected += can_frame.pack_bytes(bits[:16]) + [can_frame.pack_bytes(bits[11:19])[0]] + data + [0x01]
+    driver = cocotb.start_soon(drive_bits(dut, wire, clocks_per_bit=64))
+    got = await receive(dut, host, len(expected))
+    await driver
+    assert got == expected, f"got {[hex(v) for v in got]}, expected {[hex(v) for v in expected]}"
+    await ClockCycles(dut.clk, 64 * 12)
+    assert int(await host.read(FIFO_STATUS)) & 4, "nothing more: no frame was invented from the ACK slot"
