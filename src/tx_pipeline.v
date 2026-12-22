@@ -29,14 +29,17 @@ module tx_pipeline (
     output wire       stuff_due,    // the next bit must be KIND_STUFF
     output wire [20:0] state_o      // {crc, stuff run, stuff last bit}: for the proof only
 );
+  /* verilator lint_off UNUSEDSIGNAL */
   localparam [1:0] KIND_RAW = 2'd0, KIND_DATA = 2'd1, KIND_CRC = 2'd2, KIND_STUFF = 2'd3;
+  /* verilator lint_on UNUSEDSIGNAL */
 
   wire [15:0] crc;
   wire stuff_bit, due;
   wire [3:0] run;  wire last;
 
   // 1. which bit goes on the wire (before NRZI)
-  wire crc_out_bit = crc[crc_width - 5'd1] ^ crc_invert;
+  wire [3:0] crc_msb = crc_width[3:0] - 4'd1;                        // width 16 wraps to bit 15
+  wire crc_out_bit = crc[crc_msb] ^ crc_invert;
   wire wire_bit    = (kind == KIND_CRC)   ? crc_out_bit :
                      (kind == KIND_STUFF) ? stuff_bit   : data_bit;
 
@@ -54,7 +57,9 @@ module tx_pipeline (
   assign stuff_due = stuff_en && due;
 
   // 4. NRZI turns the bit into a line level
+  /* verilator lint_off UNUSEDSIGNAL */
   wire nrzi_level, nrzi_prev;
+  /* verilator lint_on UNUSEDSIGNAL */
   nrzi_encoder nrzi (.clk(clk), .rst_n(rst_n && !restart), .step(send), .data_in(wire_bit), .level(nrzi_level), .previous_level(nrzi_prev));
   assign level = nrzi_en ? nrzi_level : wire_bit;
 endmodule

@@ -9,7 +9,37 @@ on:
   workflow_dispatch:
 
 jobs:
+  # A run takes over two hours, so a push to a pull request only rebuilds when it changes the hardware. (A `paths:`
+  # filter cannot do this: on pull requests GitHub matches it against the whole pull request, not the new commits.)
+  # Pushes to main and manual runs always build: the submission needs their artifacts.
+  changes:
+    runs-on: ubuntu-26.04
+    outputs:
+      hardware: ${{ steps.diff.outputs.hardware }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.pull_request.head.sha }}
+        run: |
+          hardware=true
+          if [ "${{ github.event.action }}" = synchronize ] &&
+             git diff --quiet "$BEFORE" "$AFTER" -- src info.yaml .github/workflows/gds.yaml; then
+            hardware=false
+          fi
+          echo "hardware=$hardware" >> "$GITHUB_OUTPUT"
+
   gds:
+    needs: changes
+    if: needs.changes.outputs.hardware == 'true'
+    # A newer hardware change makes the older run pointless: cancel it. A run that builds nothing gets a group of its
+    # own, so it can never cancel a build.
+    concurrency:
+      group: gds-${{ needs.changes.outputs.hardware == 'true' && github.ref || github.run_id }}
+      cancel-in-progress: true
     runs-on: ubuntu-26.04
     steps:
       - name: checkout repo

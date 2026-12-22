@@ -57,8 +57,10 @@ module engine_block #(
   // transmit FIFO: host -> engine
   wire [7:0] tx_data;
   wire       tx_empty, tx_full, pop;
+  /* verilator lint_off PINCONNECTEMPTY */   // outputs this block has no use for
   byte_fifo tx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(tx_push), .din(tx_byte),
                      .pop(pop), .dout(tx_data), .empty(tx_empty), .full(tx_full), .level(), .overflow());
+  /* verilator lint_on PINCONNECTEMPTY */
 
   // receive FIFO: engine -> host
   wire       rx_push, rx_empty, rx_full, rx_overflow;
@@ -69,13 +71,15 @@ module engine_block #(
   assign rx_irq = (irq_level != 4'd0) && (rx_level >= irq_level);
 
   wire [AB-1:0] state;
+  /* verilator lint_off PINCONNECTEMPTY */   // the unconnected outputs exist for the formal proofs
   engine_slice #(.ABITS(AB)) engine (
       .clk(clk), .rst_n(engine_rst_n), .tick(tick), .tbl(tbl),
       .tx_valid(!tx_empty), .tx_data(tx_data), .miso(pin_sync), .miso2(pin2_sync), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .resync_en(resync_en), .stuff_limit(stuff_cfg[3:0]), .stuff_only_ones(stuff_cfg[4]),
       .crc_width(crc_cfg[4:0]), .crc_poly(crc_cfg[20:5]), .crc_init(crc_cfg[36:21]), .crc_residue(crc_cfg[52:37]), .crc_invert(crc_cfg[53]),
       .pop(pop), .bit_sent(), .rx_push(rx_push), .rx_data(rx_data),
       .line(line), .sck(sck), .cs_n(cs_n),
-      .state(state), .c0(), .dwell_o(), .sh_o(), .rx_o());
+      .state(state), .c0(), .c1(), .dwell_o(), .sh_o(), .rx_o(), .rx_state_o(), .tx_state_o());
+  /* verilator lint_on PINCONNECTEMPTY */
 
   assign busy       = enable && (state != 0);
   assign fifo_flags = {rx_overflow, rx_full, rx_empty, tx_full, tx_empty};
