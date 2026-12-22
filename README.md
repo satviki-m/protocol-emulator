@@ -684,7 +684,9 @@ the engine RTL (**proved**): UART receive and the SPI peripheral (section 9.4), 
 * `formal/hc595`: every byte clocked MSB first, the data held while the clock is high, the latch only after the Nth byte.
 * `formal/servo`: a pulse of exactly 521 + 2 x value ticks for every value, then 8209 ticks low.
 * `formal/midi`: the MIDI tables are identical to the UART tables, so the UART proofs cover them.
-These four are not yet run by CI. The other programs have no proof.
+* `formal/i2c_full`: every command of the I2C master against the pin rules (data bits, ACK and NACK, START and STOP,
+  clock stretching, minimum clock times), for any behaviour of the bus.
+These five are not yet run by CI. The other programs have no proof.
 The details of the wiring and of the host bytes are in each file's header.
 
 **Known hardware fault, not yet fixed** (`src/byte_fifo.v`): after the FIFO pointers have wrapped, the "full" flag never
@@ -730,10 +732,11 @@ transmit FIFO when it reports empty, with at most 8 bytes (the long WS2812 and D
 * Not supported: timing of the latch gap (the host waits), RGBW-specific handling (it is just bytes), reading back.
 
 **I2C master with reads** (`i2c_master.sm`)
-* Supported: the host builds transactions from START, write, read with ACK or NACK, and STOP, so any number of bytes,
-  repeated START and register reads work; clock stretching is honoured.
+* Supported (**proved** at the pins, **tested** against a model device): the host builds transactions from START, write,
+  read with ACK or NACK, and STOP, so any number of bytes, repeated START and register reads work; clock stretching is
+  honoured.
 * Not supported: arbitration, stopping by itself on a NACK. It uses all 32 states. `i2c_master_write1` and
-  `i2c_master_arb` remain the formally proved programs.
+  `i2c_master_arb` also have proofs.
 
 **1-Wire master** (`onewire_master.sm`)
 * Supported: standard-speed reset with presence detect, byte exchange, single time slots (for a ROM search).
