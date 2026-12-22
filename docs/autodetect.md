@@ -7,8 +7,8 @@ passes the bytes on, with no host.
 
 ## 1. What happens
 
-1. **Listen** on two bidirectional pins, A = `P11` and B = `P12` (after the usual synchronizers and glitch filter). They
-   are inputs; bidirectional so that an allowed reply can use the same wire.
+1. **Listen** on two bidirectional pins, A = `P11` and B = `P12`, after synchronizers and a **glitch filter**: a new level
+   counts once it has lasted **4 clocks** (`deglitch()`; per pin, the believed level and a 2-bit count). They are inputs; bidirectional so that an allowed reply can use the same wire.
 2. **Measure.** Counters and timers only; no sample buffer, no divider, no multiplier.
 3. **Decide** after 500 edges, or after 17 ms of silence following at least 8.
 4. **Match** the measurements against stored signatures. A match is a **known** protocol.
@@ -22,22 +22,51 @@ received: the first bytes are lost.
 
 ## 2. Measurements
 
-Listening may start in the middle of a message. Per input: the idle level (that of the latest gap, or of the latest
-pause on a single signal; high until one is seen), the present pulse width, the shortest pulse, how many pulses were neither that half period nor a gap, edges seen while the other input was high and
-while it was low, and whether every burst of edges between gaps was a whole number of bytes (the burst before the first gap is not counted).
+Listening may start in the middle of a message. Per input: the idle level (that of the latest pulse longer than a half
+period, or of the latest pause on a single signal; high until one is seen), the present pulse width, the shortest pulse,
+whether each level has had a pulse longer than the shortest, edges seen while the other input was high and while it was
+low, and whether every burst of edges between gaps was a whole number of bytes (the burst before the first gap is not
+counted).
 
-An input is a **clock** if it has 16 or more edges and every pulse is its half period (within 50 %) or a gap (4 or more
-half periods). The other input is then data.
+An input is a **clock** if it has 16 or more edges and **one of its two levels never lasts longer than 1.5 half periods**.
+The other level may: bytes of an SPI transfer are often 1 to 3 half periods apart. A gap (4 or more half periods) counts
+as long too, so a wire that only carries spikes is not a clock. The other input is then data.
+
+**Which half of the clock did the data change in?** Sender and receiver skew must not decide it, so a data edge within a
+quarter half period **before** a clock edge belongs to that edge: it is held (one flag) until the quarter has passed or
+the clock moves, then counted against the clock's level at that moment.
 
 With no clock, input A is measured in **units** (the bit time):
 
 * The unit starts as the shortest of the first 12 pulses. A much shorter one later restarts the measurement. Noise
   pushes a minimum down, so it is then refined to the average of each 8 single-unit pulses (add and shift).
 * Each pulse is counted in whole units, rounding; a remainder over a quarter unit counts as "off the grid".
-* **Frame trials** run side by side for frame lengths 7 to 12: each takes an edge leaving idle as a start bit and checks
-  that the line is idle in the middle of the last bit. A failed frame just tries the next edge, so a trial finds its own
-  alignment in traffic that never pauses. The length with the longest unbroken run of good frames (at least 4, the
-  shortest on a tie) is the frame length.
+* A **pause** is 11 units or more. (Not 10: a zero byte with even parity holds the line low for 10.)
+* **Frame trials** run side by side for frame lengths 7 to 12, and have **no timers**. The bit-time counter, which
+  restarts on every edge, gives one **mid-bit strobe** as it passes half a unit (`mid_bits()`). A trial takes an edge
+  leaving idle as a start bit, counts `length - 1` strobes, and checks that the line is idle at the next one, the middle
+  of the last bit. A failed frame just tries the next edge, so a trial finds its own alignment in traffic that never
+  pauses. The length with the longest unbroken run of good frames is the frame length if that run is **8 or more**
+  (the shortest on a tie). The run counts saturate at 15.
+
+The frame trials in Verilog, co-simulated with the model on 220,000 random events with no difference:
+
+```verilog
+// per trial, LAST = length - 1; clear on start-over, or when the unit or the idle level changes
+wire       at_end = running && strobe && bits == LAST;
+wire       good   = level == idle;
+wire [3:0] next   = (streak == 4'hF) ? 4'hF : streak + 4'd1;
+always @(posedge clk)
+  if (clear) begin running <= 0; bits <= 0; streak <= 0; longest <= 0; end
+  else begin
+    if (at_end) begin
+      running <= 0;  bits <= 0;  streak <= good ? next : 4'd0;
+      if (good && next > longest) longest <= next;
+    end else if (running && strobe) bits <= bits + 4'd1;
+    if (edge_a && (!running || at_end) && level != idle) begin running <= 1; bits <= 0; end
+  end
+// frame_length: the largest `longest` that is at least 8, the shortest length on a tie; else 0
+```
 
 Also recorded: the first low pulse, the high after it and the second low (1-Wire reset and presence, NEC leader).
 
@@ -61,14 +90,14 @@ host-writable ones could be added in front of them without changing anything els
 | 4 | `CHANGES_LOW` | data changes while the clock is low |
 | 5 | `ON_GRID` | pulses are whole numbers of units |
 | 6 | `LOW_LE9` | no low pulse over 9 units |
-| 7 | `FRAME10` | frames of 10 units |
+| 7 | `FRAME10` | frames of 10 units (8 good in a row) |
 | 8 | `LEAD_NEC` | first low is 8 to 10 ms |
 | 9 | `LEAD_1WIRE` | first low is 440 to 960 us |
 | 10 | `PRESENCE` | then high 10 to 70 us, low 60 to 240 us |
 | 11 | `CAN_RATE` | unit within 3 % of 1 / (125k, 250k, 500k, 1M) |
 | 12 | `UART_RATE` | unit within 3 % of a standard baud, 1200 to 1M |
 | 13 | `CAN_SHAPE` | a burst of 30+ units in which no level lasts over 5 (bit stuffing) |
-| 14 | `LINE_CODED` | no level ever lasts over 2 units (Manchester and the like) |
+| 14 | `LINE_CODED` | the level that is **not** idle never lasts over 2 units (Manchester and the like) |
 | 15 | `NINE_BITS` | every burst is 9 clocks per byte (plus START and STOP) |
 
 | Signature | Must be 1 | Must be 0 | Loads |
@@ -80,7 +109,7 @@ host-writable ones could be added in front of them without changing anything els
 | SPI mode 1 | 0, 3 | 2, 4, 15 | `clocked_rx`, falling edge |
 | SPI mode 2 | 0, 2, 3 | 4, 15 | `clocked_rx`, falling edge |
 | SPI mode 3 | 0, 2, 4 | 3, 15 | `clocked_rx` |
-| CAN | 1, 5, 11, 13 | 0 | `can_frame_rx_var` |
+| CAN | 1, 5, 11, 13 | 0, 14 | `can_frame_rx_var` |
 | UART | 1, 5, 6, 7, 12 | 0, 14 | `uart_rx` |
 
 ## 4. Protocols nobody has defined
@@ -89,8 +118,8 @@ Two generic receivers cover a signal that matches nothing:
 
 | Structure found | Template | Filled with |
 |-----------------|----------|-------------|
-| a clock | `clocked_rx`: sample one edge of B, push every 8 bits (`sw/model/templates/`) | which input is the clock, the edge after which data holds still |
-| no clock, pulses on a grid, frames of 7 to 10 units | `uart_rx`: start bit, sample each bit time | bit time, idle level, data bits = length - 2 |
+| a clock, and data that changes in only one half of it | `clocked_rx`: sample one edge of B, push every 8 bits (`sw/model/templates/`) | which input is the clock, the edge after which data holds still |
+| no clock, pulses on a grid, frames of 7 to 10 units (8 good in a row) | `uart_rx`: start bit, sample each bit time | bit time, idle level, data bits = length - 2 |
 
 The host is told only one thing about how sure the chip is: **known** (a signature matched) or **inferred**.
 
@@ -99,8 +128,8 @@ The host is told only one thing about how sure the chip is: **known** (a signatu
 * bit order (the first bit received is the top bit of a clocked byte);
 * whether bits are inverted, and whether the last data bit is a parity bit (7 data + parity looks like 8 data);
 * where words start on a clock that never pauses, and word sizes that are not 8 (a 24-bit word arrives as 3 bytes);
-* how to frame **a single byte repeated** without pauses: it looks the same from several alignments. About half such runs
-  got a wrong framing, always flagged inferred, never known.
+* how to frame **a single byte repeated** without pauses: it looks the same from several alignments. Of 600 such runs,
+  about half were reported unknown, a quarter right, and 19 % got a wrong framing flagged inferred (2 flagged known).
 * what any byte means, checksums, which side is talking, and **what to reply**.
 
 It can also be plainly wrong: a match says the timing fits, not that the sender is that protocol. A clocked protocol with
@@ -157,42 +186,69 @@ What this does **not** protect against:
 ## 7. Limits
 
 * 1 Mbit/s CAN and UART are recognized but **not loaded**: the receivers use 8 ticks a bit and 60 MHz gives 7.5 clocks
-  a tick. A 4-tick variant of each would fix it. The same happens at any rate the tick period misses by over 3 %.
+  a tick. A 4-tick variant of each would fix it. The same happens at any rate the tick period misses by over 3 %. At
+  460800 baud the margin is thin: a measurement error of 1 % can tip the settings over.
 * The generic clocked receiver needs a half period of 8 clocks or more (checked on the RTL up to 3.75 MHz).
-* Frames of 11 units and more (8 data bits with parity, 9 data bits) come out as unknown.
+* Frames of 11 units and more (8 data bits with parity, 9 data bits) are not received.
 * NEC and 1-Wire have no program on this chip; they are only named. Both need pulse widths, not bit sampling.
 * USB, WS2812, Manchester and anything using more than two wires are not recognized.
-* The model starts from clean, synchronized inputs. Noise and ringing are untested.
+* **Spikes of 4 clocks or more** (67 ns) get through the filter, and about one such spike per 25 edges is enough for
+  "unknown" on most traffic. A longer filter would cost the fastest signals.
+* **Edge jitter** of 5 % of a bit is harmless; at 15 % nothing is identified.
+* Short captures are mostly "unknown": a UART needs 8 good frames, and I2C a whole transaction after the first.
+
+## 7a. How often it is right
+
+`python sw/model/stress.py` makes 10,800 random cases (12 kinds of traffic, 9 conditions, 100 each; synthetic
+waveforms) and scores each. **Right**: correct, with settings that would receive it. **Unknown**: nothing loaded, nothing
+claimed. **Guess**: wrong, but flagged inferred. **Wrong-known**: flagged known and wrong.
+
+| Condition | right | unknown | guess | wrong-known |
+|-----------|------:|--------:|------:|------------:|
+| clean | 97.6 | 0.9 | 1.5 | 0.0 |
+| jitter 5 % of a bit | 96.0 | 2.6 | 1.2 | 0.2 |
+| jitter 15 % | 41.7 | 57.7 | 0.7 | 0.0 |
+| listening starts mid-message | 81.4 | 17.2 | 1.2 | 0.1 |
+| spikes of 1 to 3 clocks | 97.8 | 0.9 | 1.2 | 0.0 |
+| spikes of 6 to 60 clocks | 40.9 | 57.9 | 0.6 | 0.6 |
+| sender stops after about 24 edges | 57.4 | 42.6 | 0.0 | 0.0 |
+| about 60 edges | 73.7 | 25.0 | 1.3 | 0.0 |
+| about 150 edges | 95.0 | 4.9 | 0.1 | 0.0 |
+| **all** | **75.7** | **23.3** | **0.9** | **0.09** |
+
+(Percent. Part of "right" is correctly saying nothing for noise, Manchester and 8E1.) On 10,800 further cases with other
+seeds, not used while improving the model: 75.7 right, 23.5 unknown, 0.7 guess, 0.13 wrong-known. Before these changes,
+on the same harness: 65.3 right, 26.2 unknown, 8.2 guess, 0.29 wrong-known.
 
 ## 8. Cost of the any-traffic path, feature by feature
 
-Estimated by hand from the model's registers; **nothing is synthesized**. Confidence is in the estimate and in the
+Cells are estimated by hand except where marked measured. Confidence is in the estimate and in the
 feature working on real signals.
 
 | Feature | Flip-flops | Cells | Confidence | Proposal |
 |---------|-----------:|------:|------------|----------|
+| Glitch filter | 6 | 40 | high | keep |
 | Idle level from pauses and gaps | 3 | 30 | high | keep |
-| Which input is the clock | 105 | 400 | high | keep |
-| Sampling edge (data changes while high or low) | 32 | 100 | high | keep |
+| Which input is the clock | 115 | 440 | high | keep |
+| Sampling edge (data changes while high or low) | 34 | 140 | high | keep |
 | 8 or 9 clocks per byte | 22 | 80 | medium: needs gaps | keep |
 | Bit time (minimum, then average of 8) | 72 | 450 | medium: noise | keep |
 | Grid, run lengths, line code | 31 | 150 | medium | keep |
-| **Frame length, six trials with resync** | **210** | **900** | medium | cheaper, see below |
+| Frame length, six trials on a shared strobe | **78** | **544 (measured)** | medium | keep |
 | Known baud and CAN rate windows | 0 | 300 | high | keep |
 | Signature match | 4 | 200 | high | keep |
 | NEC and 1-Wire naming | 26 | 200 | high | first to drop: nothing is loaded |
-| Loader and program ROM | 60 | 1200 | low: no RTL | keep |
+| Loader and program ROM | 60 | 1200 | low | keep |
 | Transmit gate | 27 | 250 | medium | keep |
 | Calibration byte | 2 | 30 | high | keep |
 | Reporting and byte mover | 30 | 150 | medium | keep |
-| **Total** | **~620** | **~4400** | | |
+| **Total** | **~510** | **~4200** | | |
 
-Today's two engines are about 13,000 generic cells against a budget of about 20,000. The unfinished RTL (without the
-transmit gate, but with a pulse timer) adds about **7,900 cells**, well above this estimate: it needs shrinking first.
-
-Savings, neither modelled yet: clock the six frame trials from one shared tick of an eighth of a unit, so each needs a
-3-bit phase instead of a 20-bit timer (about -100 flip-flops, -400 cells, sampling within 1/8 bit); drop the NEC and
-1-Wire naming (-26, -200).
+**Measured** (Yosys 0.72 `synth`, generic cells): the detector on `wip/detector-rtl` (`autodetect`, without the engine
+changes around it) is **9,429 cells**; its six timed frame trials alone are **2,466 cells and 186 flip-flops**; the
+strobe version above is **544 and 78**. So the change saves about 1,900 cells. That still leaves about 7,500, well over
+the estimates in the table, which were too low: today's two engines are about 13,000 against a budget of about 20,000.
+Next to shrink: the measurement timers and comparisons.
 
 Too costly or impossible from traffic alone, so left to calibration or reported unknown: bit order (calibration byte),
 parity versus a data bit (reported as data), word boundaries on a clock with no gaps (unknown), one repeated byte
@@ -222,11 +278,7 @@ And in simulation, the RTL against the model on the same waveforms: the same fea
 
 * The model's tests: every signature, made-up asynchronous and clocked protocols, noise, and that runs of clocks give the
   same state as single clocks.
-* Any traffic, 200 random runs each, started at the beginning and also in the middle: UART with pauses, back to back and
-  ASCII, I2C, SPI and CAN all right; made-up asynchronous protocols all right from the start and 198 from the middle. UART
-  repeating one byte is the exception (about 100 wrong, flagged inferred, and 45 unknown).
-* Random settings, 600 runs each: CAN, SPI and I2C always right; made-up asynchronous protocols 599 (one read as
-  1-Wire); UART 582, the other 18 at 460800 with a sender 1.5 % slow, where the tick period rounds to just over 3 %.
+* Random traffic with noise, jitter, baud error, short captures and made-up protocols: section 7a.
 * In Icarus, the model's choice loaded into the **real RTL** then received the right bytes: UART, four made-up
   asynchronous protocols, SPI modes 0 to 3, I2C with the wires either way round, and CAN 500k. This used the host SPI
   port to do the loading.

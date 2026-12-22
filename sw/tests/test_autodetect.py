@@ -288,7 +288,8 @@ class MadeUpProtocolTest(unittest.TestCase):
                 wave.wait(0.7 * US)
             wave.wait(10 * US)
         result = detect(wave, "d", "c")
-        self.assertEqual((result["protocol"], result["known"], result["program"]), ("clocked", False, "clocked_rx"))
+        # data that changes in both halves of the clock gives no edge to sample on: better silent than wrong
+        self.assertEqual((result["protocol"], result["known"], result["program"]), ("unknown", False, None))
 
     def test_what_it_will_not_guess(self):
         rng = random.Random(3)
@@ -330,9 +331,9 @@ class ModelTest(unittest.TestCase):
                 slow.step(a, b)
             for x, y in ((fast, slow),):
                 self.assertEqual((x.unit, x.units, x.sub, x.measured, x.off_grid, x.quiet, x.pins[0].width,
-                                  [(f.streak, f.best, f.time, f.units) for f in x.frames]),
+                                  [(f.streak, f.best, f.running, f.bits) for f in x.frames]),
                                  (y.unit, y.units, y.sub, y.measured, y.off_grid, y.quiet, y.pins[0].width,
-                                  [(f.streak, f.best, f.time, f.units) for f in y.frames]))
+                                  [(f.streak, f.best, f.running, f.bits) for f in y.frames]))
 
     def test_it_decides_on_silence_or_on_enough_edges(self):
         detector = autodetect.Detector(CLOCK)
@@ -442,6 +443,51 @@ class TransmitSafeguardTest(unittest.TestCase):
                 self.assertEqual(autodetect.pad(wants_low, allowed), (wants_low and allowed, 0))
         for _, wave, pins in traffic():
             self.assertEqual(autodetect.load_tx(detect(wave, *pins))["settings"]["open_drain"], 1)
+
+
+class StressFindingsTest(unittest.TestCase):
+    """Cases the random stress run (sw/model/stress.py) got wrong before the fixes."""
+
+    def test_zero_bytes_with_parity_are_not_a_pause(self):
+        result = detect(uart([0, 3, 0, 5, 0, 9] * 30, 9600, parity=0), "rx")
+        self.assertEqual((result["parameters"]["idle"], result["known"]), (1, False))
+
+    def test_a_short_capture_is_not_enough_for_a_known_uart(self):
+        self.assertFalse(detect(uart(BYTES[:4], 57600, parity=0), "rx")["known"])
+
+    def test_spi_with_a_short_gap_between_bytes(self):
+        wave, half = Wave(clk=0, mosi=1), 1 * US
+        for byte in BYTES[:30]:
+            for i in range(7, -1, -1):
+                wave.set(mosi=byte >> i & 1)                          # at the same instant as the falling edge
+                wave.wait(half)
+                wave.set(clk=1)
+                wave.wait(half)
+                wave.set(clk=0)
+            wave.wait(half)
+        for seed in range(3):
+            runs = wave.segments(("mosi", "clk"), CLOCK, jitter=0.03 * half, seed=seed)
+            detector = autodetect.Detector(CLOCK, levels=runs[0][:2])
+            for run in runs:
+                detector.segment(*run)
+            detector.finish()
+            self.assertEqual(detector.result()["protocol"], "SPI mode 0")
+
+    def test_the_glitch_filter(self):
+        runs = [(1, 1, 100), (0, 1, 3), (1, 1, 100), (0, 1, 4), (1, 1, 100)]
+        self.assertEqual(autodetect.deglitch(runs, 4), [[1, 1, 206], [0, 1, 4], [1, 1, 97]])
+
+    def test_frame_trials_count_mid_bit_strobes(self):
+        self.assertEqual(sum(autodetect.mid_bits(t, 1, 100) for t in range(1000)), 10)
+        self.assertEqual(autodetect.mid_bits(0, 1000, 100), 10)
+
+    def test_random_traffic_is_rarely_flagged_known_and_wrong(self):
+        import stress
+        outcomes = [stress.score(stress.detect(runs), truth) for runs, truth in
+                    (stress.make_case(kind, "clean", seed, autodetect.FILTER_CLOCKS)
+                     for kind in stress.TRAFFIC for seed in range(3))]
+        self.assertNotIn("LIE", outcomes)
+        self.assertGreaterEqual(outcomes.count("right"), 0.9 * len(outcomes))
 
 
 class AnyTrafficTest(unittest.TestCase):
