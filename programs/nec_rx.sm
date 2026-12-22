@@ -6,7 +6,7 @@
 # of each byte), then a marker byte: 8 if the frame was whole bytes. A normal frame gives 4 bytes (address, ~address,
 # command, ~command) and the marker; a repeat code gives only the marker. Any other marker means a damaged frame.
 # A first burst shorter than PULSE_LONG is noise and is ignored. The 4.5 ms gap after the leader is not checked.
-# Nothing is driven.
+# Each burst and gap must last at least 4 ticks. Nothing is driven.
 program nec_rx
   state IDLE   { dwell 0;
                  on in_low -> LEADM;  else -> IDLE }

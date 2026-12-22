@@ -99,5 +99,11 @@ jobs:
         run: sh formal/servo/run.sh sby
       - name: MIDI tables are the proved UART tables
         run: sh formal/midi/run.sh
-      - name: I2C master with reads, program proof (and three mutants)
+      - name: I2C master with reads, program proof (and five mutants)
         run: sh formal/i2c_full/run.sh sby
+      - name: Servo/PWM input: one correct byte per pulse, any waveform (and three mutants)
+        run: sh formal/servo_rx/run.sh sby
+      - name: NEC infrared receive program proof, any waveform (and three mutants)
+        run: sh formal/nec_rx/run.sh sby
+      - name: DHT sensor reader program proof, any waveform (and three mutants)
+        run: sh formal/dht_rx/run.sh sby

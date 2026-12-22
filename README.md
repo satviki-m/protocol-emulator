@@ -694,7 +694,11 @@ the engine RTL (**proved**): UART receive and the SPI peripheral (section 9.4), 
 * `formal/midi`: the MIDI tables are identical to the UART tables, so the UART proofs cover them.
 * `formal/i2c_full`: every command of the I2C master against the pin rules (data bits, ACK and NACK, START and STOP,
   clock stretching, minimum clock times), for any behaviour of the bus.
-CI runs these five in the `program-proofs` job of `formal.yaml`. The other programs have no proof.
+* `formal/servo_rx`: one byte per pulse, equal to its length in ticks, for every waveform (levels of 3 ticks or more).
+* `formal/nec_rx`: every result byte and frame marker, for every waveform (levels of 4 ticks or more) and threshold.
+* `formal/dht_rx`: the start signal, every result byte and timeout marker, for every waveform (levels of 4 ticks or more).
+A broken copy of the program counts as caught only with a counterexample from reset (`formal/progkit`).
+CI runs these eight in the `program-proofs` job of `formal.yaml`. The other programs have no proof.
 The details of the wiring and of the host bytes are in each file's header.
 
 **UART receive** (`uart_rx.sm`)
