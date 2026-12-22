@@ -1,0 +1,41 @@
+# PS/2 RECEIVER (keyboard or mouse to host). Input 1 = DATA, input 2 = CLOCK; the device makes the clock (10..16.7 kHz)
+# and DATA is valid when it falls. One tick = 10 us (period 600 at 60 MHz).
+# A frame is: start 0, 8 data bits LSB first, odd parity, stop 1. The host gets one byte per frame, BIT-REVERSED
+# (the first bit received is in the top). A frame with a low stop bit is dropped. If the clock stops in the middle of a
+# frame for about 150 us, the frame is dropped and the receiver waits for the next start bit, so it cannot stay
+# misaligned. Parity is NOT checked. Nothing is ever driven: no commands to the device and no inhibit.
+program ps2_rx
+  state IDLE  { dwell 0;
+                on in2_low -> START;  else -> IDLE }
+  # first falling edge: the start bit must be 0
+  state START { dwell 0; c0 = 8;
+                on in_high -> IDLE;  else -> ARM }
+  # c1 is the clock-lost timeout, reloaded after every bit
+  state ARM   { dwell 0; c1 = 15;
+                else -> HIGH }
+  state HIGH  { dwell 0; c1--;
+                on in2_high -> FALL;  on c1_zero -> IDLE;  else -> HIGH }
+  state FALL  { dwell 0; c1--;
+                on in2_low -> BIT;  on c1_zero -> IDLE;  else -> FALL }
+  state BIT   { dwell 0; sample; c0--; c1 = 15;
+                on c0_zero -> PHI;  else -> HIGH }
+
+  # parity bit: wait for its clock pulse, do not look at it
+  state PHI   { dwell 0; c1--;
+                on in2_high -> PLO;  on c1_zero -> IDLE;  else -> PHI }
+  state PLO   { dwell 0; c1--;
+                on in2_low -> PARM;  on c1_zero -> IDLE;  else -> PLO }
+  state PARM  { dwell 0; c1 = 15;
+                else -> SHI }
+  # stop bit
+  state SHI   { dwell 0; c1--;
+                on in2_high -> SLO;  on c1_zero -> IDLE;  else -> SHI }
+  state SLO   { dwell 0; c1--;
+                on in2_low -> STOP;  on c1_zero -> IDLE;  else -> SLO }
+  state STOP  { dwell 0;
+                on in_high -> PUSH;  else -> END }
+  state PUSH  { dwell 0; push;
+                else -> END }
+  # the clock is still low: wait until it is released
+  state END   { dwell 0;
+                on in2_high -> IDLE;  else -> END }

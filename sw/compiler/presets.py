@@ -133,6 +133,52 @@ engine.send(bytes([0, 32, 0,  32, 0, 0]))       # queue BEFORE starting: a slow 
 engine.start()
 print("sent")
 """, ticks=None, settings={"period": 1}),
+    "i2c_master": _preset(
+        "I2C master: write and read, any number of bytes. Needs pull-up resistors on SDA and SCL.", _I2C_PINS,
+        """engine.start()
+# read two bytes from register 0 of device 0x48: START, address, register, START again, address+1, two reads, STOP
+engine.send(bytes([1, 2, 0x48 << 1, 2, 0x00, 1, 2, (0x48 << 1) | 1, 3, 4, 0]))
+result = engine.read(5)                       # three ACK results (bit 0 = 0: acknowledged), then the two bytes
+if len(result) == 5 and not any(r & 1 for r in result[:3]):
+    print("read", list(result[3:]))
+else:
+    print("no answer", list(result))
+""", rate=100000, settings={"open_drain": 1}, same={"pin_in": "pin_line", "pin_in2": "pin_sck"}, master=True, ticks=9),
+    # fixed timing: the tick periods below are for a 60 MHz chip clock
+    "onewire_master": _preset(
+        "1-Wire master (reset, read, write). Needs a pull-up resistor and a 60 MHz chip clock.", {"pin_line": "DQ"},
+        """def command(*bytes_):
+    engine.send(bytes(bytes_))
+    return engine.read(1)
+
+def exchange(value):                          # the result arrives bit-reversed
+    result = command(1, value)
+    return int("{:08b}".format(result[0])[::-1], 2) if result else None
+
+engine.start()
+if command(0) == b"\x01":
+    exchange(0x33)                            # READ ROM (one device on the bus)
+    print("ROM code", [exchange(0xFF) for i in range(8)])
+else:
+    print("no device answered the reset")
+""", ticks=None, settings={"period": 360, "open_drain": 1}, same={"pin_in": "pin_line"}),
+    "ps2_rx": _preset(
+        "Receive from a PS/2 keyboard or mouse (5 V device: use level shifting). Needs a 60 MHz chip clock.",
+        {"pin_in": "DATA", "pin_in2": "CLOCK"},
+        """engine.start()
+print("listening for 10 seconds...")
+start = time.ticks_ms()
+while time.ticks_diff(time.ticks_ms(), start) < 10000:
+    for b in engine.read_available():             # each byte arrives bit-reversed
+        print("scan code", hex(int("{:08b}".format(b)[::-1], 2)))
+""", ticks=None, settings={"period": 600}),
+    "dali_tx": _preset(
+        "Send DALI lighting commands (Manchester). Needs a DALI interface circuit.",
+        {"pin_sck": "DALI output", "pin_line": "nothing (scratch pin, leave open)"},
+        """engine.start()
+engine.send(bytes([0xFF, 0x05]))              # all lamps: go to maximum level
+print("sent")
+""", ticks=16, rate=1200, same={"pin_in": "pin_line"}),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),

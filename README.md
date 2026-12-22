@@ -560,6 +560,31 @@ The details of the wiring and of the host bytes are in each file's header.
   transmit FIFO fed.
 * Not supported: timing of the latch gap (the host waits), RGBW-specific handling (it is just bytes), reading back.
 
+**I2C master with reads** (`i2c_master.sm`)
+* Supported: the host builds transactions from START, write, read with ACK or NACK, and STOP, so any number of bytes,
+  repeated START and register reads work; clock stretching is honoured.
+* Not supported: arbitration, stopping by itself on a NACK. It uses all 32 states. `i2c_master_write1` and
+  `i2c_master_arb` remain the formally proved programs.
+
+**1-Wire master** (`onewire_master.sm`)
+* Supported: standard-speed reset with presence detect, byte exchange, single time slots (for a ROM search).
+* Not supported: overdrive speed, strong pull-up for parasite power, CRC-8. Read bytes arrive bit-reversed.
+
+**PS/2 receive** (`ps2_rx.sm`)
+* Supported: frames from a keyboard or mouse at 10 to 16.7 kHz; a frame with a bad stop bit or a stopped clock is
+  dropped and the receiver stays aligned.
+* Not supported: parity check, commands to the device, clock inhibit. Bytes arrive bit-reversed.
+
+**DALI transmit, Manchester code** (`dali_tx.sm`)
+* Supported: 16-bit forward frames at 1200 bit/s with stop condition and settling time. Uses a second pin as a
+  scratch bit (leave it unconnected).
+* Not supported: backward frames, collision detection, frames of other lengths.
+
+**Looked at and not added**
+* MIDI needs no program: it is `uart_tx` / `uart_rx` at `bit_rate=31250` (plus the usual current-loop circuit).
+* NEC infrared transmit: the envelope is easy, but a self-contained version also needs the 38 kHz carrier under it.
+  That wants a carrier modulator on an output (gate one signal with a divided clock) or longer counters than 4 bits.
+
 ### How many peripherals at once
 
 The limit is **engines** (concurrent channels) and **pins**, not "devices":

@@ -1,0 +1,88 @@
+# I2C MASTER that can read: the host builds each transaction from five commands. Quarter-phase timing as in
+# i2c_master_write1 (SCL low 4 ticks, high at least 4 ticks).
+#   0         STOP
+#   1         START (or repeated START)
+#   2, byte   write `byte`; one result byte comes back, whose bit 0 is the ACK bit (0 = the device acknowledged)
+#   3         read a byte and ACK it (more will follow)     ; one result byte: the byte read
+#   4         read a byte and NACK it (the last one)        ; one result byte: the byte read
+# A register read of one byte from device A is: 1, 2,A<<1, 2,register, 1, 2,A<<1|1, 4, 0.
+# The engine waits for the host between commands (and before the byte of a write) with SCL held low, so the host may be
+# slow. It does not act on a NACK itself: the host reads the result and sends STOP.
+# Clock stretching is honoured: input 1 = SDA, input 2 = SCL (both on the same pins as the outputs, open drain).
+# No arbitration (see i2c_master_arb) and no 10-bit addressing beyond sending the two address bytes yourself.
+program i2c_master
+  # bus free
+  state INIT  { dwell 0; pins sck=1 line=1;
+                on tx_nonempty -> CMD;  else -> INIT }
+  # inside a transaction: SCL and SDA stay as the last command left them
+  state HELD  { dwell 0;
+                on tx_nonempty -> CMD;  else -> HELD }
+  state CMD   { dwell 0; pull;
+                else -> D0 }
+  # c1 counts the command number down to find the command
+  state D0    { dwell 0; c1 = sh;
+                on c1_zero -> P1;  else -> D1 }
+  state D1    { dwell 0; c1--;
+                on c1_zero -> S1;  else -> D2 }
+  state D2    { dwell 0; c1--;
+                on c1_zero -> WW;  else -> RD }
+
+  # STOP
+  state P1    { dwell 3; pins sck=0 line=0;
+                else -> P2 }
+  state P2    { dwell 3; pins sck=1;
+                on in2_low -> P2;  else -> P3 }
+  state P3    { dwell 3; pins line=1;
+                else -> INIT }
+
+  # START: release SDA while SCL is low, then SCL, then pull SDA low while SCL is high
+  state S1    { dwell 3; pins sck=0 line=1;
+                else -> S2 }
+  state S2    { dwell 0; pins sck=1;
+                on in2_low -> S2;  else -> S3 }
+  state S3    { dwell 3;
+                else -> S4 }
+  state S4    { dwell 3; pins line=0;
+                else -> HELD }
+
+  # write: 8 data bits, then release SDA and sample the ACK. The sampled bus levels end up in rx, the ACK in bit 0.
+  state WW    { dwell 0;
+                on tx_nonempty -> WL;  else -> WW }
+  state WL    { dwell 0; pull; c0 = 8;
+                else -> B }
+  state B     { dwell 3; pins sck=0; shift_out_msb; c0--;
+                else -> BR }
+  state BR    { dwell 0; pins sck=1;
+                on in2_low -> BR;  else -> BH }
+  state BH    { dwell 3; sample;
+                on c0_zero -> AK;  else -> B }
+  state AK    { dwell 3; pins sck=0 line=1;
+                else -> AKR }
+  state AKR   { dwell 0; pins sck=1;
+                on in2_low -> AKR;  else -> AKS }
+  state AKS   { dwell 3; sample;
+                else -> PUSH }
+  state PUSH  { dwell 0; push;
+                else -> END }
+  state END   { dwell 3; pins sck=0;
+                else -> HELD }
+
+  # read: 8 bits with SDA released, then drive ACK (command 3: c1 is now 0) or NACK (command 4)
+  state RD    { dwell 0; c0 = 8; c1--;
+                else -> RL }
+  state RL    { dwell 3; pins sck=0 line=1; c0--;
+                else -> RR }
+  state RR    { dwell 0; pins sck=1;
+                on in2_low -> RR;  else -> RS }
+  state RS    { dwell 3; sample;
+                on c0_zero -> RP;  else -> RL }
+  state RP    { dwell 0; push;
+                on c1_zero -> MA;  else -> MN }
+  state MA    { dwell 3; pins sck=0 line=0;
+                else -> CK }
+  state MN    { dwell 3; pins sck=0 line=1;
+                else -> CK }
+  state CK    { dwell 0; pins sck=1;
+                on in2_low -> CK;  else -> CKH }
+  state CKH   { dwell 3;
+                else -> END }
