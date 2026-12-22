@@ -1,0 +1,16 @@
+[options]
+mode cover
+depth 8
+[engines]
+smtbmc z3
+[script]
+read -formal tx_gate.v
+read -formal tx_gate_proof.v
+prep -top tx_gate_proof
+flatten
+connect -set probe_seen dut.seen_low
+connect -set probe_open dut.open
+connect -set probe_sync dut.enable_sync
+[files]
+../../src/tx_gate.v
+tx_gate_proof.v

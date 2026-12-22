@@ -1,7 +1,6 @@
 # On-chip protocol detection
 
-**Status: planned.** Nothing here is in the chip on this branch. Unfinished RTL exists on `wip/detector-rtl`; it follows an
-earlier version of this design, has no transmit gate, and has not passed hardening. It receives; it can be allowed to send only as section 6 describes. The reference model is [`sw/model/autodetect.py`](../sw/model/autodetect.py), tested by
+**Status: in RTL** (`src/autodetect.v`, `detect_measure.v`, `tx_gate.v`; section 11), co-simulated with the model, not yet hardened. It receives; it can be allowed to send only as section 6 describes. The reference model is [`sw/model/autodetect.py`](../sw/model/autodetect.py), tested by
 `sw/tests/test_autodetect.py`. The chip listens to a signal it knows nothing about, sets an engine up to receive it, and
 passes the bytes on, with no host.
 
@@ -298,3 +297,46 @@ And in simulation, the RTL against the model on the same waveforms: the same fea
   settings on 13 written and 60 random waveforms, and UART bytes in on the pin came out of `P5` with no host.
 * Also on the RTL: the three transmit programs put the right bytes on open-drain wires, never driving one high. The
   transmit gate and the pad rule exist in the model only.
+
+## 11. The RTL
+
+| Pin | Chip pad | Use while the detector is on | Drives? |
+|-----|----------|------------------------------|---------|
+| `P11`, `P12` | `uio[0]`, `uio[1]` | the observed bus: inputs A and B | only through the gate of section 6 |
+| `P2` | `ui[5]` | transmit enable | input |
+| `P3` | `ui[6]` | the next byte received is the calibration byte 0x01 | input |
+| `P4` | `ui[7]` | high as reset is released: start detecting | input |
+| `P5` | `uo[2]` | received bytes, UART 115200 8N1 | **yes, without the enable pin** |
+| `P6`, `P7`, `P8` | `uo[3]` to `uo[5]` | loaded, known, bytes lost | **yes, without the enable pin** |
+
+**Do not wire `P5` to `P8` to the unknown device.** The safety rule covers driving the observed bus (`P11`, `P12`) only.
+The chip's own report pins always drive.
+
+Registers: `0x28` write bit 0 = 1 start, 0 stop; read bit 0 on, 1 loaded, 2 known, 3 bytes lost, 4 transmit gate open.
+`0x29` matched signature, `0x2A`/`0x2B` features, `0x2C` to `0x2E` bit time in clocks, `0x2F` frame length. The host's
+writes are dropped while the detector is loading (about 700 clocks); a write to `0x28` always gets through. Stopping the
+detector hands `P11` and `P12` back to the host, with no gate.
+
+**Sending.** The chip does not hold the transmit programs. A host loads one (`load_tx()` in the model) into an engine,
+waits for bit 4 of `AUTO`, then queues bytes. Loading an engine stops the bytes being passed to `P5`. What the gate adds
+to the model:
+
+* Each pad is allowed separately: UART `P12` only, CAN `P11` only, I2C both.
+* It opens only after the bus has been quiet for 10 bit times (I2C: 4 half periods) with no engine asking to pull. An
+  engine that was started while the gate was shut may therefore have to finish its byte first.
+* On I2C and CAN, frames are not judged from our first pull until the bus is quiet again.
+* For CAN it counts bursts that obey bit stuffing, like the model, **not** CRC-good frames yet (section 6).
+
+For a clocked bus the receiver is enabled once the clock has rested, and the data line has held still, for 4 half
+periods.
+
+**Formal.** A proof of `tx_gate.v` for any inputs (`formal/tx_gate`): the pads never drive high; they pull only on the matched protocol's
+pads, only when an engine asks, only while the frames are confirmed and `P2` is high, only if `P2` has been low since
+reset and the bus has been quiet; with the detector off the block is transparent. Items 2 to 8 of section 9 are not
+proved.
+
+**Cost (measured, Yosys 0.72 `synth`, generic cells).** The detector with its gate is 6,455 cells and 489 flip-flops,
+of which the measurements are 4,693 and 366, the ROM about 300 and the gate 30. The whole chip goes from 14,353 to
+21,705 cells. Scaled by the last hardening run this is about 59 % of the 8x4 core, against a placement target of 60 %:
+an estimate, not a hardening result, and it leaves little room for further blocks.
+

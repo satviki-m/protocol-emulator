@@ -24,12 +24,28 @@ module tt_um_protocol_emulator (
   localparam W  = 3 * (4 + AB) + 24;
 
   // ---- host link: ui_in[0] = SCK, ui_in[1] = CS_N, ui_in[2] = MOSI, uo_out[0] = MISO, uo_out[1] = IRQ ----
-  wire [6:0] bus_addr;
-  wire [7:0] bus_wdata, bus_rdata;
-  wire       bus_wr, bus_rd;
+  wire [6:0] bus_addr, spi_addr;
+  wire [7:0] bus_wdata, spi_wdata, bus_rdata;
+  wire       bus_wr, bus_rd, spi_wr, spi_rd;
   host_spi_slave host (
       .clk(clk), .rst_n(rst_n), .sck_i(ui_in[0]), .csn_i(ui_in[1]), .mosi_i(ui_in[2]), .miso_o(uo_out[0]),
-      .addr(bus_addr), .wdata(bus_wdata), .wr_pulse(bus_wr), .rd_pulse(bus_rd), .rdata(bus_rdata));
+      .addr(spi_addr), .wdata(spi_wdata), .wr_pulse(spi_wr), .rd_pulse(spi_rd), .rdata(bus_rdata));
+
+  // ---- protocol detector (docs/autodetect.md): works with no host. While it loads an engine it has the register bus ----
+  wire        auto_busy, auto_wr, auto_move, auto_take, auto_on, auto_loaded, auto_known, auto_lost, auto_allowed;
+  wire        auto_confirmed, auto_ready;
+  wire [6:0]  auto_addr;
+  wire [7:0]  auto_wdata, auto_byte;
+  wire [3:0]  auto_entry, auto_frame;
+  wire [15:0] auto_features;
+  wire [19:0] auto_unit;
+  wire [1:0]  tx_pads, tx_request;
+  wire [7:0]  matrix_uio_out, matrix_uio_oe;
+  wire        auto_write = spi_wr && spi_addr == 7'h28;      // taken from SPI directly, so that a host can always stop it
+  assign bus_addr  = auto_busy ? auto_addr  : spi_addr;
+  assign bus_wdata = auto_busy ? auto_wdata : spi_wdata;
+  assign bus_wr    = auto_busy ? auto_wr    : spi_wr;
+  assign bus_rd    = spi_rd && !auto_busy;
 
   // ---- registers ----
   wire [N-1:0]      enable, stuff_en, nrzi_en, open_drain, resync_en, tbl_we, tx_push, rx_pop, fifo_clear, busy;
@@ -53,7 +69,29 @@ module tt_um_protocol_emulator (
       .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx),
       .out_pin(out_pin), .in_pin(in_pin), .tbl_we(tbl_we), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
       .tx_push(tx_push), .rx_pop(rx_pop), .fifo_clear(fifo_clear), .tx_byte(tx_byte),
-      .busy(busy), .rx_head(rx_head), .fifo_flags(fifo_flags));
+      .busy(busy), .rx_head(rx_head), .fifo_flags(fifo_flags),
+      .auto_report({auto_frame, auto_unit, auto_features, auto_entry,
+                    auto_allowed, auto_lost, auto_known, auto_loaded, auto_on}));
+
+  autodetect detector (
+      .clk(clk), .rst_n(rst_n), .pin_a(uio_in[0]), .pin_b(uio_in[1]), .pin_start(ui_in[7]), .pin_calibrate(ui_in[6]),
+      .host_start(auto_write && spi_wdata[0]), .host_stop(auto_write && !spi_wdata[0]),
+      .bus_busy(auto_busy), .bus_addr(auto_addr), .bus_wdata(auto_wdata), .bus_wr(auto_wr),
+      .host_takes_over(spi_wr && (spi_addr == 7'h03 || spi_addr == 7'h0D)),
+      .tx_pads(tx_pads), .confirmed(auto_confirmed), .ready(auto_ready),
+      .tx_request(tx_request), .tx_driving(auto_on ? uio_oe[1:0] : 2'b00),
+      .rx_empty(fifo_flags[2]), .rx_overflow(fifo_flags[4]), .rx_head(rx_head[7:0]), .tx_full(fifo_flags[5+1]),
+      .move(auto_move), .move_byte(auto_byte), .take(auto_take), .active(auto_on), .loaded(auto_loaded),
+      .known(auto_known), .lost(auto_lost), .entry(auto_entry), .features(auto_features), .unit(auto_unit),
+      .frame_length(auto_frame));
+
+  // the only way out for the two observed pins while the detector is on
+  tx_gate gate (
+      .clk(clk), .rst_n(rst_n), .enable_pin(ui_in[5]), .auto_on(auto_on), .tx_pads(tx_pads),
+      .confirmed(auto_confirmed), .ready(auto_ready), .eng_oe(matrix_uio_oe[1:0]), .eng_out(matrix_uio_out[1:0]),
+      .pad_oe(uio_oe[1:0]), .pad_out(uio_out[1:0]), .request(tx_request), .allowed(auto_allowed));
+  assign uio_oe[7:2]  = matrix_uio_oe[7:2];
+  assign uio_out[7:2] = matrix_uio_out[7:2];
 
   // ---- engines ----
   wire [N*2-1:0] eng_in;                          // two input values per engine
@@ -69,7 +107,8 @@ module tt_um_protocol_emulator (
           .period(period[e*16 +: 16]),
           .pulse_long(pulse_long[e*8 +: 8]), .pulse_timeout(pulse_timeout[e*8 +: 8]), .pulse_rx(pulse_rx[e]),
           .tbl_we(tbl_we[e]), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
-          .tx_push(tx_push[e]), .tx_byte(tx_byte), .rx_pop(rx_pop[e]), .fifo_clear(fifo_clear[e]), .irq_level(irq_level[e*4 +: 4]), .rx_irq(rx_irq[e]),
+          .tx_push(tx_push[e] || (e == 1 && auto_move)), .tx_byte((e == 1 && auto_move) ? auto_byte : tx_byte),
+          .rx_pop(rx_pop[e] || (e == 0 && (auto_move || auto_take))), .fifo_clear(fifo_clear[e]), .irq_level(irq_level[e*4 +: 4]), .rx_irq(rx_irq[e]),
           .busy(busy[e]), .rx_head(rx_head[e*8 +: 8]), .fifo_flags(fifo_flags[e*5 +: 5]),
           .pin_in(eng_in[e*2]), .pin_in2(eng_in[e*2+1]), .line(eng_line[e]), .sck(eng_sck[e]), .cs_n(eng_cs_n[e]));
     end
@@ -85,9 +124,12 @@ module tt_um_protocol_emulator (
   wire [5:0] pins_p5_p10;
   pin_matrix #(.N(N)) pins (
       .out_pin(out_pin), .out_val(out_val), .out_en(enable), .out_od(open_drain), .in_pin(in_pin), .in_val(eng_in),
-      .pins_in_low(ui_in[7:3]), .uio_in(uio_in), .pins_out_mid(pins_p5_p10), .uio_out(uio_out), .uio_oe(uio_oe));
+      .pins_in_low(ui_in[7:3]), .uio_in(uio_in), .pins_out_mid(pins_p5_p10), .uio_out(matrix_uio_out), .uio_oe(matrix_uio_oe));
 
-  assign uo_out[7:2] = pins_p5_p10;
+  // While the detector is on, P6..P8 report: loaded, signature matched, bytes lost. (P5 is its UART, via the matrix.)
+  assign uo_out[2]   = pins_p5_p10[0];
+  assign uo_out[5:3] = auto_on ? {auto_lost, auto_known && auto_loaded, auto_loaded} : pins_p5_p10[3:1];
+  assign uo_out[7:6] = pins_p5_p10[5:4];
   assign uo_out[1]   = |rx_irq;                   // IRQ: some engine has at least its IRQ_LEVEL bytes waiting
 
   wire _unused = &{ena, 1'b0};

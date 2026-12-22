@@ -33,6 +33,8 @@ jobs:
         run: sh formal/i2c_arb/run.sh sby
       - name: Stream blocks (stuffing, NRZI, CRC check values)
         run: sh formal/blocks/run.sh sby
+      - name: The protocol detector cannot drive its bus without every safeguard (and six mutants)
+        run: sh formal/tx_gate/run.sh sby
       - name: Byte FIFO flags for any history (and the wrapped-pointer mutant)
         run: sh formal/byte_fifo/run.sh sby
       - name: Receive path vs a reference receiver, for any program table

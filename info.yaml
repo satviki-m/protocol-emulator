@@ -33,6 +33,10 @@ project:
     - "rx_pipeline.v"
     - "bit_destuffer.v"
     - "nrzi_decoder.v"
+    - "autodetect.v"
+    - "autodetect_rom.v"
+    - "detect_measure.v"
+    - "tx_gate.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
@@ -44,23 +48,23 @@ pinout:
   ui[2]: "HOST_MOSI"
   ui[3]: "P0"
   ui[4]: "P1"
-  ui[5]: "P2"
-  ui[6]: "P3"
-  ui[7]: "P4"
+  ui[5]: "P2 / DETECT_TX_ENABLE"
+  ui[6]: "P3 / DETECT_CALIBRATE"
+  ui[7]: "P4 / DETECT_START"
 
   # Outputs
   uo[0]: "HOST_MISO"
   uo[1]: "HOST_IRQ"
-  uo[2]: "P5"
-  uo[3]: "P6"
-  uo[4]: "P7"
-  uo[5]: "P8"
+  uo[2]: "P5 / DETECT_UART_OUT"
+  uo[3]: "P6 / DETECT_LOADED"
+  uo[4]: "P7 / DETECT_KNOWN"
+  uo[5]: "P8 / DETECT_LOST"
   uo[6]: "P9"
   uo[7]: "P10"
 
   # Bidirectional pins
-  uio[0]: "P11"
-  uio[1]: "P12"
+  uio[0]: "P11 / DETECT_A"
+  uio[1]: "P12 / DETECT_B"
   uio[2]: "P13"
   uio[3]: "P14"
   uio[4]: "P15"

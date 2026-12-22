@@ -21,6 +21,9 @@
 //  0x22 PULSE_LONG  RW      input pulses of at least this many ticks count as long (reset 255)
 //  0x23 PULSE_TIMEOUT RW    `timeout` holds after this many ticks without an input edge (reset 255)
 //  0x24 MODE        RW      bit0 receive pulse widths: recv_* and `sample` take "was the last pulse long?"
+//  0x28 AUTO        RW      protocol detector. Write bit0: 1 start, 0 stop. Read: bit0 on, 1 loaded, 2 known,
+//                           3 bytes lost, 4 transmit gate open
+//  0x29 AUTO_ENTRY  R       signature that matched; 0x2A/0x2B features, 0x2C..0x2E bit time in clocks, 0x2F frame length
 //  0x16  TBL_B6, 0x17  PIN_IN2  second input pin of the engine (condition `se0` = both inputs low; USB end of packet)
 //  0x12  TX_DATA     W       push a byte into the engine's transmit FIFO
 //  0x13  RX_DATA     R       pop a byte from the engine's receive FIFO (0 if empty)
@@ -67,7 +70,9 @@ module host_regs #(
     // status from the engines
     input  wire [N-1:0]     busy,
     input  wire [N*8-1:0]   rx_head,       // each engine's oldest received byte
-    input  wire [N*5-1:0]   fifo_flags     // per engine: {rx_overflow, rx_full, rx_empty, tx_full, tx_empty}
+    input  wire [N*5-1:0]   fifo_flags,    // per engine: {rx_overflow, rx_full, rx_empty, tx_full, tx_empty}
+    // protocol detector: {frame length[48:45], unit[44:25], features[24:9], entry[8:5], allowed, lost, known, loaded, on}
+    input  wire [48:0]      auto_report
 );
   localparam [6:0] A_ID = 7'h00, A_STATUS = 7'h01, A_SEL = 7'h02, A_CTRL = 7'h03, A_PER_LO = 7'h04, A_PER_HI = 7'h05,
                    A_TBL_STATE = 7'h06, A_TBL_B0 = 7'h07, A_TBL_COMMIT = 7'h0D,
@@ -226,6 +231,14 @@ module host_regs #(
       A_CRC_RESIDUE:   rdata = sel_crc[44:37];
       A_CRC_RESIDUE + 1: rdata = sel_crc[52:45];
       A_CRC_INVERT:    rdata = {7'd0, sel_crc[53]};
+      7'h28: rdata = {3'd0, auto_report[4:0]};
+      7'h29: rdata = {4'd0, auto_report[8:5]};
+      7'h2A: rdata = auto_report[16:9];
+      7'h2B: rdata = auto_report[24:17];
+      7'h2C: rdata = auto_report[32:25];
+      7'h2D: rdata = auto_report[40:33];
+      7'h2E: rdata = {4'd0, auto_report[44:41]};
+      7'h2F: rdata = {4'd0, auto_report[48:45]};
       A_RX:         rdata = sel_flags[2] ? 8'd0 : sel_rx;      // flags[2] = rx empty
       A_FIFO_STATUS: rdata = {3'd0, sel_flags};
       default:      rdata = 8'd0;
