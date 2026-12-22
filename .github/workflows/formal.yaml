@@ -111,3 +111,5 @@ jobs:
         run: sh formal/hc165/run.sh sby
       - name: I2S transmitter program proof (and three mutants)
         run: sh formal/i2s_tx/run.sh sby
+      - name: 1-Wire master program proof, any bus (and four mutants)
+        run: sh formal/onewire/run.sh sby

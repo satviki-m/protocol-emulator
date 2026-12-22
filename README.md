@@ -701,8 +701,9 @@ the engine RTL (**proved**): UART receive and the SPI peripheral (section 9.4), 
 * `formal/dht_rx`: the start signal, every result byte and timeout marker, for every waveform (levels of 4 ticks or more).
 * `formal/hc165`: the load pulse, 8 clock edges a byte and the bytes read, for every input waveform.
 * `formal/i2s_tx`: the bit clock, word select and data bits for every byte sequence and host timing.
+* `formal/onewire`: reset, slot and sample timing and the bytes read, for any behaviour of the bus.
 A broken copy of the program counts as caught only with a counterexample from reset (`formal/progkit`).
-CI runs these ten in the `program-proofs` job of `formal.yaml`. The other programs have no proof.
+CI runs these eleven in the `program-proofs` job of `formal.yaml`. The other programs have no proof.
 The details of the wiring and of the host bytes are in each file's header.
 
 **UART receive** (`uart_rx.sm`)
