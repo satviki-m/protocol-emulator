@@ -403,6 +403,7 @@ class Chip:
         self.cov = Coverage()
         self.engines = [Engine(e, self.cov, fifo_bug) for e in range(N)]
         self.cfg = [Config(e) for e in range(N)]
+        self.rx_had = [False] * N
         self.sel = self.tbl_state = self.staging = 0
         # host SPI slave
         self.sck_s, self.csn_s, self.mosi_s = [0, 0, 0], [1, 1], [0, 0]
@@ -494,7 +495,7 @@ class Chip:
         uo_mid = mid
         if active:
             uo_mid = mid & ~0b1110 | (det.lost << 3 | int(bool(det.known and det.loaded)) << 2 | det.loaded << 1)
-        out = (uo_mid << 2 | irq << 1 | self.miso, uio_out, uio_oe)
+        out = (uo_mid << 2 | irq << 1 | self.miso, uio_out, uio_oe if rst_n else 0)     # no pad driven in reset
 
         # ---- host SPI and register bus, values during this cycle ----
         spi_wr, spi_rd, spi_a, spi_d = self.wr, self.rd, self.addr, self.wdata
@@ -550,6 +551,7 @@ class Chip:
                 cov.hit("register access, no engine selected", "read")
 
         # ---- engines ----
+        had = [not e.rx.empty for e in self.engines]   # seen by a host read in the next clock
         for i, (c, e) in enumerate(zip(self.cfg, self.engines)):
             mine = ok and self.sel == i
             e.step(rst_n, c, inputs[2 * i], inputs[2 * i + 1],
@@ -557,8 +559,10 @@ class Chip:
                    wdata=self.staging & ((1 << W) - 1),
                    tx_push=(wr and mine and a == 0x12) or (i == 1 and move),
                    tx_byte=move_byte if i == 1 and move else d,
-                   rx_pop=(rd and mine and a == 0x13) or (i == 0 and (move or take)),
+                   rx_pop=(rd and mine and a == 0x13 and self.rx_had[i]) or (i == 0 and (move or take)),
                    clear=wr and mine and a == 0x15)
+
+        self.rx_had = had
 
         # ---- registers ----
         if not rst_n:

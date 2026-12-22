@@ -493,7 +493,7 @@ class Detector:
         loadable = timed_ok if wanted in (P_UART_RX, P_CAN) else clocked_prog and clock_half >= 8
 
         # ---- the measurement ----
-        m.step(state == S_CLEAR, state == S_LISTEN, watch_start, state == S_RUN, judge, kind, watch_frame, a, b)
+        m.step(state == S_CLEAR or not rst_n, state == S_LISTEN, watch_start, state == S_RUN, judge, kind, watch_frame, a, b)
 
         # ---- quiet, sending ----
         if state != S_RUN or not shared:
