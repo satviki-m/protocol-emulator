@@ -330,9 +330,9 @@ class ModelTest(unittest.TestCase):
                 slow.step(a, b)
             for x, y in ((fast, slow),):
                 self.assertEqual((x.unit, x.units, x.sub, x.measured, x.off_grid, x.quiet, x.pins[0].width,
-                                  [(f.good, f.failed, f.time, f.units) for f in x.frames]),
+                                  [(f.streak, f.best, f.time, f.units) for f in x.frames]),
                                  (y.unit, y.units, y.sub, y.measured, y.off_grid, y.quiet, y.pins[0].width,
-                                  [(f.good, f.failed, f.time, f.units) for f in y.frames]))
+                                  [(f.streak, f.best, f.time, f.units) for f in y.frames]))
 
     def test_it_decides_on_silence_or_on_enough_edges(self):
         detector = autodetect.Detector(CLOCK)
@@ -356,10 +356,114 @@ class ModelTest(unittest.TestCase):
             self.assertTrue(0 < len(image["table"]) <= 32)
             self.assertFalse({"pin_line", "pin_sck", "pin_cs"} & set(image["settings"]), "it must only listen")
 
-    def test_bit_order_from_calibration_bytes(self):
-        self.assertEqual(autodetect.bit_order([0x80, 0xC0], [0x01, 0x03]), "lsb first")
-        self.assertEqual(autodetect.bit_order([0x01], [0x01]), "msb first")
-        self.assertIsNone(autodetect.bit_order([0x81], [0x81]))          # a symmetric byte settles nothing
+    def test_calibration_byte(self):
+        self.assertEqual(autodetect.calibrate(0x01), "as sent")
+        self.assertEqual(autodetect.calibrate(0x80), "mirrored")
+        self.assertEqual(autodetect.calibrate(0xE0, data_bits=6), "mirrored")    # bits above the word are ignored
+        self.assertIsNone(autodetect.calibrate(0x42))
+
+
+def watch(result, wave, pins, enable=1, gate=None):
+    """Run the transmit gate over a waveform, with the enable pin low first and then at `enable`."""
+    runs = wave.segments(pins + (None,) * (2 - len(pins)), CLOCK)
+    if gate is None:
+        gate = autodetect.TxGate(result, levels=runs[0][:2])
+        gate.segment(runs[0][0], runs[0][1], 0, 1)
+    for a, b, n in runs:
+        gate.segment(a, b, enable, n)
+    return gate
+
+
+def traffic():
+    """(name, waveform, pins) long enough to confirm, one for every protocol that may ever send."""
+    frames = [(0x100 + i, [i, 0xA5]) for i in range(40)]
+    return (("UART", uart(BYTES, 115200, gap=1), ("rx",)),
+            ("I2C", i2c([[0xA0, i] for i in range(40)], 100000), ("b", "a")),
+            ("CAN", can(frames, 500000), ("bus",)))
+
+
+class TransmitSafeguardTest(unittest.TestCase):
+    def test_allowed_with_every_safeguard(self):
+        for name, wave, pins in traffic():
+            with self.subTest(name):
+                result = detect(wave, *pins)
+                self.assertEqual((result["protocol"], result["known"]), (name, True))
+                self.assertTrue(watch(result, wave, pins).allowed)
+
+    def test_each_safeguard_is_needed(self):
+        for name, wave, pins in traffic():
+            with self.subTest(name):
+                result = detect(wave, *pins)
+                # 1: the same timing, but not a signature match
+                self.assertFalse(watch(dict(result, known=False), wave, pins).allowed)
+                self.assertIsNone(autodetect.load_tx(dict(result, known=False)))
+                # 3: the enable pin low, or high ever since reset
+                self.assertFalse(watch(result, wave, pins, enable=0).allowed)
+                gate = autodetect.TxGate(result)
+                self.assertFalse(watch(result, wave, pins, gate=gate).allowed)
+                # 3: lowering it stops at once
+                gate = watch(result, wave, pins)
+                gate.segment(1, 1, 0, 1)
+                self.assertFalse(gate.allowed)
+
+    def test_2_many_frames_in_a_row(self):
+        few = uart(BYTES[:autodetect.CONFIRM_FRAMES - 2], 115200, gap=1)
+        result = detect(uart(BYTES, 115200, gap=1), "rx")
+        self.assertFalse(watch(result, few, ("rx",)).allowed)
+        # one disturbance after confirming takes it away again
+        gate = watch(result, uart(BYTES, 115200, gap=1), ("rx",))
+        self.assertTrue(gate.allowed)
+        for level, clocks in ((1, 6000), (0, 100), (1, 6000)):            # a pulse far shorter than a bit
+            gate.segment(level, 1, 1, clocks)
+        self.assertFalse(gate.allowed)
+
+    def test_another_sender_takes_the_permission_away(self):
+        for name, wave, pins in traffic():
+            other = {"UART": uart(BYTES[:10], 57600, gap=1), "I2C": i2c([[0xA0]] * 3, 400000),
+                     "CAN": can([(1, [2])] * 3, 250000)}[name]
+            with self.subTest(name):
+                gate = watch(detect(wave, *pins), wave, pins)
+                self.assertFalse(watch(None, other, pins, gate=gate).allowed)
+
+    def test_protocols_that_never_send(self):
+        for wave, pins in ((spi(BYTES[:40], 1000000, 0, False), ("mosi", "clk")), (nec(4, 5), ("ir",)),
+                           (one_wire(0xCC), ("dq",)), (made_up_async([b & 63 for b in BYTES], 20 * US, 6), ("rx",))):
+            result = detect(wave, *pins)
+            self.assertIsNone(autodetect.load_tx(result))
+            self.assertFalse(watch(result, wave, pins).allowed)
+
+    def test_a_uart_reply_never_touches_the_senders_wire(self):
+        image = autodetect.load_tx(detect(uart(BYTES, 115200, gap=1), "rx"))
+        self.assertEqual(image["settings"]["pin_line"], autodetect.LISTEN_PINS[1])
+
+    def test_pads_only_ever_pull_low(self):
+        for wants_low in (False, True):
+            for allowed in (False, True):
+                self.assertEqual(autodetect.pad(wants_low, allowed), (wants_low and allowed, 0))
+        for _, wave, pins in traffic():
+            self.assertEqual(autodetect.load_tx(detect(wave, *pins))["settings"]["open_drain"], 1)
+
+
+class AnyTrafficTest(unittest.TestCase):
+    def test_uart_without_any_pause(self):
+        for baud in (9600, 460800):
+            result = detect(uart(BYTES * 3, baud), "rx")
+            self.assertEqual((result["protocol"], result["parameters"]["frame_length"]), ("UART", 10))
+
+    def test_listening_starts_in_the_middle(self):
+        frames = [(0x100 + i, [i, 0xA5]) for i in range(20)]
+        for name, wave, pins in (("UART", uart(BYTES * 3, 115200, gap=1), ("rx", None)),
+                                 ("I2C", i2c([[0xA0, i] for i in range(40)], 100000), ("b", "a")),
+                                 ("CAN", can(frames, 500000), ("bus", None)),
+                                 ("SPI mode 2", spi(BYTES * 2, 1000000, 2, False), ("mosi", "clk"))):
+            runs = wave.segments(pins, CLOCK)
+            for start in (7, 30, 61, 100):
+                with self.subTest(name=name, start=start):
+                    detector = autodetect.Detector(CLOCK, levels=runs[start][:2])
+                    for run in runs[start:]:
+                        detector.segment(*run)
+                    detector.finish()
+                    self.assertEqual(detector.result()["protocol"], name)
 
 
 if __name__ == "__main__":
