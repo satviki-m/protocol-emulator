@@ -101,7 +101,7 @@ jobs:
         run: sh formal/midi/run.sh
       - name: I2C master with reads, program proof (and five mutants)
         run: sh formal/i2c_full/run.sh sby
-      - name: Servo/PWM input: one correct byte per pulse, any waveform (and three mutants)
+      - name: Servo and PWM input program proof, any waveform (and three mutants)
         run: sh formal/servo_rx/run.sh sby
       - name: NEC infrared receive program proof, any waveform (and three mutants)
         run: sh formal/nec_rx/run.sh sby
