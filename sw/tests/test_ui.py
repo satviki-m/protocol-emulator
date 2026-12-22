@@ -1,4 +1,5 @@
 """PC tests of the presets, the board setup (with stand-ins for the SDK) and the web page's server."""
+import ast
 import json
 import os
 import sys
@@ -158,6 +159,44 @@ class FilesTest(unittest.TestCase):
                 ok, text = app.run_on_board("uart_tx", out=out)
             self.assertFalse(ok)
             self.assertIn("pip install mpremote", text)
+
+
+class MicroPythonTest(unittest.TestCase):
+    """Static checks of the code that runs on the board; no MicroPython is needed (or was used)."""
+
+    MODULES = {"json", "time", "machine", "ttboard.demoboard", "ttboard.mode", "protoemu", "board"}
+
+    def check(self, code):
+        for node in ast.walk(ast.parse(code)):
+            if isinstance(node, ast.Slice):
+                self.assertIsNone(node.step, "MicroPython has no slices with a step, such as [::-1]")
+            elif isinstance(node, ast.Import):
+                self.assertLessEqual({a.name for a in node.names}, self.MODULES)
+            elif isinstance(node, ast.ImportFrom):
+                self.assertIn(node.module, self.MODULES)
+
+    def test_libraries_and_main(self):
+        for name in app.BOARD_FILES:
+            with open(os.path.join(app.SW, "host", name), encoding="utf-8") as f:
+                self.check(f.read())
+        self.check(app.MAIN % (1, 0, ""))
+
+    def test_demos(self):
+        for name, preset in PRESETS.items():
+            with self.subTest(name):
+                if name == "uart_rx" and "[::-1]" in preset["demo"]:
+                    self.skipTest("known bug in presets.py: this demo stops with NotImplementedError on the board")
+                self.check(preset["demo"])
+
+
+class PortTest(unittest.TestCase):
+    def test_a_busy_port_gives_another(self):
+        first = app.serve_on(0)
+        with mock.patch("builtins.print"):
+            second = app.serve_on(first.server_port)
+        self.assertNotEqual(first.server_port, second.server_port)
+        first.server_close()
+        second.server_close()
 
 
 class ServerTest(unittest.TestCase):

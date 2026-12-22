@@ -85,7 +85,7 @@ def make_files(program, settings, source=None, out=OUT):
               for key, label in labels.items() if image["settings"].get(key, smimage.NO_PIN) != smimage.NO_PIN]
     return {"folder": folder, "wiring": wiring, "bit_rate": image["bit_rate"], "engine": image["engine"],
             "states": len(image["states"]), "main": main, "warnings": image["warnings"],
-            "command": "mpremote cp protoemu.py board.py image.json : + run main.py"}
+            "command": "python -m mpremote cp protoemu.py board.py image.json : + run main.py"}
 
 
 def mpremote():
@@ -156,12 +156,24 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = os.name != "nt"      # on Windows this would let a second copy share the port, silently
+
+
+def serve_on(port):
+    try:
+        return Server(("127.0.0.1", port), Handler)
+    except OSError:
+        print("port %d is in use (is the page already running?), taking another one" % port)
+        return Server(("127.0.0.1", 0), Handler)
+
+
 def main(argv):
     numbers = [a for a in argv[1:] if a.isdigit()]
     port = int(numbers[0]) if numbers else 8000
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = serve_on(port)
     url = "http://127.0.0.1:%d/" % server.server_port
-    print("open %s  (Ctrl+C to stop)" % url)
+    print("open %s  (Ctrl+C to stop)" % url, flush=True)
     if "--no-browser" not in argv:
         webbrowser.open(url)
     try:

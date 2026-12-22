@@ -14,31 +14,55 @@ regular, **we can formally prove the chip correct for every possible table, and
 prove each shipped protocol correct against its spec**. Verification is the
 spine of this project, not a late phase.
 
-> **Status: design phase.** This README is the roadmap and living spec. There is
-> no RTL yet. *(est.)* marks an estimate that an experiment must replace with a
-> measured number. *(open)* marks a decision an experiment will close.
+> **Status: not yet manufactured.** The Verilog (`src/`), example programs (`programs/`), tests and host tools (`sw/`)
+> exist. To try the tools, start at [Using the chip from a host](#using-the-chip-from-a-host). The rest of this README
+> is the roadmap and design document, written before the code, so details there may differ from what was built.
+> *(est.)* marks an estimate that an experiment must replace with a measured number. *(open)* marks a decision an
+> experiment will close.
 
 ---
 
 ## Using the chip from a host
 
-You need Python 3 on your computer and a Tiny Tapeout demo board with MicroPython.
+You need Python 3 and a copy of this repository; nothing to install to make the files. To *run* them you also need a
+Tiny Tapeout demo board with MicroPython and this design on its chip, which does not exist until the chip is made.
 
 ```
+git clone <this repository's URL>
+cd <the folder it made>
 python sw/ui/app.py
 ```
 
-This opens a page on your own computer:
+(On macOS and Linux, type `python3` where this page says `python`.) The last command opens a page on your own computer;
+stop it with Ctrl+C.
 
-1. **Choose what the chip should do** (UART, SPI, I2C, CAN, USB low-speed, or your own `.sm` program).
+1. **Choose what the chip should do**, from the list below or with your own `.sm` program.
 2. **Choose pins and a speed.** Everything else each shipped program needs is already set.
-3. **Make the files.** The page writes `sw/ui/out/<program>/`, shows the wiring, and **Run on the board** copies the
-   folder to the board and runs its `main.py` (needs `python -m pip install mpremote`). Edit `main.py` to change what
-   is sent; making the files again overwrites it.
+3. **Make the files.** The page writes `sw/ui/out/<program>/` and shows the wiring. With a board plugged in by USB and
+   `python -m pip install mpremote` done once, **Run on the board** copies the folder to the board and runs its
+   `main.py`. Edit `main.py` to change what is sent; making the files again overwrites it.
 
-> Tested on a PC against a fake register map, and the example programs in simulation. **Not tried on a board or under
-> MicroPython.** The board setup (`sw/host/board.py`) is written from the source of Tiny Tapeout's SDK and assumes the
-> design is on the board's chip as `tt_um_protocol_emulator`.
+| Program | What it does |
+|---------|--------------|
+| `uart_tx`, `uart_rx` | Send, or receive, serial data (8N1) |
+| `spi_master_mode0` | SPI master: send a byte and read the answer |
+| `spi_peripheral_mode0` | SPI peripheral, without chip select |
+| `i2c_master_write1`, `i2c_master_arb` | I2C master writing one byte; `_arb` backs off if another master wins |
+| `can_frame_tx` | Send a CAN frame |
+| `can_frame_rx`, `can_frame_rx_var` | Receive CAN frames with one data byte, or with 0 to 8 |
+| `can_error_frame` | Watch for CAN error frames, or send one |
+| `usb_ls_token_tx`, `usb_ls_token_tx_eop` | Send a USB low-speed token; `_eop` adds the end of packet |
+| `usb_ls_packet_tx` | Send a USB low-speed handshake or data packet |
+| `usb_ls_token_rx`, `usb_ls_token_rx_eop` | Receive USB low-speed tokens; `_eop` waits for the end of packet |
+| `ws2812_tx` | Drive WS2812 (NeoPixel) LEDs |
+| `flag_watch` | Report every time a signal falls |
+
+CAN and USB need a transceiver or other outside circuit, and each program has limits: read the comment at the top of
+`programs/<name>.sm`.
+
+> Tested on a PC against a fake register map (`python -m unittest discover -s sw/tests`), and examples in simulation.
+> **Not tried on a board or under MicroPython.** The board setup (`sw/host/board.py`) is written from the source of Tiny
+> Tapeout's SDK and assumes the design is on the board's chip as `tt_um_protocol_emulator`.
 
 ### Without the page
 
@@ -48,8 +72,10 @@ Make an image on the computer, then upload it from your own code on the board:
 python sw/compiler/smimage.py programs/uart_tx.sm uart_tx.json pin_line=P11 bit_rate=115200
 ```
 
+Save this as `main.py` in the same folder:
+
 ```python
-import board, protoemu           # copy sw/host/board.py, sw/host/protoemu.py and the image to the board
+import board, protoemu
 
 chip = board.connect()          # selects the design, starts a 60 MHz clock, resets, checks the chip answers
 engine = chip.engine(0)         # the chip has engines 0 and 1
@@ -60,12 +86,18 @@ print(engine.status())          # enabled, busy, FIFO flags, rx_overflow
 engine.stop()
 ```
 
+Then copy the library, the board setup and the image to the board, and run it:
+
+```
+python -m mpremote cp sw/host/protoemu.py sw/host/board.py uart_tx.json : + run main.py
+```
+
 On another board, make the transport yourself: `protoemu.Chip(protoemu.SPITransport(spi, cs_pin))`. The host SPI is
 `ui_in[0]` = SCK, `ui_in[1]` = CS_N, `ui_in[2]` = MOSI, `uo_out[0]` = MISO, mode 0, well below a quarter of the chip clock.
 
 Things to know:
 
-* **CAN and USB transmit:** `send()` the whole frame *before* `start()`, or the engine runs out of bytes mid-frame.
+* **CAN, USB and WS2812 transmit:** `send()` the whole frame *before* `start()`, or the engine runs out of bytes mid-frame.
   For the next frame, `stop()`, `send()`, `start()`. Before `start()` at most 8 bytes fit.
 * **Receiving:** `engine.read(n, timeout_ms=1000)` returns up to `n` bytes, `engine.read_available()` what is waiting
   now. The receive FIFO holds 8 bytes and drops the rest: check `status()["rx_overflow"]`.
