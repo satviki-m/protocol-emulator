@@ -69,7 +69,7 @@ other property, so a wrong one makes the job fail.
 | `i2c_master_write1` | start, data, ACK or NACK, stop | proved, depth 8 | the target pulls SDA only in the ACK slot; no clock stretching | yes | one, in the workflow |
 | `i2c_master_arb` | the same, plus releasing the bus on lost arbitration | proved, depth 8 | another master acts only inside the address, data and ACK window | yes | none |
 | `can_frame_tx` | every bit from start of frame to the last CRC bit, stuff bits, arbitration, result byte | proved, depth 4 | reset first | a whole frame | 2 |
-| `can_frame_rx_var` | after which data bit each byte is delivered, any waveform and length | proved, depth 4 | reset first | a whole frame | 2 |
+| `can_frame_rx_var` | after which data bit each byte is delivered, any waveform and length, remote frames and DLC 9 to 15 included | proved, depth 4 | reset first | a whole frame | 3 |
 | `usb_ls_token_rx`, `_eop` | after which data bit each byte is delivered, its contents, CRC-5 and stuff status | proved, depth 4 | reset first | yes | 2 and 3 |
 | `ws2812_tx`, `sk6812_tx` | the line, for every byte sequence, host timing and tick pattern: high, data and low phases of a bit, MSB first, otherwise low | proved, depth 4 | reset first | yes | 3 each |
 | `hc595_tx` | 8 clock edges a byte, MSB first, data held while the clock is high, latch only after the last byte | proved, depth 4 | reset first | yes | 4 |
@@ -79,7 +79,7 @@ other property, so a wrong one makes the job fail.
 | `dht_rx` | the start signal, every result byte and timeout marker | proved | levels of 4 ticks or more | **no** | 3 |
 | `hc165_rx` | the load pulse, 8 clock edges a byte, the bytes read, for any input | proved | reset first | yes | 3 |
 | `i2s_tx` | bit clock, word select and data for every byte sequence and host timing | proved | reset first | yes | 3 |
-| `onewire_master` | reset, slot and sample timing and the bytes read, for any command, data and bus behaviour | proved | reset first | yes | 4 |
+| `onewire_master` | reset, slot and sample timing and the bytes read, for any command, data and bus behaviour | proved | reset first | yes | 5 |
 | `ps2_rx` | parity and stop checks and the byte read; recovery to idle for any waveform | proved | for bytes: a device within the protocol's clock timing | **no** | 3 |
 | `midi_tx`, `midi_rx` | the compiled tables are identical to `uart_tx` and `uart_rx`, so those proofs apply | comparison | those of the UART proofs | as UART | as UART |
 | `i2c_master` | every command against the I2C pin rules, including ACK, NACK, clock stretching and minimum clock times, for any behaviour of the bus | proved, depth 4 | reset first | yes | 5 |
