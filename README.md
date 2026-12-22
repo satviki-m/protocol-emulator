@@ -821,7 +821,7 @@ The details of the wiring and of the host bytes are in each file's header.
   (2 extra ticks at each byte). Overrun loses the frame alignment.
 
 The next three use the pulse-width timer. The host library sets its registers from the settings `pulse_long`,
-`pulse_timeout` and `pulse_rx` (the presets carry the values).
+`pulse_timeout` and `pulse_rx` (the presets carry the values; `key=value` settings override them).
 
 **Servo / PWM input** (`servo_rx.sm`)
 * Supported (**tested**): the width of every high pulse, one byte each, in ticks (8 us: a 1 to 2 ms servo pulse reads 125
