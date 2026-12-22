@@ -10,6 +10,8 @@ claim table is also in [README section 9.4](../README.md#94-what-is-proved-and-w
 | **tested** | simulation with chosen or random stimulus |
 | **not checked** | nothing in the repository checks it |
 
+Written for the tree at `8f8f065`.
+
 **Short version.** The engine is proved equal to a second description of it for any program table; ten programs have
 proofs of parts of their wire behaviour, and one more a bounded check. The host interface, FIFOs, tick generator and pins are only tested.
 Nothing has run on an FPGA board or silicon, or against a real device. There is one known RTL defect and one known hole
@@ -64,7 +66,7 @@ of a real waveform; that is tested only.
 
 ## 4. Simulation
 
-**Directed tests** (`test/test.py`, 33 tests, in CI): each protocol against a Python model of the other side, the host
+**Directed tests** (`test/test.py`, 42 tests, in CI): each protocol against a Python model of the other side, the host
 interface, FIFO overflow flag from reset, interrupt level, two engines watching each other, clock skew for USB, error
 frames. No model is of a real device.
 
@@ -100,10 +102,10 @@ chip. Never on a board.
 
 **Holes in the proofs**
 
-* **`formal/can_tx` passes even if the transmitter never sends.** Every claim about the wire is conditional on the engine
-  sending, and the job has no cover trace or "something is eventually sent" property. Its two mutants break *what* is
-  sent, not *whether*.
-* `formal/can_rx` has the same shape (claims about each delivery, no cover trace).
+* **`formal/can_tx` passes even if the transmitter never sends, and `formal/can_rx` passes even if the receiver never
+  receives.** Reproduced: with the first state's arc changed to `never`, both jobs report a successful proof. Every claim
+  is conditional on the engine sending or delivering something, and neither job has a cover trace or a property that it
+  eventually does. Their mutants break *what* happens, not *whether*. A cover job like the other programs' would close it.
 * A mutant counts as rejected when the proof ends in FAIL **or UNKNOWN**. UNKNOWN means induction did not close, which
   is weaker evidence than a counterexample.
 * The `blocks` jobs have neither cover traces nor mutants.
@@ -114,7 +116,9 @@ chip. Never on a board.
 
 * Table memory, FIFOs, tick generator, input synchronizers, pin matrix, host SPI and registers.
 * Two engines together: pins shared, one reading the other.
-* Fifteen of the 26 programs have no formal job (the eleven in section 3 have).
+* 24 of the 35 programs have no formal job (the eleven in section 3 have).
+* `explore/` holds further checks of design variants (an equivalence proof of engine variants, a capture program). CI runs
+  none of them, and they are not claims about the chip in `src/`.
 
 **Limits of the method**
 
