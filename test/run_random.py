@@ -72,6 +72,7 @@ def plan(seeds, cycles):
     """(name, seed, cycles, program) of every session of a full run."""
     jobs = [(f"random{s}", s, cycles, None) for s in range(seeds)]
     jobs += [(f"stream{s}", 500 + s, cycles, "stream") for s in range(4)]
+    jobs += [("extremes", 700, cycles, "extremes")]
     jobs += [(p, 1000 + i, cycles, p) for i, p in enumerate(stimulus.shipped_programs())]
     return jobs
 

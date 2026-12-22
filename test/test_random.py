@@ -1,7 +1,7 @@
 # The random test of run_random.py under cocotb: the same stimulus, model and scoreboard, driven through tb_vectors.v.
 #   make -f Makefile.random                 (icarus)
 #   make -f Makefile.random SIM=verilator
-# RANDOM_SEEDS (default 6) random-table sessions, one stream session and every shipped program, in one simulation.
+# RANDOM_SEEDS (default 6) random-table sessions, one stream session, the extremes session and every shipped program, in one simulation.
 # ALLOW_FIFO_BUG=1 makes the model mimic src/byte_fifo.v's original full flag.
 import os
 
@@ -17,7 +17,7 @@ async def test_random_against_model(dut):
     seeds = int(os.environ.get("RANDOM_SEEDS", "6"))
     cycles = int(os.environ.get("RANDOM_CYCLES", "30000"))
     model = chip_model.Chip(fifo_bug=os.environ.get("ALLOW_FIFO_BUG") == "1")
-    jobs = [(f"random{s}", s, None) for s in range(seeds)] + [("stream0", 500, "stream")] + \
+    jobs = [(f"random{s}", s, None) for s in range(seeds)] + [("stream0", 500, "stream"), ("extremes", 700, "extremes")] + \
            [(p, 1000 + i, p) for i, p in enumerate(stimulus.shipped_programs())]
     dut.ena.value = 1
     for name, seed, program in jobs:            # every session starts with a reset; what is not reset carries over

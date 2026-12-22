@@ -211,11 +211,21 @@ def stream_words():
 
 def session(seed, cycles=30000, program=None):
     """One random session: set up both engines, then `cycles` clocks of traffic. `program`: a shipped program name,
-    "stream" (bytes flow through both FIFOs, with the host sometimes too slow), or None for random tables."""
+    "stream" (bytes flow through both FIFOs, with the host sometimes too slow), "extremes" (what random traffic does
+    not reach: every table bit set and cleared, a tick period above 32768), or None for random tables."""
     s = Stimulus(seed)
     rng = s.rng
     s.half = rng.choice([3, 3, 3, 4, 5, 8])
     s.reset()
+    if program == "extremes":
+        for engine in (0, 1):
+            s.load(engine, [(1 << W) - 1] * NS)
+            s.load(engine, [0] * NS)
+        s.select(0)
+        s.write(0x05, 0x81)                             # period 0x8101
+        s.control(1)
+        s.idle(2 * 0x8101 + 100)
+        return s.cycles
     for engine in (0, 1):
         s.configure(engine)
         if program == "stream":

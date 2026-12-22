@@ -1,0 +1,48 @@
+name: coverage
+
+# Line, branch and toggle coverage of src/ with Verilator, from both cocotb suites (test.py and test_random.py).
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: YosysHQ/setup-oss-cad-suite@v3          # for a Verilator new enough for cocotb 2
+        with:
+          github-token: ${{ github.token }}
+      - uses: actions/setup-python@v5                 # after the suite, so its python comes first
+        with:
+          python-version: '3.11'
+      - run: pip install -r test/requirements.txt
+      - name: Directed cocotb tests
+        run: |
+          cd test
+          make SIM=verilator SIM_BUILD=sim_build/cov_directed EXTRA_ARGS="--coverage --timing -Wno-fatal"
+          python -m cocotb_tools.check_results results.xml
+          mv coverage.dat coverage_directed.dat
+      - name: Random cocotb test
+        env:
+          ALLOW_FIFO_BUG: '0'
+          RANDOM_SEEDS: '30'
+        run: |
+          cd test
+          make -f Makefile.random SIM=verilator EXTRA_ARGS="--coverage --timing -Wno-fatal"
+          python -m cocotb_tools.check_results results_random.xml
+          mv coverage.dat coverage_random.dat
+      - name: Report per module
+        run: |
+          cd test
+          python coverage_verilator.py coverage_directed.dat coverage_random.dat | tee coverage.txt
+          { echo '```'; cat coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage
+          path: |
+            test/coverage*.dat
+            test/coverage.txt
