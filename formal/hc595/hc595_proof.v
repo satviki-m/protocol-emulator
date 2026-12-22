@@ -69,6 +69,7 @@ module hc595_proof (
     if (latch) assert (mode == SHIFT && left == 0 && nbit == 8);
     if (sck && sck_q) assert (line == line_q);
     if (pop && now == SHIFT) assert (nbit == 8 && left != 0);
+`ifndef SPEC_ONLY
     // where in the update each state is (also what induction needs)
     case (state)
       IDLE:    assert (mode == NONE && !sck && !cs_n);
@@ -87,7 +88,16 @@ module hc595_proof (
       LATCH:   assert (!sck && cs_n && (latch ? (mode == SHIFT && left == 0 && nbit == 8) : mode == NONE));
       default: assert (0);
     endcase
+`endif
   end
+
+`ifdef SPEC_ONLY
+  // for the mutants: a tick every clock and a byte always offered
+  always @* begin
+    assume (tick && tx_valid);
+    if (!first) assume (rst_n);
+  end
+`endif
 
 `ifdef COVER
   // non-vacuity: an update of two bytes is latched

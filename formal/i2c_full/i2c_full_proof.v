@@ -116,6 +116,7 @@ module i2c_full_proof (
     if (rx_push) assert (((op == WRITE && edges == 9) || (op == READ && edges == 8)) && !pushed && rx_data == samples);
     if (pop && op != WANT) assert (finished);
 
+`ifndef SPEC_ONLY
     // ---- what each state knows (what induction needs) ----
     assert (rx == samples);
     // the monitor is only waiting for SCL where the program is
@@ -165,7 +166,24 @@ module i2c_full_proof (
       CKH:  assert (op == READ && cmd >= 3 && sck && line == nack && edges == 9 && pushed && !change && since_now + dwell >= 3);
       default: assert (0);
     endcase
+`endif
   end
+
+`ifdef SPEC_ONLY
+  // for the mutants, fixed inputs so that the search is a simulation: a tick every clock, a command byte always offered
+  // (`TXV, chosen per mutant), SDA high, and SCL high except with STRETCH, where it is stretched 30 clocks in every 32
+  reg [4:0] cyc = 5'd0;
+  always @(posedge clk) cyc <= cyc + 5'd1;
+  always @* begin
+`ifdef STRETCH
+    assume (scl_in == (cyc >= 5'd30));
+`else
+    assume (scl_in);
+`endif
+    assume (tick && tx_valid && tx_data == `TXV && sda_in);
+    if (!first) assume (rst_n);
+  end
+`endif
 
 `ifdef COVER
   // non-vacuity: a read that is NACKed reaches its result byte, with ticks every clock and the bus never stretched

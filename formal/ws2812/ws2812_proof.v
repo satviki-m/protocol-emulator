@@ -57,6 +57,7 @@ module ws2812_proof (
     // the spec
     assert (line == (busy && !before && (p < P || (p < 2 * P && data_bit))));
     assert (pop == (rst_n && tick && tx_valid && !busy));
+`ifndef SPEC_ONLY
     // where in the byte each state is (also what induction needs)
     case (state)
       IDLE:    assert (!busy && !before && dwell == 0);
@@ -68,7 +69,16 @@ module ws2812_proof (
                        && sh == (byte_q << (sent + 4'd1)) && c0 == 4'd7 - sent);
       default: assert (0);
     endcase
+`endif
   end
+
+`ifdef SPEC_ONLY
+  // for the mutants: a tick every clock and a byte always offered
+  always @* begin
+    assume (tick && tx_valid);
+    if (!first) assume (rst_n);
+  end
+`endif
 
 `ifdef COVER
   // non-vacuity: with a byte always offered and a tick every clock, a second byte is reached

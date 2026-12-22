@@ -57,6 +57,7 @@ module servo_proof (
     // the spec
     assert (sck == (busy && t >= 1 && t <= high));
     assert (pop == (rst_n && tick && tx_valid && !busy));
+`ifndef SPEC_ONLY
     // the time at which each state is, as a function of its counters (what induction needs)
     case (state)
       IDLE:    assert (!busy && dwell == 0);
@@ -78,5 +79,14 @@ module servo_proof (
       LOWN:    assert (busy && dwell == 0 && c0 == 0 && t == pass_start + 14'd512);
       default: assert (0);
     endcase
+`endif
   end
+
+`ifdef SPEC_ONLY
+  // for the mutants: a tick every clock and the value 16 always offered
+  always @* begin
+    assume (tick && tx_valid && tx_data == 8'h10);
+    if (!first) assume (rst_n);
+  end
+`endif
 endmodule
