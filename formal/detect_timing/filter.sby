@@ -1,0 +1,16 @@
+[options]
+mode prove
+depth 8
+
+[engines]
+smtbmc z3
+
+[script]
+read_verilog -sv -formal -DFILTER_PROOF -I. autodetect.v autodetect_rom.v detect_measure.v
+prep -top autodetect
+
+[files]
+../../src/autodetect.v
+../../src/autodetect_rom.v
+../../src/detect_measure.v
+filter_proof.vh

@@ -1,0 +1,5 @@
+detect_timing_prove/
+detect_timing_cover/
+filter/
+mutant*
+detect_timing/

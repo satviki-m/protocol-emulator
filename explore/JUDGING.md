@@ -90,6 +90,12 @@ whole chip is 21,168 cells, 399,426 um2, 19.6 ns.
 The path left after T1 is still in the detector: `unit - sub`, rounding, `off_grid`. At 14.6 ns in this model there is no
 safe margin to 16.7 ns once the wires are real, so the gds report decides about T2 and T3.
 
+**T1 is done** on the branch that adds `formal/detect_timing` (see there). The version in the code keeps one more
+term than the trial above, so that it is exact: `counting = unit_r != SAT || (learn && wa < unit_r) || restart`.
+Proved equal to the old logic in every clock, except when eight-pulse averaging makes or unmakes a unit of about
+17 ms; no model change is needed. The random chip test passes (53 sessions, detector included). Estimated path:
+detector 19.3 to 15.4 ns, whole chip with latch tables 15.1 ns. Still to do: the gds timing report.
+
 ### Area
 
 | Cut | Saves (um2 / FF) | What is lost |

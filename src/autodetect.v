@@ -72,6 +72,10 @@ module autodetect (
     end
   end
 
+`ifdef FILTER_PROOF
+  `include "filter_proof.vh"
+`endif
+
   reg [3:0] state;
   reg [4:0] step;                       // boot delay, rate window, or register write within a part of the load
   wire      decide, clocked, clock_is_b, idle_a, idle_b, changes_high, changes_low, data_falling, data_ge4;

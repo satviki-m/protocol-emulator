@@ -35,6 +35,8 @@ jobs:
         run: sh formal/blocks/run.sh sby
       - name: The protocol detector cannot drive its bus without every safeguard (and six mutants)
         run: sh formal/tx_gate/run.sh sby
+      - name: Detector timing cut changes nothing, and the input filter it relies on (and two mutants)
+        run: sh formal/detect_timing/run.sh sby
       - name: Byte FIFO flags for any history (and the wrapped-pointer mutant)
         run: sh formal/byte_fifo/run.sh sby
       - name: Receive path vs a reference receiver, for any program table

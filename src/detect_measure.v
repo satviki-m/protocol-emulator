@@ -215,10 +215,13 @@ module detect_measure (
   wire [19:0] unit1 = (learn && wa < unit_r) ? wa : restart ? wa : unit_meas;
   wire [19:0] sub1  = edge_a_now ? 20'd0 : sub;
   wire [5:0]  units1 = edge_a_now ? 6'd0 : units;
-  wire        counting = unit1 != SAT;
+  // Counting and the mid-bit strobe use the stored unit, not unit1: unit1 is at the end of the subtractors and adders
+  // above, too long a path for one clock. The two differ only in the clock of an edge, where the counter is 0 or 1 and
+  // a stored unit is at least 4 (formal/detect_timing proves the behaviour is the same).
+  wire        counting = unit_r != SAT || (learn && wa < unit_r) || restart;
   // the unit changes only at an edge of A, where sub1 is 0: the count reaches it exactly, it never passes it
   wire [19:0] sub_inc   = sub1 + 20'd1;
-  wire        unit_done = sub_inc == unit1;
+  wire        unit_done = sub_inc == unit_r;
   wire [19:0] sub2   = !counting ? sub1 : unit_done ? 20'd0 : sub_inc;
   wire [5:0]  units2 = (counting && unit_done && units1 != 6'd63) ? units1 + 6'd1 : units1;
 
@@ -288,7 +291,7 @@ module detect_measure (
   // ---- frame trials: for each length, how many frames in a row end with the line idle? ----
   // No timers: the bit-time counter restarts on every edge and gives one mid-bit strobe per bit time, shared by all
   // six trials, so each resynchronizes the way a UART receiver does.
-  wire strobe   = counting && step && sub2 == {1'b0, unit1[19:1]};
+  wire strobe   = counting && step && sub2 == {1'b0, unit_r[19:1]};
   wire flip     = measure && pause && level[0] != line_idle;   // the trials so far assumed the other polarity
   wire idle_now = flip ? level[0] : line_idle;
   wire forget   = clear || restart || flip || watch_start;
@@ -375,4 +378,8 @@ module detect_measure (
   end
 
   assign confirmed = kind != 2'd0 && count == 5'd31;
+
+`ifdef DETECT_PROOF
+  `include "detect_timing_proof.vh"
+`endif
 endmodule
