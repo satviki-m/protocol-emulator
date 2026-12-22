@@ -802,6 +802,11 @@ transmit FIFO when it reports empty, with at most 8 bytes (the long WS2812 and D
 * Supported (**tested**): 16-bit stereo master at 46.875 kHz (other rates by the tick period), an even bit clock.
 * Not supported: 24 or 32-bit slots, a master clock output, slave mode. The host must keep the FIFO fed.
 
+**I2S receive** (`i2s_rx.sm`)
+* Supported (**tested**): 16-bit stereo master for a microphone or ADC, 46.875 kHz.
+* Not supported: 24 or 32-bit slots (most MEMS microphones ask for 64 clocks a frame), slave mode, a gap-free bit clock
+  (2 extra ticks at each byte). Overrun loses the frame alignment.
+
 ### How many peripherals at once
 
 The limit is **engines** (concurrent channels) and **pins**, not "devices":

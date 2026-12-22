@@ -1,0 +1,44 @@
+# I2S audio receiver (microphone or ADC), 16-bit stereo, this end is the clock master: input pin 1 = SD, `sck` = BCK,
+# `cs` = WS. A bit is 4 ticks (tick period 10 at 60 MHz: 1.5 MHz BCK, 46.875 kHz frames; the clock pauses 2 extra ticks
+# at each byte). The clock runs as long as the engine is enabled, and each frame gives 4 bytes: left high, left low,
+# right high, right low. The host must read 187.5 kB/s or bytes are lost (FIFO_STATUS says so); after a loss, disable
+# the engine, clear the FIFO and start again to find the frame boundary. Sources with 24 or 32-bit slots do not fit.
+program i2s_rx
+  state IDLE  { dwell 0; pins sck=0 cs=0;
+                else -> START }
+  state START { dwell 0; c0 = 8;
+                else -> AL }
+  # left: 8 bits, 7 more, then the last one with WS already changed. SD is sampled as BCK rises.
+  state AL    { dwell 1; pins sck=0;
+                else -> AH }
+  state AH    { dwell 1; pins sck=1; sample; c0--;
+                on c0_zero -> AP;  else -> AL }
+  state AP    { dwell 0; push; c0 = 7;
+                else -> BL }
+  state BL    { dwell 1; pins sck=0;
+                else -> BH }
+  state BH    { dwell 1; pins sck=1; sample; c0--;
+                on c0_zero -> ZL;  else -> BL }
+  state ZL    { dwell 1; pins sck=0 cs=1;
+                else -> ZH }
+  state ZH    { dwell 1; pins sck=1; sample;
+                else -> ZP }
+  state ZP    { dwell 0; push; c0 = 8;
+                else -> CL }
+  # right: the same with WS returning low
+  state CL    { dwell 1; pins sck=0;
+                else -> CH }
+  state CH    { dwell 1; pins sck=1; sample; c0--;
+                on c0_zero -> CP;  else -> CL }
+  state CP    { dwell 0; push; c0 = 7;
+                else -> DL }
+  state DL    { dwell 1; pins sck=0;
+                else -> DH }
+  state DH    { dwell 1; pins sck=1; sample; c0--;
+                on c0_zero -> YL;  else -> DL }
+  state YL    { dwell 1; pins sck=0 cs=0;
+                else -> YH }
+  state YH    { dwell 1; pins sck=1; sample;
+                else -> YP }
+  state YP    { dwell 0; push; c0 = 8;
+                else -> AL }

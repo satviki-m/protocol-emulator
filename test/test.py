@@ -1897,3 +1897,32 @@ async def test_i2s_tx(dut):
         assert sum(sd << (15 - k) for k, (_, sd) in enumerate(word)) == sample, f"sample {i}"
         channel = i % 2
         assert [ws for ws, _ in word] == [channel] * 15 + [1 - channel], "WS changes with the last bit"
+
+
+@cocotb.test()
+async def test_i2s_rx(dut):
+    """Engine 0 clocks a model microphone (SD on uio[3], changing after BCK falls) and reads four stereo frames."""
+    host = await start(dut)
+    await host.load_program(0, "i2s_rx")
+    await host.write(SEL, 0)
+    for register, pin in ((PIN_SCK, 12), (PIN_CS, 13), (PIN_IN, 14)):
+        await host.write(register, pin)
+    await host.write(PER_LO, 40)                    # slow, so that the test's host keeps up
+    samples = [0x8001, 0x7FFE, 0x1234, 0xABCD, 0x0000, 0xFFFF, 0x5A5A, 0xC3C3]
+
+    async def microphone():
+        stream = [s >> (15 - k) & 1 for s in samples for k in range(16)]
+        last, at = 0, 0
+        while True:
+            await RisingEdge(dut.clk)
+            bck = int(dut.uio_out.value) >> 1 & 1
+            if last and not bck:
+                at += 1
+            last = bck
+            dut.uio_in.value = 0xF7 | (stream[at] if at < len(stream) else 0) << 3
+
+    cocotb.start_soon(microphone())
+    await host.write(CTRL, CTRL_ENABLE)
+    got = await receive(dut, host, 2 * len(samples))
+    await host.write(CTRL, 0)
+    assert [got[i] << 8 | got[i + 1] for i in range(0, len(got), 2)] == samples, [hex(v) for v in got]

@@ -300,6 +300,9 @@ for _ in range(2000):
     engine.send(frame)
 print("done")
 """, ticks=2, rate=1500000),
+    "i2s_rx": _preset(
+        "Read an I2S microphone.", {"pin_in": "SD", "pin_sck": "BCK", "pin_cs": "WS"},
+        _LISTEN, ticks=4, rate=1500000),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),
