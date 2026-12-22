@@ -15,6 +15,7 @@ check() {  # suite program sed-expression
   rm -rf "$work/c"; mkdir -p "$work/c/formal"
   cp -r "$root/src" "$root/sw" "$root/programs" "$work/c/"
   cp -r "$root/formal/$1" "$work/c/formal/"
+  cp -r "$root/formal/progkit" "$work/c/formal/"   # shared by the program suites
   cp "$root"/formal/*.py "$work/c/formal/" 2>/dev/null
   p="$work/c/programs/$2.sm"
   run="$work/c/formal/$1/run.sh"
