@@ -28,8 +28,9 @@ module engine_proof #(
   (* anyconst *) wire [3:0]  limit;
   (* anyconst *) wire [4:0]  width;
   (* anyconst *) wire [15:0] poly, init, residue;
-  (* anyconst *) wire [7:0]  pulse_long, pulse_timeout;
-  (* anyconst *) wire        pulse_rx;
+  // the pulse-timer settings are free in every cycle: the host may write them while the engine runs
+  (* anyseq *) wire [7:0]    pulse_long, pulse_timeout;
+  (* anyseq *) wire          pulse_rx;
 
   wire             pop, bit_sent, rx_push, line, sck, cs_n;
   wire [7:0]       rx_data, sh_o, rx_o;
@@ -260,6 +261,14 @@ module engine_proof #(
     cover (rx_push && e_op == 4'd15 && x_err);              // a stuffing error reaches the host
     cover (resync && m_dwell > 5'd4);                       // an edge pulls the sample point in
     cover (state != 0 && c1 == 4'd5);
+    // the pulse timer: each condition takes an arc, each path that uses a pulse width is taken
+    cover (enter && arc0[ABITS +: 4] == 4'd13 && m_seen);                   // an edge since entry
+    cover (enter && arc0[ABITS +: 4] == 4'd14 && m_long && m_width != 0);   // a long pulse
+    cover (enter && arc0[ABITS +: 4] == 4'd15 && m_timer >= pulse_timeout && m_timer != 0);   // a timeout
+    cover (rx_push && e_op == 4'd7 && m_width > 8'd1);                      // push_time
+    cover (enter && e_op == 4'd4 && pulse_rx && m_long != miso);            // sample takes the pulse, not the pin
+    cover (enter && is_recv && pulse_rx && m_long != miso);                 // and so do the receive ops
+    cover (enter && m_edge && m_seen);                                      // an edge in the clock a state is entered
   end
 `endif
 endmodule

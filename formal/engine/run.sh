@@ -66,9 +66,7 @@ for edit in \
   's/dwell_cnt <= cur_half;/dwell_cnt <= cur_dwell;/' \
   's/if (!(is_recv_op \&\& !rx_valid)) c0/c0/' \
   "s/4'd10, 4'd11: line <= pipe_level;/4'd10: line <= pipe_level;/" \
-  's/\.restart(pull_now)/.restart(1'"'"'b0)/' \
-  's/edge_now || (edge_seen \&\& !evaluate)/edge_seen \&\& !evaluate/' \
-  's/width <= timer_next;/width <= timer;/' ; do
+  's/\.restart(pull_now)/.restart(1'"'"'b0)/' ; do
   n=$((n+1))
   sed "$edit" ../../src/engine_slice.v > mutant/engine_slice.v
   if cmp -s mutant/engine_slice.v ../../src/engine_slice.v; then echo "mutation did not apply: $edit"; exit 1; fi
@@ -76,4 +74,37 @@ for edit in \
   grep -q "DONE (FAIL\|DONE (UNKNOWN" mutant_$n.log || { echo "mutant run did not finish: $edit"; exit 1; }
   echo "mutant rejected: $edit"
 done
+
+# The pulse timer: every path has a mutant, and each must give a counterexample from reset (bounded check), not only
+# break the induction step. Not here: the count stopping at 255, which a run from reset needs 255 ticks to show.
+while IFS= read -r edit; do
+  n=$((n+1))
+  sed "$edit" ../../src/engine_slice.v > mutant/engine_slice.v
+  if cmp -s mutant/engine_slice.v ../../src/engine_slice.v; then echo "mutation did not apply: $edit"; exit 1; fi
+  if job mutant_$n bmc 8 2 mutant/engine_slice.v > /dev/null; then echo "mutant passes: $edit"; exit 1; fi
+  grep -q "Assert failed" mutant_$n.log || { echo "mutant run did not finish: $edit"; exit 1; }
+  echo "mutant rejected, with a counterexample: $edit"
+done <<'MUTANTS'
+s/edge_now || (edge_seen \&\& !evaluate)/edge_seen \&\& !evaluate/
+s/width <= timer_next;/width <= timer;/
+s/(width >= pulse_long)/(width > pulse_long)/
+s/(timer >= pulse_timeout)/(timer > pulse_timeout)/
+s/{timed_out, long_pulse, edge_seen,/{long_pulse, timed_out, edge_seen,/
+s/pulse_rx ? long_pulse : miso;/miso;/
+s/4'd4: rx <= {rx\[6:0\], rx_level};/4'd4: rx <= {rx[6:0], miso};/
+s/\.level(rx_level)/.level(miso)/
+s/(nw_blk == 4'd7)  ? width /(nw_blk == 4'd7)  ? timer /
+s/|| nw_blk == 4'd7 ||/||/
+s/^        timer <= 8'd0;/        timer <= timer_next;/
+s/^      edge_seen <= 1'b0;//
+s/^      timer     <= 8'd0;//
+s/^      width     <= 8'd0;//
+MUTANTS
+# the count stops at 255: from an arbitrary state the induction step must break
+n=$((n+1))
+sed "s/(tick \&\& timer != 8'hFF) ? timer + 8'd1 : timer;/tick ? timer + 8'd1 : timer;/" ../../src/engine_slice.v > mutant/engine_slice.v
+if cmp -s mutant/engine_slice.v ../../src/engine_slice.v; then echo "mutation did not apply: saturation"; exit 1; fi
+if job mutant_$n prove 4 2 mutant/engine_slice.v > /dev/null; then echo "mutant was proved: saturation"; exit 1; fi
+grep -q "Assert failed" mutant_$n.log || { echo "mutant run did not finish: saturation"; exit 1; }
+echo "mutant rejected (induction only): the timer wraps past 255"
 rm -rf mutant mutant_*
