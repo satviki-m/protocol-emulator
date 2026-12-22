@@ -58,5 +58,12 @@ check lin_tx         lin_tx               's/on tx_nonempty -> CMD/on never -> C
 check dmx_tx         dmx_tx               's/on tx_nonempty -> CMD/on never -> CMD/'
 check swd            swd_master           's/on tx_nonempty -> CMD/on never -> CMD/'
 check i2s_rx         i2s_rx               '/state START/,/}/s/else -> AL/on never -> AL;  else -> START/'
+check servo_rx       servo_rx             's/on in_low -> LOW;/on never -> LOW;/'
+check nec_rx         nec_rx               's/on in_low -> LEADM/on never -> LEADM/'
+check dht_rx         dht_rx               's/on tx_nonempty -> START/on never -> START/'
+check hc165          hc165_rx             's/on tx_nonempty -> PULL/on never -> PULL/'
+check i2s_tx         i2s_tx               's/on tx_nonempty -> START;  else -> IDLE/on never -> START;  else -> IDLE/'
+check onewire        onewire_master       's/on tx_nonempty -> CMD/on never -> CMD/'
+check ps2_rx         ps2_rx               's/on in2_low -> START/on never -> START/'
 rm -rf "$work"
 exit $status
