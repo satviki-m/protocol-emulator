@@ -1,7 +1,7 @@
 # I2S audio receiver (microphone or ADC), 16-bit stereo, this end is the clock master: input pin 1 = SD, `sck` = BCK,
-# `cs` = WS. A bit is 4 ticks (tick period 10 at 60 MHz: 1.5 MHz BCK, 46.875 kHz frames; the clock pauses 2 extra ticks
+# `cs` = WS. A bit is 4 ticks (tick period 10 at 60 MHz: 1.5 MHz BCK, 45.45 kHz frames: the clock pauses 1 extra tick
 # at each byte). The clock runs as long as the engine is enabled, and each frame gives 4 bytes: left high, left low,
-# right high, right low. The host must read 187.5 kB/s or bytes are lost (FIFO_STATUS says so); after a loss, disable
+# right high, right low. The host must read 181.8 kB/s or bytes are lost (FIFO_STATUS says so); after a loss, disable
 # the engine, clear the FIFO and start again to find the frame boundary. Sources with 24 or 32-bit slots do not fit.
 program i2s_rx
   state IDLE  { dwell 0; pins sck=0 cs=0;

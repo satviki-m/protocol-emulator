@@ -750,7 +750,8 @@ The details of the wiring and of the host bytes are in each file's header.
   read with ACK or NACK, and STOP, so any number of bytes, repeated START and register reads work; clock stretching is
   honoured.
 * Not supported: arbitration, stopping by itself on a NACK. It uses all 32 states. `i2c_master_write1` and
-  `i2c_master_arb` also have proofs.
+  `i2c_master_arb` also have proofs. After losing arbitration, `i2c_master_arb` starts the next queued byte at once: it
+  does not wait for the winner's STOP and it has no clock synchronisation, so the host must wait for a free bus.
 
 **1-Wire master** (`onewire_master.sm`)
 * Supported: standard-speed reset with presence detect, byte exchange, single time slots (for a ROM search).
@@ -826,7 +827,7 @@ The details of the wiring and of the host bytes are in each file's header.
 * Not supported: 24 or 32-bit slots, a master clock output, slave mode. The host must keep the FIFO fed.
 
 **I2S receive** (`i2s_rx.sm`)
-* Supported (**tested**): 16-bit stereo master for a microphone or ADC, 46.875 kHz.
+* Supported (**tested**): 16-bit stereo master for a microphone or ADC, 45.45 kHz (the bit clock pauses one tick after each byte).
 * Not supported: 24 or 32-bit slots (most MEMS microphones ask for 64 clocks a frame), slave mode, a gap-free bit clock
   (2 extra ticks at each byte). Overrun loses the frame alignment.
 
