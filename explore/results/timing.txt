@@ -1,0 +1,14 @@
+broken: NOT PROVED (explore/out/equiv_broken.log)
+flags, crc_ok registered                 cells   6296  ff  1793  latch     0  area    143772 um2  path 10.30 ns (24 cells)
+block_txreg                              cells   6314  ff  1793  latch     0  area    143604 um2  path  9.30 ns (21 cells)
+   dff(engine.cv) and2() nor3() o21ai() a22oi() nor2() a21oi() nor3() a22oi() nand3() nor3() nand3() or2() nor3() a21oi() o21ai() a22oi() nand3() mux2() a21oi() mux2() -> engine.pipe.crc
+block_rxreg                              cells   6261  ff  1801  latch     0  area    143996 um2  path  9.20 ns (23 cells)
+   dff(tx_fifo.wr) xnor2() nand2() nor2(fifo_flags) o21ai() a22oi() o21ai() nor2() a21oi() nor3() a22oi() and2() nand3() nor3() nand2() and2() nand2() nor2() nor2() nand3() o21ai() a21oi() nor2() -> engine.pipe.crc
+block_both                               cells   6272  ff  1802  latch     0  area    143996 um2  path  8.98 ns (21 cells)
+   dff(engine.cv) a21oi() o21ai() nand3() a22oi() nand2() o21ai() nor3() a22oi() nand3() nor3() nand3() nor2() nand3() nor2() o21ai() nor3() and2() nand2() xor2() nor2() -> tx_fifo.rd
+block_both + onehot                      cells   6716  ff  1802  latch     0  area    146789 um2  path 10.50 ns (22 cells)
+   dff(engine.a0) inv() o21ai() o21ai() nor2() or2() o21ai() nor3() nand3() o21ai() or2() a22oi() nand3() or2() nor2() or2() nor3() or2() inv() and2() nor2() a21oi() -> engine.rx_pipe.crc
+block_both + lateselect                  cells   9068  ff  1802  latch     0  area    171053 um2  path  8.68 ns (20 cells)
+   dff(engine.a2) inv() nor3() a22oi() and2() nand3() nor3() a21oi() or2() a21oi() inv() nor2() inv() nor3() mux2() xnor2() nor3() nor3() nor3() o21ai() -> engine.pipe.crc
+
+[exited with code 0]

@@ -13,7 +13,22 @@ Nothing in `src/`, `formal/`, `test/`, `programs/`, `sw/` or `docs/` was changed
 
 ## Summary and recommendation
 
-PENDING
+In order of value:
+
+| # | Do | Effect | Effort and risk |
+|---|---|---|---|
+| 1 | Read a gds run of the current tree | settles whether timing still needs work | none |
+| 2 | **Latch state tables** (section 1) | -36 % of the design | small proof done; needs a gds and gate-level run |
+| 3 | Loopback self-test script and test (section 5) | silicon bring-up and storage check, 0 cells | hours |
+| 4 | Ship the capture program (section 6) | logic-analyzer mode, 0 cells | a cocotb test |
+| 5 | State/counter readback and virtual pins (sections 7, 4) | debug and pad-free flags, about 900 um2 | small |
+| 6 | Register `crc_ok` when adding the new conditions (section 8) | avoids about +2 ns | trivial |
+| 7 | If timing misses: `block_both`, then `lateselect` (section 3) | about -2 to -3 ns | engine proofs stand |
+| 8 | Extra 16-state engines (section 2) | 3 or 4 channels | after 2 and a decision on the detector |
+
+Not recommended: narrower words, 64 states, latch FIFOs, a two-phase engine, a separate table readback multiplexer.
+
+Already known from the verification session and not repeated here: `byte_fifo` `full` is wrong after the pointers wrap.
 
 ## 1. Table storage
 
@@ -70,7 +85,31 @@ token receive) for about two thirds of a full engine.
 
 ## 2. Third and fourth engine
 
-PENDING
+Whole chip (`engines.sh`; `N` and `AB` changed in a copy of `project.v`). "Die" is area x 1.16 over ~1.0 mm2 (estimate).
+
+| Engines x states | Flip-flop tables um2 | Die | Latch tables um2 | Die |
+|---|---:|---:|---:|---:|
+| 2 x 16 | 196,100 | 23 % | 143,200 | 17 % |
+| **2 x 32 (today)** | 316,400 | 37 % | 204,000 | 24 % |
+| 3 x 16 | 297,800 | 34 % | 218,900 | 25 % |
+| 3 x 32 | 475,600 | 55 % | 307,000 | 36 % |
+| 4 x 16 | 383,600 | 44 % | 278,100 | 32 % |
+| 4 x 32 | 621,800 | 72 % | 396,800 | 46 % |
+
+Not measured, added up from the rows above and the one-engine table: two 32-state engines plus one 16-state engine is
+about 265,000 um2 with latches (31 %); plus two 16-state engines about 325,000 um2 (38 %).
+
+* With flip-flops, 3 full engines (55 %) fit the README's 65 % ceiling only without the on-chip detector. The unfinished
+  detector RTL was reported at about 7,900 more cells (handover note, not re-measured), very roughly 150,000 um2 (17 %).
+* With latches, **2 x 32 + detector is about 41 %, and 2 x 32 + 2 x 16 + detector about 55 %**.
+* Path length does not grow with the engine count in synthesis (engines do not share logic on the long path). Routing
+  and the host read multiplexer do grow; only a gds run shows that.
+* Verification cost of more engines: the engine proofs are per `engine_slice` and hold for every copy. A 16-state engine
+  needs the proof run at `ABITS=4` as well, and the compiler and host tools must know each engine's depth. Pin matrix and
+  host registers have no proofs today, so more engines add only test work there.
+
+Recommendation: **keep 2 engines until a gds run confirms latches**; then add two 16-state engines if the detector is
+dropped or comes in small, one if not. Four concurrent channels is a strong demonstration for little proof work.
 
 ## 3. Critical path
 
