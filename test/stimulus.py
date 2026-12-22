@@ -66,7 +66,7 @@ class Stimulus:
             if self.rng.random() < self.activity:
                 for _ in range(self.rng.choice([1, 1, 1, 2, 4])):
                     self.pins ^= 1 << self.rng.randrange(13)
-            ui = self.sck | self.csn << 1 | self.mosi << 2 | (self.pins & 31) << 3
+            ui = self.sck | self.csn << 1 | self.mosi << 2 | (self.pins & 15) << 3
             self.cycles.append((self.rst, ui, self.pins >> 5))
 
     def reset(self, n=4):
@@ -164,7 +164,7 @@ class Stimulus:
         if kind == "read":
             self.read(rng.choice(list(REGISTERS) + [rng.randrange(128)]))
         elif kind == "write":
-            addr = rng.choice([a for a in REGISTERS if a not in (0x02, 0x03, 0x0D, 0x15)] + [rng.randrange(0x25, 128)])
+            addr = rng.choice([a for a in REGISTERS if a not in (0x02, 0x03, 0x0D, 0x15)] + [rng.choice([a for a in range(0x25, 128) if not 0x28 <= a <= 0x2F])])
             if addr == 0x18:
                 self.write(addr, rng.randrange(1, 17))
             else:

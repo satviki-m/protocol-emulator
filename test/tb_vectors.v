@@ -29,6 +29,7 @@ module tb_vectors ();
     user_project.host.out_shift = 0;
     user_project.host.addr = 0;
     user_project.host.wdata = 0;
+    user_project.detector.measure.unit_r = 0;   // registers 0x2C..0x2E: cleared only when a detection starts
     for (i = 0; i < 32; i = i + 1) begin
       user_project.engines[0].blk.table_store.words[i] = 0;
       user_project.engines[1].blk.table_store.words[i] = 0;
