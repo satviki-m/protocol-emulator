@@ -22,7 +22,7 @@ module byte_fifo #(
 
   assign level = wr - rd;
   assign empty = (wr == rd);
-  assign full  = (wr - rd) == DEPTH;
+  assign full  = level == DEPTH;                  // not (wr - rd): that widens to 32 bits and goes negative
   assign dout  = mem[rd[DEPTH_BITS-1:0]];
 
   always @(posedge clk) begin
