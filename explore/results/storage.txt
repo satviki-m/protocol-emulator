@@ -1,0 +1,13 @@
+# table_mem alone, 32 x 51
+flip-flops (today)     cells   3322  ff  1632  latch     0  area  109997 um2  path  1.88 ns
+latches                cells   1709  ff    32  latch  1632  area   46377 um2  path  1.33 ns
+# byte FIFO alone, 8 bytes
+flip-flops (today)     cells    328  ff    76  latch     0  area    6464 um2  path  4.10 ns
+latches                cells    234  ff    25  latch    64  area    4340 um2  path  3.87 ns
+# whole chip
+today                  cells  16330  ff  3918  latch     0  area  316440 um2  path 10.08 ns
+latch tables           cells  12080  ff   974  latch  3008  area  203979 um2  path 10.22 ns
+latch tables + FIFOs   cells  11441  ff   770  latch  3264  area  194159 um2  path  9.80 ns
+# calibration: commit ef7188e (gds run 7: about 39 % of the die, setup slack -2.61 ns at 16.6 ns)
+ef7188e                cells  19149  ff  3858  latch     0  area  337342 um2  path 13.21 ns
+# proof (explore/variants/table_latch.sh): prove PASS, cover PASS, mutant rejected
