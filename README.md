@@ -677,8 +677,13 @@ PS/2 and JTAG, listed as "if time", have programs tested in simulation (no proof
 
 ### Programs added after the first set
 
-Each is a file in `programs/` with a cocotb test in `test/test.py` (**tested**). UART receive and the SPI peripheral also
-have a program proof (**proved**, section 9.4); the others have none.
+Each is a file in `programs/` with a cocotb test in `test/test.py` (**tested**). Some also have a program proof on
+the engine RTL (**proved**): UART receive and the SPI peripheral (section 9.4), and, in their own folders under `formal/`:
+* `formal/ws2812`: the WS2812 and SK6812 waveform for every byte sequence, host timing and tick pattern.
+* `formal/hc595`: every byte clocked MSB first, the data held while the clock is high, the latch only after the Nth byte.
+* `formal/servo`: a pulse of exactly 521 + 2 x value ticks for every value, then 8209 ticks low.
+* `formal/midi`: the MIDI tables are identical to the UART tables, so the UART proofs cover them.
+These four are not yet run by CI. The other programs have no proof.
 The details of the wiring and of the host bytes are in each file's header.
 
 **Known hardware fault, not yet fixed** (`src/byte_fifo.v`): after the FIFO pointers have wrapped, the "full" flag never
