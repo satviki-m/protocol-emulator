@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Does the random test notice a broken chip? Break one line of the RTL at a time and expect a mismatch.
+
+  python test/mutate_random.py          (IVERILOG as for run_random.py)
+
+While src/byte_fifo.v still has its original full flag, the model mimics it here, so that only the planted fault counts.
+"""
+import os
+import shutil
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import run_random  # noqa: E402
+import stimulus  # noqa: E402
+
+MUTANTS = [
+    ("engine_slice.v", "begin line <= sh[0]; sh <= {1'b0, sh[7:1]}; end",
+     "begin line <= sh[7]; sh <= {1'b0, sh[7:1]}; end", "shift_out sends the wrong end of the register"),
+    ("engine_slice.v", "dwell_cnt <= cur_half;", "dwell_cnt <= cur_dwell;", "resync waits a whole bit"),
+    ("engine_slice.v", "3'd5: c1 <= sh[3:0];", "3'd5: c1 <= rx[3:0];", "c1 = sh reads rx"),
+    ("pin_matrix.v", "(k % 3 != 2)", "1'b1", "cs_n can be open drain"),
+    ("host_regs.v", "irq_at[i] <= 4'd1;", "irq_at[i] <= 4'd2;", "IRQ reset level"),
+    ("host_regs.v", "&& !ctrl[e][0];", ";", "table writable while the engine runs"),
+    ("tick_gen.v", "(count + 16'd1 >= period)", "(count >= period)", "tick one clock late"),
+    ("host_spi_slave.v", "if (bit_count == 4'd15 && is_write) begin", "if (bit_count == 4'd15) begin",
+     "a read access also writes"),
+    ("stuff_tracker.v", "assign stuff_due = (run >= limit);", "assign stuff_due = (run > limit);", "stuff bit a bit late"),
+    ("engine_block.v", "assign busy       = enable && (state != 0);", "assign busy       = (state != 0) || enable;",
+     "STATUS says busy when idle"),
+]
+
+
+def original_fifo():
+    return "(wr - rd) == DEPTH;" in open(os.path.join(run_random.SRC, "byte_fifo.v")).read()
+
+
+def main():
+    bug = original_fifo()
+    work = os.path.join(run_random.BUILD, "mutant_src")
+    sim = os.path.join(run_random.BUILD, "mutant.vvp")
+    sessions = [(f"random{s}", s, None) for s in range(6)] + [("stream0", 500, "stream")] + \
+               [(p, 1000 + i, p) for i, p in enumerate(stimulus.shipped_programs())]
+    cache, survived = {}, 0
+    for module, old, new, what in MUTANTS:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.copytree(run_random.SRC, work)
+        path = os.path.join(work, module)
+        text = open(path).read()
+        assert text.count(old) == 1, f"mutation does not apply: {what}"
+        open(path, "w").write(text.replace(old, new))
+        run_random.build(sim, src=work)
+        for name, seed, program in sessions:
+            if name not in cache:
+                cache[name] = stimulus.session(seed, 30000, program)
+            _, error = run_random.run(sim, "mutant", cache[name], bug)
+            if error:
+                print(f"caught   {what:48s} by {name}", flush=True)
+                break
+        else:
+            survived += 1
+            print(f"SURVIVED {what}", flush=True)
+    print(f"{len(MUTANTS) - survived}/{len(MUTANTS)} mutants caught")
+    return 1 if survived else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
