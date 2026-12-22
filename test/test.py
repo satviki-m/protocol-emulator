@@ -1568,3 +1568,50 @@ async def test_servo_tx(dut):
     lows = [(edges[i + 1][0] - edges[i][0]) / tick for i in range(1, len(edges) - 1, 2)]
     assert highs == [521 + 2 * v for v in values], highs
     assert all(8100 <= low <= 8300 for low in lows), lows
+
+
+@cocotb.test()
+async def test_hc595_tx(dut):
+    """Engine 0 fills a chain of two model 74HC595s and a single one that drives a model character LCD in 4-bit mode."""
+    host = await start(dut)
+    await host.load_program(0, "hc595_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)                  # data
+    await host.write(PIN_SCK, 12)                   # shift clock
+    await host.write(PIN_CS, 13)                    # latch
+    await host.write(PER_LO, 2)
+    await host.write(CTRL, CTRL_ENABLE)
+    state = {"shift": 0, "last": 0}
+    latched = []
+
+    def edge(cycle, pins):
+        rose = pins & ~state["last"]
+        if rose & 2:
+            state["shift"] = (state["shift"] << 1 | pins & 1) & 0xFFFF
+        if rose & 4:
+            latched.append(state["shift"])
+        state["last"] = pins
+
+    cocotb.start_soon(watch_uio(dut, edge, 10**6))
+    await send_all(dut, host, [2, 0x12, 0x34, 2, 0xAB, 0xCD])
+    await ClockCycles(dut.clk, 800)
+    assert latched == [0x1234, 0xABCD], [hex(v) for v in latched]
+    await send_all(dut, host, [2, 0x56])            # the second byte comes late: no latch until it has arrived
+    await ClockCycles(dut.clk, 500)
+    assert len(latched) == 2
+    await send_all(dut, host, [0x78])
+    await ClockCycles(dut.clk, 500)
+    assert latched[2:] == [0x5678]
+
+    # LCD wiring: outputs 7..4 = D7..D4, output 2 = E, output 0 = RS. The LCD takes a nibble when E falls.
+    del latched[:]
+    text = b"Hi!"
+    updates = []
+    for byte in text:
+        for nibble in (byte & 0xF0, byte << 4 & 0xF0):
+            updates += [1, nibble | 0x05, 1, nibble | 0x01]     # E high, then low, with RS = 1 (character data)
+    await send_all(dut, host, updates)
+    await ClockCycles(dut.clk, 1000)
+    outputs = [v & 0xFF for v in latched]
+    nibbles = [a >> 4 for a, b in zip(outputs, outputs[1:]) if a & 4 and not b & 4 and a & 1]
+    assert bytes(nibbles[i] << 4 | nibbles[i + 1] for i in range(0, len(nibbles), 2)) == text, nibbles

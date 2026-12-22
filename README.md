@@ -767,6 +767,12 @@ transmit FIFO when it reports empty, with at most 8 bytes (the long WS2812 and D
 * Supported (**tested**): 1 to 2 ms pulses in 256 steps, one host byte per frame, about 58 frames a second.
 * Not supported: holding a position without the host, more than one servo per engine.
 
+**Shift-register outputs** (`hc595_tx.sm`)
+* Supported (**tested**): 74HC595 chains of 1 to 15 bytes per update, latched after the last byte. Through a 595 this also
+  drives a character LCD (HD44780, tested against a model) and other parallel parts; an LCD with an I2C backpack uses
+  `i2c_master` instead. The host forms the LCD's nibbles and waits out its instruction times.
+* Not supported: an HD44780 wired directly (it needs at least 6 outputs; an engine has 3).
+
 ### How many peripherals at once
 
 The limit is **engines** (concurrent channels) and **pins**, not "devices":

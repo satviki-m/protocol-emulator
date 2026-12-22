@@ -233,6 +233,13 @@ for position in [128] * 50 + [255] * 50:      # about 58 frames a second: the mi
     engine.send(bytes([position]))
 print("done")
 """, ticks=None, settings={"period": 117}),
+    "hc595_tx": _preset(
+        "Set the outputs of a 74HC595 shift-register chain.",
+        {"pin_line": "data (SER)", "pin_sck": "shift clock (SRCLK)", "pin_cs": "latch (RCLK)"},
+        """engine.start()
+engine.send(bytes([2, 0x0F, 0xA5]))           # two bytes, then the latch
+print("sent")
+""", ticks=4, rate=1000000),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),
