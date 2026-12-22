@@ -1,0 +1,15 @@
+# Single-channel logic-analyzer capture, on today's hardware. Waits for the input to go low (trigger), then samples it
+# every 2 ticks with no gaps and pushes a byte per 8 samples (first sample in bit 7).
+# Sample rate = 60 MHz / (2 * period); period 1 gives 30 MS/s. The receive FIFO holds 8 bytes (64 samples): beyond
+# what the host can drain (about 0.9 MB/s over SPI, so about 7 MS/s continuous) the overflow flag is set.
+# Spacing: a state of dwell 1 lasts 2 ticks; S8 has dwell 0 so that S8 + PUSH together also last 2 ticks.
+state ARM  { on in_low -> S1; else -> ARM }
+state S1   { dwell 1; sample; else -> S2 }
+state S2   { dwell 1; sample; else -> S3 }
+state S3   { dwell 1; sample; else -> S4 }
+state S4   { dwell 1; sample; else -> S5 }
+state S5   { dwell 1; sample; else -> S6 }
+state S6   { dwell 1; sample; else -> S7 }
+state S7   { dwell 1; sample; else -> S8 }
+state S8   { dwell 0; sample; else -> PUSH }
+state PUSH { dwell 0; push;  else -> S1 }
