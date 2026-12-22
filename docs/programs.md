@@ -1,0 +1,168 @@
+# Programs: what each one does and does not do
+
+Each is a file in `programs/` with a cocotb test in `test/test.py` (**tested**). Some also have a program proof on
+the engine RTL (**proved**): UART receive and the SPI peripheral ([verification.md](verification.md)), and, in their own folders under `formal/`:
+* `formal/ws2812`: the WS2812 and SK6812 waveform for every byte sequence, host timing and tick pattern.
+* `formal/hc595`: every byte clocked MSB first, the data held while the clock is high, the latch only after the Nth byte.
+* `formal/servo`: a pulse of exactly 521 + 2 x value ticks for every value, then 8209 ticks low.
+* `formal/midi`: the MIDI tables are identical to the UART tables, so the UART proofs cover them.
+* `formal/i2c_full`: every command of the I2C master against the pin rules (data bits, ACK and NACK, START and STOP,
+  clock stretching, minimum clock times), for any behaviour of the bus.
+* `formal/servo_rx`: one byte per pulse, equal to its length in ticks, for every waveform (levels of 3 ticks or more).
+* `formal/nec_rx`: every result byte and frame marker, for every waveform (levels of 4 ticks or more) and threshold.
+* `formal/dht_rx`: the start signal, every result byte and timeout marker, for every waveform (levels of 4 ticks or more).
+* `formal/hc165`: the load pulse, 8 clock edges a byte and the bytes read, for every input waveform.
+* `formal/i2s_tx`: the bit clock, word select and data bits for every byte sequence and host timing.
+* `formal/onewire`: reset, slot and sample timing and the bytes read, for any behaviour of the bus.
+* `formal/ps2_rx`: the parity and stop checks and the byte read for an in-spec device, and recovery to idle for any waveform.
+A broken copy of the program counts as caught only with a counterexample from reset (`formal/progkit`).
+CI runs these twelve in the `program-proofs` job of `formal.yaml`. The other programs have no proof.
+The details of the wiring and of the host bytes are in each file's header.
+
+**UART receive** (`uart_rx.sm`)
+* Supported (**tested**; the sampling instants and delivery are **proved**): 8N1, 8 ticks per bit, back-to-back frames, sender about 3 % fast or slow, short start glitches ignored.
+  A bad stop bit drops the byte and pulls the `line` pin low until the next good start bit.
+* Not supported: parity, other word lengths, more than one sample per bit, an error report in the receive FIFO. Bytes
+  arrive bit-reversed.
+
+**SPI peripheral** (`spi_peripheral_mode0.sm`)
+* Supported (**proved** at the engine's inputs, **tested** at the pins): mode 0, 8 bits MSB first, full duplex (reply bytes
+  from the transmit FIFO, 0x00 when empty), SCK half period of at least 4 ticks plus 2 clocks of pin synchronizer.
+* Not supported: **chip select** (an engine has only two inputs, so bytes are framed by counting SCK pulses and MISO is
+  never released), modes 1 to 3.
+
+**USB low-speed transmit** (`usb_ls_packet_tx.sm`, `usb_ls_token_tx_eop.sm`)
+* Supported (**tested**): DATA packets with 0 to 8 bytes (CRC16, bit stuffing) and handshakes in one program; tokens (CRC5) in the
+  other; both end with SE0 SE0 J. CRC16 needs the engine's CRC registers set by the host.
+* Outputs are the D- level, an SE0 flag and a driver enable. Two differential pins need a transceiver with a force-SE0
+  input or two gates: the chip cannot drive the complement of an NRZI line by itself.
+* Not supported: automatic replies to the host's packets, retries, data toggle, keep-alive, suspend. Loading another
+  program means disabling the engine, so tokens and data packets are not available at the same time on one engine.
+
+**CAN transmit and receive** (`can_frame_tx.sm`, `can_frame_rx_var.sm`): limits found by the tests
+* The host queues a frame while the transmitter is disabled. The transmitter does not wait for an idle bus or keep the
+  intermission, and it does not retry by itself after losing arbitration.
+* The receiver flags a stuffing error in its status byte but does not abort the frame, so after such an error the bytes
+  delivered can be wrong in content and number.
+
+**CAN error frames** (`can_error_frame.sm`)
+* Supported (**tested**): reports a 6-bit dominant flag followed by an 8-bit recessive delimiter; sends an active error flag when
+  the host writes a byte. Can share the bus with a receiver or transmitter on the other engine.
+* Not supported: raising a flag on a stuff, CRC, form or bit error (the programs have no condition for those, and the
+  host is too slow to do it in time), error counters, error-passive and bus-off states. Overload frames look like error
+  frames.
+
+**WS2812 LED strip** (`ws2812_tx.sm`)
+* Supported (**tested**): 0.4 us / 0.8 us high pulses with a 1.2 us bit at 60 MHz, any number of bytes as long as the host keeps the
+  transmit FIFO fed.
+* Not supported: timing of the latch gap (the host waits), RGBW-specific handling (it is just bytes), reading back.
+
+**I2C master with reads** (`i2c_master.sm`)
+* Supported (**proved** at the pins, **tested** against a model device): the host builds transactions from START, write,
+  read with ACK or NACK, and STOP, so any number of bytes, repeated START and register reads work; clock stretching is
+  honoured.
+* Not supported: arbitration, stopping by itself on a NACK. It uses all 32 states. `i2c_master_write1` and
+  `i2c_master_arb` also have proofs. After losing arbitration, `i2c_master_arb` starts the next queued byte at once: it
+  does not wait for the winner's STOP and it has no clock synchronisation, so the host must wait for a free bus.
+
+**1-Wire master** (`onewire_master.sm`)
+* Supported: standard-speed reset with presence detect, byte exchange, single time slots (for a ROM search).
+* Not supported: overdrive speed, strong pull-up for parasite power, CRC-8. Read bytes arrive bit-reversed.
+
+**PS/2 receive** (`ps2_rx.sm`)
+* Supported: frames from a keyboard or mouse at 10 to 16.7 kHz; a frame with wrong parity, a bad stop bit or a stopped
+  clock is dropped and the receiver stays aligned.
+* Not supported: commands to the device (so no resend request), clock inhibit. Bytes arrive bit-reversed.
+
+**DALI transmit, Manchester code** (`dali_tx.sm`)
+* Supported: 16-bit forward frames at 1200 bit/s with stop condition and settling time. Uses a second pin as a
+  scratch bit (leave it unconnected).
+* Not supported: backward frames, collision detection, frames of other lengths.
+
+**MIDI** (`midi_tx.sm`, `midi_rx.sm`)
+* Supported: 31250 bit/s 8N1 in both directions (the UART programs under their own names, so the host tools know the
+  speed), one engine each.
+* Not supported: any message parsing. Received bytes arrive bit-reversed.
+
+**DMX512 transmit** (`dmx_tx.sm`)
+* Supported: BREAK, mark-after-break, start code and up to 512 slots, 8N2 at 250 kbit/s; the host sends the packet in
+  chunks of 1 to 15 slots.
+* Not supported: receiving, RDM; the host keeps to the minimum packet time.
+
+**NEC infrared transmit** (`nec_tx.sm`)
+* Supported: the 38 kHz carrier, leader, data bytes and final burst on one engine. Uses a second pin as a scratch bit.
+  The leader is 9.3 ms (nominal 9).
+* Not supported: repeat codes, the frame period (the host waits).
+
+**JTAG controller** (`jtag_master.sm`)
+* Supported: any TAP navigation (TMS bit strings) and register shifts of any length in pieces of up to 8 bits, with
+  TDO read back.
+* Not supported: TRST, SWD. Read bits arrive first-bit-on-top in the result byte.
+
+**RC servo** (`servo_tx.sm`)
+* Supported (**tested**): 1 to 2 ms pulses in 256 steps, one host byte per frame, about 58 frames a second.
+* Not supported: holding a position without the host, more than one servo per engine.
+
+**Shift-register outputs** (`hc595_tx.sm`)
+* Supported (**tested**): 74HC595 chains of 1 to 15 bytes per update, latched after the last byte. Through a 595 this also
+  drives a character LCD (HD44780, tested against a model) and other parallel parts; an LCD with an I2C backpack uses
+  `i2c_master` instead. The host forms the LCD's nibbles and waits out its instruction times.
+* Not supported: an HD44780 wired directly (it needs at least 6 outputs; an engine has 3).
+
+**Shift-register inputs** (`hc165_rx.sm`)
+* Supported (**tested**): 74HC165 chains of 1 to 15 chips, all inputs loaded together.
+* Not supported: reading on its own (the host asks each time); longer than 8 chips needs the host to read while it runs.
+
+**SK6812 LED strip** (`sk6812_tx.sm`)
+* Supported (**tested**): 0.3 us / 0.6 us high pulses with 0.83 us / 0.53 us low, RGB or RGBW.
+* Not supported: WS2811 at 400 kHz (needs its own dwell times; not written).
+
+**LIN master** (`lin_tx.sm`)
+* Supported (**tested**): break, delimiter, sync, identifier, data and checksum at any LIN bit rate. Responses are
+  received by `uart_rx` on the other engine, which drops the break.
+* Not supported: answering as a slave (the host is too slow to start the response), identifier parity and checksum
+  in hardware, break detection as a reported event.
+
+**Manchester / DALI receive** (`manchester_rx.sm`)
+* Supported (**tested**): frames of whole bytes, resynchronised on every bit, sender up to 10 % fast or slow; a frame
+  with another number of bits is marked. Receives DALI backward and forward frames.
+* Not supported: 10BASE-T (6 clocks per bit at 60 MHz is too fast for the engine), a separate frame-start marker.
+
+**SWD host** (`swd_master.sm`)
+* Supported (**tested** against a model target): any sequence of bit writes and reads up to the host's needs: line reset,
+  the switch from JTAG, DP and AP transfers. Needs one resistor between `line` and SWDIO.
+* Not supported: whole transfers in hardware (they need about 49 states, more than the 32 there are), so acknowledge,
+  parity and retries are host software and each piece costs an SPI round trip.
+
+**I2S transmit** (`i2s_tx.sm`)
+* Supported (**tested**): 16-bit stereo master at 46.875 kHz (other rates by the tick period), an even bit clock.
+* Not supported: 24 or 32-bit slots, a master clock output, slave mode. The host must keep the FIFO fed.
+
+**I2S receive** (`i2s_rx.sm`)
+* Supported (**tested**): 16-bit stereo master for a microphone or ADC, 45.45 kHz (the bit clock pauses one tick after each byte).
+* Not supported: 24 or 32-bit slots (most MEMS microphones ask for 64 clocks a frame), slave mode, a gap-free bit clock
+  (2 extra ticks at each byte). Overrun loses the frame alignment.
+
+The next three use the pulse-width timer. The host library sets its registers from the settings `pulse_long`,
+`pulse_timeout` and `pulse_rx` (the presets carry the values; `key=value` settings override them).
+
+**Servo / PWM input** (`servo_rx.sm`)
+* Supported (**tested**): the width of every high pulse, one byte each, in ticks (8 us: a 1 to 2 ms servo pulse reads 125
+  to 250), up to 255.
+* Not supported: the period or duty cycle of a signal (only high times), pulses under 3 ticks, widths over 255 ticks.
+
+**NEC infrared receive** (`nec_rx.sm`)
+* Supported (**tested**, timing 15 % off either way): NEC frames from a receiver module, repeat codes, short noise bursts
+  ignored, a damaged length reported.
+* Not supported: other remote-control codes (RC5, Sony), checking the inverted bytes (the host does that).
+
+**DHT11 / DHT22 temperature and humidity** (`dht_rx.sm`)
+* Supported (**tested** against a model sensor): the 20 ms start signal, the 40 bits, no answer or a cut-off answer
+  reported by a short result.
+* Not supported: checking the checksum (the host does that), waiting out the sensor's 1 to 2 s between readings.
+
+## At the same time
+
+The limit is the **two engines** and the pins: two independent channels, for example a full-duplex UART, or an I2C bus
+and a serial log. A bus (I2C, 1-Wire, SPI with chip selects) serves many devices on one engine. A program's table and the
+wiring are described in the comment at the top of its file in [`programs/`](../programs/).

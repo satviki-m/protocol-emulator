@@ -2,7 +2,7 @@
 """Minimal .sm compiler (Phase 1 vertical slice).
 
 Compiles a state-machine program into table words and emits a Verilog include
-file. Also runs the graph-level program checks (README section 9.3, layer 1):
+file. Also runs the graph-level program checks (docs/history.md section 9.3, layer 1):
 every arc target exists, every state has a default arc, no unreachable states.
 
 Word layout (LSB first), AW = 4 + ABITS. Must match formal/uart_tx/engine_slice.v:

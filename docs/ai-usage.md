@@ -14,7 +14,7 @@ agent**, under the direction of the project owner.
 
 ## What AI produced
 
-Effectively all kinds of content here: the design document in the README, the Verilog in `src/`, the state-table
+Effectively all kinds of content here: the README and design documents, the Verilog in `src/`, the state-table
 programs, the compiler and host tools, the Python models, the cocotb tests, the formal harnesses and properties, the CI
 workflows and the documentation, including this file.
 
@@ -31,7 +31,7 @@ own. What guards against that:
   which checks still passed. Its findings are in the table below and in [verification.md](verification.md), section 6.
 * **Coverage** of `src/`, measured before the pulse timer and the detector were merged.
 * **Mutation checks:** several proof jobs rebuild a deliberately broken design or program and fail if it still passes
-  (which jobs: section 9.4).
+  (which jobs: [verification.md](verification.md)).
 * **Simulation** (cocotb) against Python models of the other side of each protocol, and co-simulation of the host tools
   and detector model against the RTL.
 * **CI** on every push: tests, proofs, host tests and the Tiny Tapeout flow.

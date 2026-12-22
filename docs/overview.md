@@ -42,7 +42,7 @@ receive a bit through the stream blocks), and which state comes next on which co
 |---|---|
 | Engines | 2, each with 3 outputs and 2 inputs on any pins |
 | Helpers in hardware | bit stuffing, NRZI, CRC of 1 to 16 bits, receive resynchronisation, arbitration and open drain |
-| Programs | 38 in `programs/`, many covering only part of their protocol ([README](../README.md)) |
+| Programs | 38 in `programs/`, many covering only part of their protocol ([programs.md](programs.md)) |
 | Detector | recognizes UART, SPI, I2C and CAN timing, or infers a simple receiver; only listens unless four safeguards hold |
 | Host software | compiler, upload image builder, MicroPython library, a local web page |
 
@@ -50,11 +50,12 @@ receive a bit through the stream blocks), and which state comes next on which co
 
 * **For any table**, including ones not written yet, the engine is proved equal to a second description of it
   (k-induction).
-* **22 of the 38 programs** have proofs about their wire behaviour, two of them because their tables are identical to the
+* **24 of the 38 programs** have proofs about their wire behaviour, two of them because their tables are identical to the
   UART ones; one more has a bounded check.
 * The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved.
 * The detector's **transmit gate is proved**: the chip cannot drive the observed bus without every safeguard. The rest of
-  the detector has two chip-level tests only.
+  the detector has two chip-level tests and a random comparison with a
+  Python copy of it, no proof.
 * The gaps are listed in [verification.md](verification.md), with the detector's accuracy and false-confidence numbers.
 
 ## What is not done
@@ -68,7 +69,9 @@ receive a bit through the stream blocks), and which state comes next on which co
 
 | To see | Open |
 |--------|------|
-| the design and its reasons | [README](../README.md) |
+| the project and how to try it | [README](../README.md) |
+| how a protocol is written | [isa.md](isa.md) |
+| the design and its reasons, as first planned | [history.md](history.md) |
 | what is proved, bounded, tested or unchecked | [verification.md](verification.md) |
 | demos on the board, and safe wiring | [bringup.md](bringup.md) |
 | the datasheet page | [info.md](info.md) |

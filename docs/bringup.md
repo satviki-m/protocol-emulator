@@ -27,7 +27,7 @@ The board's microcontroller uses `ui[0..2]` and `uo[0]` to talk to the chip over
 ### The protocol detector
 
 It is in the current RTL (`docs/autodetect.md`, section 11), but that has not been hardened. The repository checks it with
-a proof of the transmit gate and two chip-level tests (`test/test_detect.py`).
+a proof of the transmit gate, two chip-level tests (`test/test_detect.py`) and the random chip test.
 
 * **Do not wire `P5` to `P8` to the unknown device.** While the detector is on, the chip drives them.
 * The unknown signal goes to `P11` (`uio[0]`) and, if it has a second wire, `P12` (`uio[1]`). Nothing else.
@@ -89,7 +89,7 @@ Expect `received b'loop!'`.
 ## 4. One demo per protocol
 
 For 4.1 to 4.5 use the page: `python sw/ui/app.py`, choose the program and the pins, **Make the files**, **Run on the
-board**. Without the page, the [README](../README.md#using-the-chip-from-a-host) shows the commands.
+board**. Without the page, [using.md](using.md) shows the commands.
 
 ### 4.1 Serial (UART)
 
