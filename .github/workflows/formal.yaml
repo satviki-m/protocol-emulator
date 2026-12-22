@@ -2,7 +2,7 @@ name: formal
 
 # Formal proofs: the engine against a golden model for any table, plus program-level proofs on the engine RTL
 # (UART, SPI, I2C, CAN, USB). README section 9 says which claims are unbounded proofs, bounded or tests.
-# Runs in well under an hour; the 80-minute gds flow is separate.
+# Time-limited to an hour; the 80-minute gds flow is separate.
 on:
   push:
   pull_request:
@@ -11,7 +11,7 @@ on:
 jobs:
   proofs:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: YosysHQ/setup-oss-cad-suite@v3
@@ -43,6 +43,8 @@ jobs:
         run: sh formal/usb_rx/run.sh sby
       - name: USB low-speed token transmitter vs the Python model, six tokens (bounded check, and a broken program)
         run: sh formal/usb_token/run.sh sby
+      - name: Host side (byte FIFO, SPI slave, register map, pin matrix), and broken copies
+        run: sh formal/host/run.sh sby
       - name: Proofs fail on a broken program (mutation smoke test)
         run: |
           set -e

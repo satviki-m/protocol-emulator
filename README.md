@@ -593,7 +593,7 @@ Against the planned properties P1 to P10 (9.1), for `engine_slice` only: P1
 (counters) and P9 (golden model) are **proved** through the model above. P4
 (tick generator), P6 (FIFOs), P8 (host safety and synchronizers) and P10 (two
 engines and shared flags) are not proved; the cocotb suite exercises parts of
-them (**tested**). Table memory, host SPI, registers and the pin matrix are
+them (**tested**). Host SPI, registers, FIFOs and the pin matrix have their own proofs (table below); table memory is
 **tested** only.
 
 **Programs (the real engine with a fixed table)**
@@ -619,8 +619,8 @@ end of packet, takes the following SE0 as a new packet and delivers extra bytes;
 use `usb_ls_token_rx_eop`.
 
 **Vacuity and mutation checks.** UART, SPI and I2C have cover traces showing that
-whole frames are reachable. The engine, UART receive, SPI peripheral, CAN, USB receive and USB transmit jobs
-rebuild deliberately broken engines or programs on every run and fail if one
+whole frames are reachable. The engine, UART receive, SPI peripheral, CAN, USB receive, USB transmit
+and host jobs rebuild deliberately broken engines, programs or host blocks on every run and fail if one
 passes; CI does the same for one broken I2C program. The other mutation results
 quoted in section 11 were run by hand once.
 
@@ -631,6 +631,11 @@ quoted in section 11 were run by hand once.
 | Protocol works against a peer | **tested**: cocotb against Python models. No real device |
 | The whole chip matches a cycle-accurate Python model on every output pin, every clock, under seeded random tables, data, timing and host traffic over SPI | **tested**: `test/run_random.py`. The model was written from this RTL, so it catches disagreement between two descriptions, not a wrong intention. `test/mutate_random.py` breaks ten lines of the RTL and the test catches each |
 | Known defect | `byte_fifo` computes `full` at the wrong width: once the pointers wrap, a full FIFO accepts a ninth byte, which overwrites the oldest without setting the overflow flag. The random test reports it unless run with `--allow-fifo-bug` |
+| Host link: the SPI slave turns SPI mode 0 traffic into register accesses and returns the register value, for any bytes and any timing with SCK levels of 3 chip clocks or more (10 MHz at 60 MHz) | **proved**, `formal/host`. Metastability is not modelled. With levels of 2 clocks (the ~15 MHz quoted in section 8) reads come back one bit late |
+| Register map: every register, every read, pulses go to the selected engine only, a running engine's table is never written | **proved**, `formal/host` |
+| Pin matrix routes as its header says, for every pin assignment | **proved**, `formal/host` |
+| `byte_fifo` is a queue: level, empty, full, oldest byte, sticky overflow | **proved** for the fixed width of `full`; fails, as it should, on the original source (see Known defect) |
+| The tests reach the code: every line and branch of the `always` blocks in `src/`, and 7274 of 7284 bits toggled both ways (the other 10 are constants) | **measured**, random and directed sessions, `test/coverage_icarus.py`. Conditional operators are not measured. The Verilator job (`coverage.yaml`) has not run yet |
 | Silicon matches RTL | Only the gate-level test job of the Tiny Tapeout flow (**tested**, where that job passes). No netlist equivalence yet |
 | Timing at 60 MHz closes | STA from the Tiny Tapeout flow; not a claim of the proofs |
 | Pad speed and jitter | Assumed from Tiny Tapeout estimates; no silicon data |
