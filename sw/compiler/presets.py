@@ -254,6 +254,13 @@ engine.send(bytes([0, 32, 0,  32, 0, 0]))       # queue BEFORE starting: a slow 
 engine.start()
 print("sent")
 """, ticks=None, settings={"period": 1}),
+    "lin_tx": _preset(
+        "Send a LIN bus frame as the master. Needs a LIN transceiver.", {"pin_line": "TXD"},
+        """engine.start()
+# 0 = break, then a count and that many bytes: sync, identifier 0x23 with its parity bits, two data bytes, checksum
+engine.send(bytes([0, 5, 0x55, 0xA3, 0x01, 0x02, 0x59]))
+print("sent")
+""", rate=19200),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),

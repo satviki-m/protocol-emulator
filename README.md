@@ -781,6 +781,12 @@ transmit FIFO when it reports empty, with at most 8 bytes (the long WS2812 and D
 * Supported (**tested**): 0.3 us / 0.6 us high pulses, 0.9 us bit, RGB or RGBW.
 * Not supported: WS2811 at 400 kHz (needs its own dwell times; not written).
 
+**LIN master** (`lin_tx.sm`)
+* Supported (**tested**): break, delimiter, sync, identifier, data and checksum at any LIN bit rate. Responses are
+  received by `uart_rx` on the other engine, which drops the break.
+* Not supported: answering as a slave (the host is too slow to start the response), identifier parity and checksum
+  in hardware, break detection as a reported event.
+
 ### How many peripherals at once
 
 The limit is **engines** (concurrent channels) and **pins**, not "devices":

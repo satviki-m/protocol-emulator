@@ -1667,3 +1667,56 @@ async def test_sk6812_tx(dut):
     for i, bit in enumerate((byte >> (7 - k)) & 1 for byte in data for k in range(8)):
         expected += [36 if bit else 18, (18 if bit else 36) + (2 if i % 8 == 7 else 0)]
     assert got == expected[:-1], got
+
+
+@cocotb.test()
+async def test_lin_tx(dut):
+    """Engine 0 sends a LIN frame on P5; the wire is decoded here and also received by uart_rx on engine 1."""
+    host = await start(dut)
+    for engine, program in ((0, "lin_tx"), (1, "uart_rx")):
+        await host.load_program(engine, program)
+        await host.write(SEL, engine)
+        await host.write(PER_LO, 4)                 # a bit is 32 clocks
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 5)
+    await host.write(CTRL, CTRL_ENABLE)
+    await host.write(SEL, 1)
+    await host.write(PIN_IN, 5)
+    await host.write(CTRL, CTRL_ENABLE)
+    bit = 32
+    wire = []
+
+    async def capture():
+        while True:
+            await RisingEdge(dut.clk)
+            wire.append(int(dut.uo_out.value) >> 2 & 1)         # P5 is uo_out[2]
+
+    cocotb.start_soon(capture())
+    identifier, data = 0x23, [0x11, 0x00, 0xFF, 0xA5]
+    p0 = (identifier ^ identifier >> 1 ^ identifier >> 2 ^ identifier >> 4) & 1
+    p1 = 1 ^ (identifier >> 1 ^ identifier >> 3 ^ identifier >> 4 ^ identifier >> 5) & 1
+    protected = identifier | p0 << 6 | p1 << 7
+    total = protected + sum(data)
+    while total > 0xFF:
+        total = (total & 0xFF) + (total >> 8)
+    frame = [0x55, protected] + data + [total ^ 0xFF]
+    await host.write(SEL, 0)
+    await send_all(dut, host, [0, len(frame)] + frame)
+    await ClockCycles(dut.clk, bit * (20 + 11 * len(frame)))
+
+    fall = wire.index(0)
+    rise = wire.index(1, fall)
+    assert 13 * bit <= rise - fall <= 15 * bit, f"break of {(rise - fall) / bit} bits"
+    at = wire.index(0, rise)
+    assert at - rise >= bit, "break delimiter"
+    got = []
+    while 0 in wire[at:]:
+        at = wire.index(0, at)                      # a start bit
+        levels = [wire[at + bit * i + bit // 2] for i in range(10)]
+        assert levels[0] == 0 and levels[9] == 1, "framing"
+        got.append(sum(level << i for i, level in enumerate(levels[1:9])))
+        at += 9 * bit + bit // 2
+    assert got == frame, [hex(v) for v in got]
+    await host.write(SEL, 1)
+    received = await receive(dut, host, len(frame))             # the break itself is not delivered
+    assert received == [bit_reversed(v) for v in frame], [hex(v) for v in received]
