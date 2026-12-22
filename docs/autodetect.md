@@ -1,6 +1,7 @@
 # On-chip protocol detection
 
-Design proposal; **no RTL yet**. It receives; it can be allowed to send only as section 6 describes. The reference model is [`sw/model/autodetect.py`](../sw/model/autodetect.py), tested by
+**Status: planned.** Nothing here is in the chip on this branch. Unfinished RTL exists on `wip/detector-rtl`; it follows an
+earlier version of this design, has no transmit gate, and has not passed hardening. It receives; it can be allowed to send only as section 6 describes. The reference model is [`sw/model/autodetect.py`](../sw/model/autodetect.py), tested by
 `sw/tests/test_autodetect.py`. The chip listens to a signal it knows nothing about, sets an engine up to receive it, and
 passes the bytes on, with no host.
 
@@ -186,7 +187,8 @@ feature working on real signals.
 | Reporting and byte mover | 30 | 150 | medium | keep |
 | **Total** | **~620** | **~4400** | | |
 
-Today's two engines are about 11,000 generic cells against a budget of about 20,000.
+Today's two engines are about 13,000 generic cells against a budget of about 20,000. The unfinished RTL (without the
+transmit gate, but with a pulse timer) adds about **7,900 cells**, well above this estimate: it needs shrinking first.
 
 Savings, neither modelled yet: clock the six frame trials from one shared tick of an eighth of a unit, so each needs a
 3-bit phase instead of a 20-bit timer (about -100 flip-flops, -400 cells, sampling within 1/8 bit); drop the NEC and
@@ -227,6 +229,8 @@ And in simulation, the RTL against the model on the same waveforms: the same fea
   1-Wire); UART 582, the other 18 at 460800 with a sender 1.5 % slow, where the tick period rounds to just over 3 %.
 * In Icarus, the model's choice loaded into the **real RTL** then received the right bytes: UART, four made-up
   asynchronous protocols, SPI modes 0 to 3, I2C with the wires either way round, and CAN 500k. This used the host SPI
-  port to do the loading; the loader block itself does not exist.
+  port to do the loading.
+* The unfinished detector RTL, against the first version of the model: the same features, result, program, table and
+  settings on 13 written and 60 random waveforms, and UART bytes in on the pin came out of `P5` with no host.
 * Also on the RTL: the three transmit programs put the right bytes on open-drain wires, never driving one high. The
   transmit gate and the pad rule exist in the model only.

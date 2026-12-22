@@ -124,7 +124,7 @@ class Frame:
             return
         sample_at = unit >> 1                              # the middle of the last unit, the stop bit
         while self.units < self.length - 1 and self.time + n >= unit:
-            n -= unit - self.time
+            n -= max(1, unit - self.time)              # a unit that just shrank: one per clock, excess dropped
             self.time, self.units = 0, self.units + 1
         if self.units == self.length - 1 and self.time + n >= sample_at:
             self.running, self.time = False, 0
