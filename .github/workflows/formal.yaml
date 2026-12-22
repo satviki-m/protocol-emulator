@@ -49,6 +49,8 @@ jobs:
         run: sh formal/usb_token/run.sh sby
       - name: Host side (byte FIFO, SPI slave, register map, pin matrix), and broken copies
         run: sh formal/host/run.sh sby
+      - name: I2C master with reads and clock stretching, every command
+        run: sh formal/i2c_full/run.sh sby
       - name: MIDI tables are the proved UART tables
         run: sh formal/midi/run.sh
       - name: 74HC595 program proof

@@ -14,8 +14,8 @@ AW = 4 + AB
 W = 3 * AW + 24
 
 CONDITIONS = ["always", "c0_zero", "tx_nonempty", "never", "rx_lsb", "arb_lost", "stuff_due", "in_low", "in_high",
-              "c1_zero", "se0", "in2_low", "in2_high", "unused13", "unused14", "unused15"]
-BLOCK_OPS = ["none", "pull", "shift_out", "shift_out_msb", "sample", "push", "push_c0", "unused7", "send_raw",
+              "c1_zero", "se0", "in2_low", "in2_high", "edge", "long_pulse", "timeout"]
+BLOCK_OPS = ["none", "pull", "shift_out", "shift_out_msb", "sample", "push", "push_c0", "push_time", "send_raw",
              "send_data", "send_crc", "send_stuff", "recv_raw", "recv_data", "rx_start", "push_status"]
 C1_OPS = ["none", "load", "dec", "inc", "from_rx", "from_sh", "unused6", "unused7"]
 
@@ -30,13 +30,14 @@ REGISTERS = {
     0x19: ("CRC_POLY_LO", "rw"), 0x1A: ("CRC_POLY_HI", "rw"), 0x1B: ("CRC_INIT_LO", "rw"),
     0x1C: ("CRC_INIT_HI", "rw"), 0x1D: ("CRC_RES_LO", "rw"), 0x1E: ("CRC_RES_HI", "rw"),
     0x1F: ("CRC_INVERT", "rw"), 0x20: ("STUFF", "rw"), 0x21: ("IRQ_LEVEL", "rw"),
+    0x22: ("PULSE_LONG", "rw"), 0x23: ("PULSE_TIMEOUT", "rw"), 0x24: ("MODE", "rw"),
 }
 
 
 def goals():
     """Every functional coverage bin, by group."""
     g = {}
-    g["condition seen true"] = [c for i, c in enumerate(CONDITIONS) if i != 3 and i < 13]
+    g["condition seen true"] = [c for i, c in enumerate(CONDITIONS) if i != 3]
     g["condition seen false"] = [c for i, c in enumerate(CONDITIONS) if i != 0]
     g["arc taken"] = ["arc0", "arc1", "default"]
     g["block op executed"] = BLOCK_OPS
@@ -146,6 +147,7 @@ class Engine:
         self.t_stuff, self.x_stuff = Stuff(), Stuff()
         self.t_prev = self.x_prev = 1
         self.x_err = 0
+        self.timer = self.pulse = self.seen = 0     # pulse timer: ticks since an edge, last width, edge since entry
 
     def step(self, rst_n, cfg, pin1, pin2, tbl_we, waddr, wdata, tx_push, tx_byte, rx_pop, clear):
         """One clock. `cfg` is the register set of this engine; pin1/pin2 are the raw inputs from the pin matrix."""
@@ -164,7 +166,10 @@ class Engine:
         due = self.t_stuff.run >= limit
         t_due = stuff_en and due
         cv = [1, self.c0 == 0, not self.tx.empty, 0, self.rxr & 1, (self.rxr & 1) != self.line, t_due,
-              not miso, miso, self.c1 == 0, not miso and not miso2, not miso2, miso2, 0, 0, 0]
+              not miso, miso, self.c1 == 0, not miso and not miso2, not miso2, miso2,
+              self.seen, self.pulse >= cfg.long, self.timer >= cfg.timeout]
+        edge = miso != self.miso_q
+        level_in = int(self.pulse >= cfg.long) if cfg.mode else miso        # what `sample` and recv_* take
         arcs = [(field(self.cur, i * AW + AB, 4), field(self.cur, i * AW, AB)) for i in range(3)]
         taken = 0 if cv[arcs[0][0]] else 1 if cv[arcs[1][0]] else 2
         nxt = arcs[taken][1]
@@ -183,9 +188,9 @@ class Engine:
         rx_start = evaluate and op == 14
         tx_data, tx_valid = self.tx.head, not self.tx.empty
         pop = erst and (pull or refill)
-        push = erst and evaluate and op in (5, 6, 15)
+        push = erst and evaluate and op in (5, 6, 7, 15)
         crc_ok = self.x_crc == (residue & mask)
-        push_data = (self.x_err << 1 | crc_ok) if op == 15 else self.c0 if op == 6 else self.rxr
+        push_data = (self.x_err << 1 | crc_ok) if op == 15 else self.pulse if op == 7 else self.c0 if op == 6 else self.rxr
 
         # ---- transmit pipeline ----
         databit = (tx_data >> 7) & 1 if refill else (self.sh >> 7) & 1
@@ -197,7 +202,7 @@ class Engine:
 
         # ---- receive pipeline ----
         x_due = self.x_stuff.run >= limit
-        bit = int(miso == self.x_prev) if nrzi_en else miso
+        bit = int(level_in == self.x_prev) if nrzi_en else level_in
         valid = recv and not (stuff_en and x_due)
         stuff_error = recv and stuff_en and x_due and bit != (0 if only_ones else self.x_stuff.last ^ 1)
 
@@ -207,8 +212,7 @@ class Engine:
 
         if erst and evaluate:
             for i in range(taken + 1 if taken < 2 else 2):
-                cov.hit("condition seen true" if cv[arcs[i][0]] else "condition seen false", CONDITIONS[arcs[i][0]]) \
-                    if not (cv[arcs[i][0]] and arcs[i][0] >= 13) else None
+                cov.hit("condition seen true" if cv[arcs[i][0]] else "condition seen false", CONDITIONS[arcs[i][0]])
             cov.hit("arc taken", ("arc0", "arc1", "default")[taken])
             cov.arcs.add((self.index, self.state, taken))
             cov.hit("block op executed", BLOCK_OPS[op])
@@ -276,7 +280,7 @@ class Engine:
         if not erst or rx_start:
             self.x_prev = 1
         elif recv:
-            self.x_prev = miso
+            self.x_prev = level_in
         if not erst or rx_start:
             self.x_err = 0
         elif stuff_error:
@@ -285,6 +289,17 @@ class Engine:
         # the FIFOs (the engine's view of them was sampled above)
         self.tx.step(rst_n, clear, tx_push, tx_byte, pop)
         self.rx.step(rst_n, clear, push, push_data, rx_pop)
+
+        # pulse timer
+        if not erst:
+            self.timer = self.pulse = self.seen = 0
+        else:
+            self.seen = int(edge or (self.seen and not evaluate))
+            ticks = self.timer + 1 if tick and self.timer != 255 else self.timer
+            if edge:
+                self.pulse, self.timer = ticks, 0
+            else:
+                self.timer = ticks
 
         # engine registers
         if not erst:
@@ -316,7 +331,7 @@ class Engine:
                 elif op == 3:
                     self.line, self.sh = old_sh >> 7, (old_sh << 1) & 0xFF
                 elif op == 4:
-                    self.rxr = ((old_rx << 1) | miso) & 0xFF
+                    self.rxr = ((old_rx << 1) | level_in) & 0xFF
                 elif op in (12, 13) and valid:
                     self.rxr = ((old_rx << 1) | bit) & 0xFF
                 elif op in (8, 9):
@@ -355,6 +370,7 @@ class Config:
     def reset(self):
         usb = self.index & 1
         self.ctrl, self.period, self.irq = 0, 1, 1
+        self.long, self.timeout, self.mode = 255, 255, 0
         self.stuff = 0x16 if usb else 0x05
         self.width, self.poly, self.init, self.residue, self.invert = \
             (5, 0x0005, 0x001F, 0x000C, 1) if usb else (15, 0x4599, 0, 0, 0)
@@ -366,7 +382,8 @@ PER_ENGINE = {0x03: ("ctrl", 0, 5), 0x04: ("period", 0, 8), 0x05: ("period", 8, 
               0x0F: ("sck", 0, 5), 0x10: ("cs", 0, 5), 0x11: ("in1", 0, 5), 0x17: ("in2", 0, 5),
               0x18: ("width", 0, 5), 0x19: ("poly", 0, 8), 0x1A: ("poly", 8, 8), 0x1B: ("init", 0, 8),
               0x1C: ("init", 8, 8), 0x1D: ("residue", 0, 8), 0x1E: ("residue", 8, 8), 0x1F: ("invert", 0, 1),
-              0x20: ("stuff", 0, 5), 0x21: ("irq", 0, 4)}
+              0x20: ("stuff", 0, 5), 0x21: ("irq", 0, 4),
+              0x22: ("long", 0, 8), 0x23: ("timeout", 0, 8), 0x24: ("mode", 0, 1)}
 PIN_REGS = (0x0E, 0x0F, 0x10, 0x11, 0x17)
 
 

@@ -72,7 +72,7 @@ def plan(seeds, cycles):
     """(name, seed, cycles, program) of every session of a full run."""
     jobs = [(f"random{s}", s, cycles, None) for s in range(seeds)]
     jobs += [(f"stream{s}", 500 + s, cycles, "stream") for s in range(4)]
-    jobs += [("extremes", 700, cycles, "extremes")]
+    jobs += [("extremes", 700, cycles, "extremes"), ("edges", 701, cycles, "edges")]
     jobs += [(p, 1000 + i, cycles, p) for i, p in enumerate(stimulus.shipped_programs())]
     return jobs
 
@@ -83,6 +83,7 @@ def main():
     ap.add_argument("--cycles", type=int, default=30000)
     ap.add_argument("--seed", type=int)
     ap.add_argument("--allow-fifo-bug", action="store_true")
+    ap.add_argument("--require-coverage", action="store_true", help="fail unless every functional coverage bin is hit")
     args = ap.parse_args()
     sim = os.path.join(BUILD, "chip.vvp")
     build(sim)
@@ -102,7 +103,11 @@ def main():
             print(f"ok   {name} (seed {seed}, {len(cycles)} clocks)", flush=True)
     print(f"\n{len(jobs) - len(failed)}/{len(jobs)} sessions passed, {clocks} clocks, {time.time() - start:.0f} s")
     print("\nfunctional coverage (passing sessions):")
-    print(total.report()[0])
+    report, got, goal = total.report()
+    print(report)
+    if args.require_coverage and got < goal:
+        print(f"FAIL functional coverage: {goal - got} bins not hit")
+        return 1
     return 1 if failed else 0
 
 

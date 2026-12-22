@@ -47,6 +47,8 @@ compile() { python ../../sw/compiler/smc.py "$1" table.vh || exit 1; }
 compile $PROG
 job prove prove 4 spi_peripheral_proof; rc=$?; show prove; [ $rc = 0 ] || exit 1
 job cover cover 170 spi_peripheral_cover spi_peripheral_cover.v; rc=$?; show cover; [ $rc = 0 ] || exit 1   # non-vacuity
+# the same harness bounded: SymbiYosys does not check assertions in cover mode, and the harness has some
+job bounded bmc 170 spi_peripheral_cover spi_peripheral_cover.v; rc=$?; show bounded; [ $rc = 0 ] || exit 1
 
 # The proof must fail for a broken program. Mutants: the reply goes out LSB first, seven bits are counted on the path
 # without a reply, the byte is not handed to the host, and the first MISO bit is not put out before the first edge.
@@ -58,5 +60,12 @@ for edit in '/state NEXT /s/shift_out_msb/shift_out/' '/state EMPTY/s/c0 = 8/c0 
   if job mutant prove 4 spi_peripheral_proof; then echo "mutant was proved: $edit"; exit 1; fi
   grep -q "DONE (FAIL\|DONE (UNKNOWN" mutant.log || { echo "mutant run did not finish: $edit"; exit 1; }
   echo "mutant rejected: $edit"
+  # UNKNOWN only says the induction step broke. The scripted traffic runs from reset, so failing on it is a real
+  # counterexample: the cover is never reached, or an assertion fails on the way (bmc; cover mode skips assertions).
+  if job mutant cover 170 spi_peripheral_cover spi_peripheral_cover.v; then
+    if job mutant bmc 170 spi_peripheral_cover spi_peripheral_cover.v; then echo "mutant passes the scripted traffic: $edit"; exit 1; fi
+  fi
+  grep -q "Assert failed\|Unreached cover" mutant.log || { echo "mutant run on the traffic did not finish: $edit"; exit 1; }
+  echo "mutant rejected, with a counterexample: $edit"
 done
 rm -f mutant.sm mutant.sby; rm -rf mutant

@@ -94,3 +94,5 @@ formal/can_rx/can_rx_cover/
 formal/blocks/mutant*
 formal/blocks/*_cover/
 formal/can_*/*_cover*/
+formal/*/bounded*/
+formal/can_*/mutant_bmc*

@@ -28,6 +28,8 @@ MUTANTS = [
     ("stuff_tracker.v", "assign stuff_due = (run >= limit);", "assign stuff_due = (run > limit);", "stuff bit a bit late"),
     ("engine_block.v", "assign busy       = enable && (state != 0);", "assign busy       = (state != 0) || enable;",
      "STATUS says busy when idle"),
+    ("engine_slice.v", "width <= timer_next;", "width <= timer;", "pulse width one tick short"),
+    ("engine_slice.v", "edge_now || (edge_seen && !evaluate)", "edge_seen && !evaluate", "an edge at state entry is lost"),
 ]
 
 
@@ -39,7 +41,7 @@ def main():
     bug = original_fifo()
     work = os.path.join(run_random.BUILD, "mutant_src")
     sim = os.path.join(run_random.BUILD, "mutant.vvp")
-    sessions = [(f"random{s}", s, None) for s in range(6)] + [("stream0", 500, "stream")] + \
+    sessions = [(f"random{s}", s, None) for s in range(6)] + [("stream0", 500, "stream"), ("edges", 701, "edges")] + \
                [(p, 1000 + i, p) for i, p in enumerate(stimulus.shipped_programs())]
     cache, survived = {}, 0
     for module, old, new, what in MUTANTS:

@@ -17,7 +17,7 @@ module spi_cover (input wire clk);
   wire miso, wr_pulse, rd_pulse;
   wire [6:0] addr;
   wire [7:0] wdata;
-  // through the proof's harness, so that its host-timing assumptions and claims hold on this very trace
+  // through the proof's harness, so that its host-timing assumptions hold on this very trace
   spi_slave_proof chk (.clk(clk), .rst_n(rst_n), .sck(sck), .csn(csn), .mosi(mosi), .rdata(8'hA5),
                        .mon_miso(miso), .mon_wr(wr_pulse), .mon_rd(rd_pulse), .mon_addr(addr), .mon_wdata(wdata));
 

@@ -17,6 +17,15 @@ check() {  # suite program sed-expression
   cp -r "$root/formal/$1" "$work/c/formal/"
   cp "$root"/formal/*.py "$work/c/formal/" 2>/dev/null
   p="$work/c/programs/$2.sm"
+  run="$work/c/formal/$1/run.sh"
+  # In these suites the induction proof cannot give a verdict on a dead program (its generated invariants no longer
+  # apply), so only the progress check is run, with invariants from the original program.
+  case $1 in
+    uart_tx|spi_master|i2c_master|i2c_arb)
+      cp "$p" "$work/c/programs/original_$2.sm"
+      sed -i "/invgen.py/s#programs/$2\\.sm#programs/original_$2.sm#; /-f \(uart_tx\|spi_prove\|i2c_prove\|i2c_arb_prove\)\.sby/d" "$run" ;;
+    i2c_full) sed -i 's/^job prove prove.*/:/; /^# Mutants/,$d' "$run" ;;
+  esac
   sed "$3" "$p" > "$p.new"
   if cmp -s "$p" "$p.new"; then echo "FAIL  $1 $2: the edit did not apply"; status=1; return; fi
   mv "$p.new" "$p"
@@ -34,6 +43,7 @@ check spi_master     spi_master_mode0     's/on tx_nonempty -> ASSERT/on never -
 check spi_peripheral spi_peripheral_mode0 's/on tx_nonempty -> LOAD;  on in2_high -> EMPTY/on never -> LOAD;  on never -> EMPTY/'
 check i2c_master     i2c_master_write1    's/on tx_nonempty -> STARTC/on never -> STARTC/'
 check i2c_arb        i2c_master_arb       's/on tx_nonempty -> STARTC/on never -> STARTC/'
+check i2c_full       i2c_master           's/on tx_nonempty -> CMD/on never -> CMD/g'
 check can_rx         can_frame_rx_var     's/on in_low -> HALF/on never -> HALF/'
 check can_tx         can_frame_tx         's/on tx_nonempty -> LEN/on never -> LEN/'
 check usb_rx         usb_ls_token_rx      's/on in_low -> HALF/on never -> HALF/'

@@ -139,6 +139,10 @@ class Stimulus:
             self.write(0x1F, rng.getrandbits(8))
         if rng.random() < 0.6:
             self.write(0x20, rng.choice([1, 2, 3, 5, 6, 0x15, 0x16, 0x12]))
+        if rng.random() < 0.6:                          # pulse timer: thresholds the random pin changes can cross
+            self.write(0x22, rng.choice([0, 1, 2, 4, 8, 20]))
+            self.write(0x23, rng.choice([1, 3, 8, 20, 60]))
+            self.write(0x24, rng.getrandbits(8))
         if rng.random() < 0.5:
             self.write(0x21, rng.choice([0, 1, 2, 4, 8, 15]))
 
@@ -160,7 +164,7 @@ class Stimulus:
         if kind == "read":
             self.read(rng.choice(list(REGISTERS) + [rng.randrange(128)]))
         elif kind == "write":
-            addr = rng.choice([a for a in REGISTERS if a not in (0x02, 0x03, 0x0D, 0x15)] + [rng.randrange(0x22, 128)])
+            addr = rng.choice([a for a in REGISTERS if a not in (0x02, 0x03, 0x0D, 0x15)] + [rng.randrange(0x25, 128)])
             if addr == 0x18:
                 self.write(addr, rng.randrange(1, 17))
             else:
@@ -198,6 +202,16 @@ class Stimulus:
             self.control(rng.getrandbits(5) | 1)
 
 
+def edge_words():
+    """Toggle the output for every input edge the program sees."""
+    text = """
+      state LOW  { dwell 0; pins line=0; on edge -> HIGH; else -> LOW }
+      state HIGH { dwell 0; pins line=1; on edge -> LOW;  else -> HIGH }
+    """
+    order, states = smc.parse(text)
+    return smc.encode(order, states, AB)[1]
+
+
 def stream_words():
     """A loopback program: take a byte from the transmit FIFO when there is one, hand it straight back to the host."""
     text = """
@@ -225,6 +239,15 @@ def session(seed, cycles=30000, program=None):
         s.write(0x05, 0x81)                             # period 0x8101
         s.control(1)
         s.idle(2 * 0x8101 + 100)
+        return s.cycles
+    if program == "edges":                              # a tick every clock, a busy input, and a program that waits
+        s.select(0)                                     # for edges: an edge in the clock a state is entered counts
+        s.load(0, edge_words())
+        s.write(0x11, 0)
+        s.write(0x0E, 11)
+        s.control(1)
+        s.activity = 0.5
+        s.idle(cycles)
         return s.cycles
     for engine in (0, 1):
         s.configure(engine)

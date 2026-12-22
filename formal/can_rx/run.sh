@@ -18,7 +18,14 @@ for edit in 's/push; c0 = 3;/push; c0 = 4;/' 's/push; c1--; c0 = 8;/push; c0 = 8
   python ../../sw/compiler/smc.py mutant.sm table.vh
   if $SBY -f can_rx.sby > mutant.log 2>&1; then echo "mutant was proved: $edit"; exit 1; fi
   grep -q "DONE (FAIL\|DONE (UNKNOWN" mutant.log || { echo "mutant run did not finish: $edit"; exit 1; }
-  echo "mutant rejected: $edit"
+  # UNKNOWN only says the induction step broke. The scripted frame runs from reset, so failing on it is a real
+  # counterexample: the frame never completes (cover), or an assertion fails on the way (bmc; cover mode skips them).
+  if $SBY -f can_rx_cover.sby > mutant.log 2>&1; then
+    sed 's/^mode cover/mode bmc/' can_rx_cover.sby > mutant_bmc.sby
+    if $SBY -f mutant_bmc.sby > mutant.log 2>&1; then echo "mutant passes the scripted frame: $edit"; exit 1; fi
+  fi
+  grep -q "Assert failed\|Unreached cover" mutant.log || { echo "mutant run on the frame did not finish: $edit"; exit 1; }
+  echo "mutant rejected, with a counterexample: $edit"
 done
-rm -f mutant.sm
+rm -rf mutant.sm mutant_bmc*
 python ../../sw/compiler/smc.py $PROG table.vh

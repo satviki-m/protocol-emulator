@@ -35,11 +35,9 @@ what is only tested today is listed in [section 9.4](#94-what-is-proved-and-what
 
 * **Timing:** that last finished run missed 60 MHz at the slow corner (worst slack -2.6 ns). Fixes are in, but not yet measured.
 * Precheck and gate-level simulation have not run.
-* No code coverage numbers. The constrained-random whole-chip test is not run by CI. What is and is not checked:
+* The new CI jobs (random tests, Verilator coverage, the added program proofs) have not run yet. Code coverage is
+  measured with our own Icarus instrumentation only. What is and is not checked:
   [docs/verification.md](docs/verification.md).
-* The host interface (SPI slave, registers, FIFOs, pin routing) has tests but no formal proof.
-* **Known bug:** the byte FIFOs stop reporting "full" after their pointers wrap, so unread bytes can be overwritten.
-  Found in simulation; the fix is one line in `src/byte_fifo.v`.
 * Programs not listed under formal proofs above are tested only.
 * The pulse-width timer and on-chip detector hardware.
 
@@ -619,19 +617,23 @@ percent, is **tested** only. Known limit: `usb_ls_token_rx` does not look for th
 end of packet, takes the following SE0 as a new packet and delivers extra bytes;
 use `usb_ls_token_rx_eop`.
 
-**Vacuity and mutation checks.** UART, SPI and I2C have cover traces showing that
-whole frames are reachable. The engine, UART receive, SPI peripheral, CAN, USB receive, USB transmit
-and host jobs rebuild deliberately broken engines, programs or host blocks on every run and fail if one
-passes; CI does the same for one broken I2C program. The other mutation results
-quoted in section 11 were run by hand once.
+**Vacuity and mutation checks.** An assertion says nothing about a design that never gets to it, so:
+`formal/vacuity.sh` turns every program into one that does nothing and requires its suite to fail outright; both CAN
+jobs have to carry a whole frame; the block jobs run their covers and have a deadline for the end of the frame. The
+engine, UART receive, SPI peripheral, CAN, USB receive, USB transmit and host jobs, among others, rebuild deliberately
+broken engines, programs or host blocks on every run and fail if one passes. A broken program that only ends as
+`UNKNOWN` (the induction step breaks) is weak evidence; the UART receive, SPI peripheral, CAN and USB receive mutants
+must also fail on scripted traffic run from reset, except one USB mutant (status on D- low instead of SE0), which
+behaves correctly on every well-formed packet. Elsewhere `UNKNOWN` is still accepted. SymbiYosys does not check
+assertions in cover mode, so harnesses with assertions are also run bounded. The other mutation results quoted in
+section 11 were run by hand once.
 
 **Outside formal**
 
 | Claim | Evidence |
 |-------|----------|
 | Protocol works against a peer | **tested**: cocotb against Python models. No real device |
-| The whole chip matches a cycle-accurate Python model on every output pin, every clock, under seeded random tables, data, timing and host traffic over SPI | **tested**: `test/run_random.py`. The model was written from this RTL, so it catches disagreement between two descriptions, not a wrong intention. `test/mutate_random.py` breaks ten lines of the RTL and the test catches each |
-| Known defect | `byte_fifo` computes `full` at the wrong width: once the pointers wrap, a full FIFO accepts a ninth byte, which overwrites the oldest without setting the overflow flag. The random test reports it unless run with `--allow-fifo-bug` |
+| The whole chip matches a cycle-accurate Python model on every output pin, every clock, under seeded random tables, data, timing and host traffic over SPI | **tested**: `test/run_random.py`. The model was written from this RTL, so it catches disagreement between two descriptions, not a wrong intention. `test/mutate_random.py` breaks twelve lines of the RTL and the test catches each |
 | Host link: the SPI slave turns SPI mode 0 traffic into register accesses and returns the register value, for any bytes and any timing with SCK levels of 3 chip clocks or more (10 MHz at 60 MHz) | **proved**, `formal/host`. Metastability is not modelled. With levels of 2 clocks (the ~15 MHz quoted in section 8) reads come back one bit late |
 | Register map: every register, every read, pulses go to the selected engine only, a running engine's table is never written | **proved**, `formal/host` |
 | Pin matrix routes as its header says, for every pin assignment | **proved**, `formal/host` |
