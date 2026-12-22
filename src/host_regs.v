@@ -83,8 +83,9 @@ module host_regs #(
   reg [AB-1:0] tbl_state;
   reg [55:0] staging;
 
-  wire [7:0] s = sel;                       // index of the selected engine (out of range: no engine)
-  wire sel_ok = (s < N);
+  localparam SB = (N > 1) ? $clog2(N) : 1;
+  wire sel_ok = (sel < N);                  // out of range: no engine
+  wire [SB-1:0] s = sel[SB-1:0];            // index of the selected engine, meaningful only while sel_ok
 
   // ---- writes ----
   integer i;
@@ -143,7 +144,7 @@ module host_regs #(
   genvar e;
   generate
     for (e = 0; e < N; e = e + 1) begin : per_engine
-      wire mine = sel_ok && (s == e);
+      wire mine = sel_ok && (sel == e);
       assign enable[e]     = ctrl[e][0];
       assign stuff_en[e]   = ctrl[e][1];
       assign nrzi_en[e]    = ctrl[e][2];

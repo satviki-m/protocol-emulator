@@ -33,7 +33,9 @@ module rx_pipeline (
   wire wire_bit = nrzi_en ? decoded : level;
 
   // 2. remove stuff bits
+  /* verilator lint_off UNUSEDSIGNAL */
   wire valid_after_stuffing, bit_after_stuffing, error;
+  /* verilator lint_on UNUSEDSIGNAL */
   wire [3:0] run;  wire last;
   bit_destuffer destuffer (
       .limit(stuff_limit), .only_ones(stuff_only_ones), .clk(clk), .rst_n(rst_n), .restart(restart), .step(step && stuff_en), .wire_bit(wire_bit),

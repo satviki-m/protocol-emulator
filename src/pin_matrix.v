@@ -44,7 +44,9 @@ module pin_matrix #(
     for (p = 5; p <= 18; p = p + 1) begin : write_side
       reg drive;                           // some enabled signal selected this pin
       reg value;                           // ...and this is its value
+      /* verilator lint_off UNUSEDSIGNAL */
       reg open_drain;
+      /* verilator lint_on UNUSEDSIGNAL */
       integer k;
       always @* begin
         drive = 1'b0; value = 1'b0; open_drain = 1'b0;

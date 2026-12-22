@@ -36,7 +36,9 @@ module host_spi_slave (
 
   // ---- one transaction ----
   reg [3:0] bit_count;               // rising SCK edges seen in this transaction
+  /* verilator lint_off UNUSEDSIGNAL */
   reg [7:0] in_shift;                // bits received so far
+  /* verilator lint_on UNUSEDSIGNAL */
   reg [7:0] out_shift;               // bits still to send
   reg       is_write;
   reg       load_pending;            // a read address just arrived: load the register value next clock

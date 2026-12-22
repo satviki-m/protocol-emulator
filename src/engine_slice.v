@@ -54,7 +54,9 @@ module engine_slice #(
   // The table word of the current state, kept in its own register. It is loaded from the word that is read for the next
   // state anyway, so a step needs only one table read in series instead of two (the slow path at 60 MHz). The table can
   // only be written while the engine is in reset, so the copy cannot go stale.
+  /* verilator lint_off UNUSEDSIGNAL */
   reg [W-1:0] cur;
+  /* verilator lint_on UNUSEDSIGNAL */
   // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4 rx_lsb (last sampled input bit), 5 arb_lost (last sampled bit != driven line),
   // 6 stuff_due (stuffer wants a stuff bit next), 7 in_low (input pin is 0), 8 in_high (input pin is 1), 9 c1_zero, 10 se0 (both inputs low), 11 in2_low, 12 in2_high, 13..15 unused (0)
   wire pipe_stuff_due;
@@ -62,11 +64,32 @@ module engine_slice #(
 
   wire [AW-1:0] a0 = cur[0*AW +: AW];
   wire [AW-1:0] a1 = cur[1*AW +: AW];
+  /* verilator lint_off UNUSEDSIGNAL */
   wire [AW-1:0] a2 = cur[2*AW +: AW];
+  /* verilator lint_on UNUSEDSIGNAL */
   wire [ABITS-1:0] next = cv[a0[ABITS +: 4]] ? a0[ABITS-1:0] :
                           cv[a1[ABITS +: 4]] ? a1[ABITS-1:0] : a2[ABITS-1:0];
 
-  wire [W-1:0] nw       = tbl[next*W +: W];
+  // Read the next state's word: one select line per state, then an AND-OR per bit. Written out by hand because
+  // `tbl[next*W +: W]` synthesizes to a multiplier and a barrel shifter, far too slow for 60 MHz in this process.
+  wire [NS-1:0] sel;
+  /* verilator lint_off UNUSEDSIGNAL */
+  wire [W-1:0]  nw;
+  /* verilator lint_on UNUSEDSIGNAL */
+  genvar s, b;
+  generate
+    for (s = 0; s < NS; s = s + 1) begin : decode
+      assign sel[s] = (next == s);
+    end
+    for (b = 0; b < W; b = b + 1) begin : read
+      wire [NS-1:0] column;
+      for (s = 0; s < NS; s = s + 1) begin : row
+        assign column[s] = tbl[s*W + b] & sel[s];
+      end
+      assign nw[b] = |column;
+    end
+  endgenerate
+
   wire [1:0]   nw_ctr   = nw[3*AW +: 2];
   wire [1:0]   nw_pline = nw[3*AW+2 +: 2];
   wire [1:0]   nw_psck  = nw[3*AW+4 +: 2];
@@ -77,7 +100,9 @@ module engine_slice #(
   wire [2:0]   nw_c1op  = nw[3*AW+21 +: 3];
 
   // Pins at reset: state 0's pin actions apply (like entering state 0); unspecified pins default to line=1, sck=0, cs_n=1.
+  /* verilator lint_off UNUSEDSIGNAL */
   wire [W-1:0] w0 = tbl[0 +: W];
+  /* verilator lint_on UNUSEDSIGNAL */
   wire         r_line = (w0[3*AW+2 +: 2] == 2'd1) ? 1'b0 : 1'b1;
   wire         r_sck  = (w0[3*AW+4 +: 2] == 2'd2) ? 1'b1 : 1'b0;
   wire         r_cs   = (w0[3*AW+6 +: 2] == 2'd1) ? 1'b0 : 1'b1;

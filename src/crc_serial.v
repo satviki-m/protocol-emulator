@@ -23,7 +23,8 @@ module crc_serial (
     output reg  [15:0] crc
 );
   wire [15:0] mask    = 16'hFFFF >> (5'd16 - width);        // the low `width` bits
-  wire        top     = crc[width - 5'd1];
+  wire [3:0]  msb     = width[3:0] - 4'd1;                   // width 16 wraps to bit 15
+  wire        top     = crc[msb];
   wire        feedback = top ^ bit_in;
   wire [15:0] shifted = {crc[14:0], 1'b0} & mask;
 
