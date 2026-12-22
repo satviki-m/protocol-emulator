@@ -22,64 +22,58 @@ spine of this project, not a late phase.
 
 ## Using the chip from a host
 
-The host tools are in `sw/`: `compiler/smimage.py` (PC) turns a `.sm` program into an *upload image* (table words and
-engine settings, a JSON file), and `host/protoemu.py` (MicroPython or CPython) uploads it and moves bytes.
-
-> Tested on a PC against a fake register map (`python -m unittest discover -s sw/tests`). **Not tested on hardware or
-> under MicroPython**, and nothing here selects the design, starts the clock or resets the chip on the demo board.
-
-**1. Make an image** (on the PC):
+You need Python 3 on your computer and a Tiny Tapeout demo board with MicroPython.
 
 ```
-python sw/compiler/smimage.py programs/uart_tx.sm uart_tx.json pin_line=P11 period=65
+python sw/ui/app.py
 ```
 
-The bit time is `period` chip clocks x the program's ticks per bit (8 in the shipped UART: 60 MHz / 65 / 8 = 115 385
-baud). Settings are `key=value`, on the command line or as `config key=value` lines in your program; the list is at the
-top of [`sw/compiler/smimage.py`](sw/compiler/smimage.py). A setting you leave out gets the engine's reset value. Note
-that CRC and stuffing reset to CAN rules on engine 0 and USB rules on engine 1.
+This opens a page on your own computer:
 
-Settings the shipped programs need (choose your own pins; `period` sets the speed):
+1. **Choose what the chip should do** (UART, SPI, I2C, CAN, USB low-speed, or your own `.sm` program).
+2. **Choose pins and a speed.** Everything else each shipped program needs is already set.
+3. **Make the files.** The page writes `sw/ui/out/<program>/`, shows the wiring, and **Run on the board** copies the
+   folder to the board and runs its `main.py` (needs `python -m pip install mpremote`). Edit `main.py` to change what
+   is sent; making the files again overwrites it.
 
-| Program | Engine | Settings besides `period` |
-|---------|--------|---------------------------|
-| `uart_tx` | any | `pin_line` |
-| `spi_master_mode0` | any | `pin_line` (MOSI), `pin_sck`, `pin_cs`, `pin_in` (MISO) |
-| `i2c_master_write1`, `i2c_master_arb` | any | `pin_line` (SDA), `pin_sck` (SCL), `pin_in` (same pin as SDA), `open_drain=1` |
-| `can_frame_tx` | 0 | `pin_line`, `pin_in` (same pin), `stuffing=1 open_drain=1` |
-| `can_frame_rx`, `can_frame_rx_var` | 0 | `pin_in`, `stuffing=1 resync=1` |
-| `usb_ls_token_rx`, `usb_ls_token_rx_eop` | 1 | `pin_in` (D-), `stuffing=1 nrzi=1 resync=1`; `_eop` also `pin_in2` (D+) |
-| `usb_ls_token_tx` | 1 | `pin_line`, `stuffing=1 nrzi=1` |
-| `flag_watch` | any | `pin_in` |
+> Tested on a PC against a fake register map, and the example programs in simulation. **Not tried on a board or under
+> MicroPython.** The board setup (`sw/host/board.py`) is written from the source of Tiny Tapeout's SDK and assumes the
+> design is on the board's chip as `tt_um_protocol_emulator`.
 
-Pins are `P0`..`P4` (`ui_in[3..7]`, inputs), `P5`..`P10` (`uo_out[2..7]`, outputs) and `P11`..`P18` (`uio[0..7]`, both).
-Open drain only works on `P11`..`P18`. What each program expects from the host (byte order, result bytes) is in the
-comment at the top of the program.
+### Without the page
 
-**2. Upload and use it** (on the microcontroller, after copying `protoemu.py` and the image to it, for example with
-`mpremote cp`). The host SPI is `ui_in[0]` = SCK, `ui_in[1]` = CS_N, `ui_in[2]` = MOSI, `uo_out[0]` = MISO, mode 0. Look up
-which GPIOs your board wires to those; `SoftSPI` works on any of them:
+Make an image on the computer, then upload it from your own code on the board:
+
+```
+python sw/compiler/smimage.py programs/uart_tx.sm uart_tx.json pin_line=P11 bit_rate=115200
+```
 
 ```python
-from machine import Pin, SoftSPI
-import protoemu
+import board, protoemu           # copy sw/host/board.py, sw/host/protoemu.py and the image to the board
 
-SCK, CS, MOSI, MISO = ...           # your board's GPIO numbers
-spi = SoftSPI(baudrate=1_000_000, polarity=0, phase=0, sck=Pin(SCK), mosi=Pin(MOSI), miso=Pin(MISO))
-chip = protoemu.Chip(protoemu.SPITransport(spi, Pin(CS, Pin.OUT)))
-chip.check_id()                     # raises OSError if the chip does not answer
-
-engine = chip.engine(0)             # the chip has engines 0 and 1
+chip = board.connect()          # selects the design, starts a 60 MHz clock, resets, checks the chip answers
+engine = chip.engine(0)         # the chip has engines 0 and 1
 engine.load(protoemu.load_image("uart_tx.json"))     # stops the engine, uploads, empties the FIFOs
 engine.start()
-engine.send(b"hello\r\n")           # waits while the 8-byte transmit FIFO is full
-print(engine.status())              # enabled, busy, FIFO flags, rx_overflow
+engine.send(b"hello\r\n")       # waits while the 8-byte transmit FIFO is full
+print(engine.status())          # enabled, busy, FIFO flags, rx_overflow
 engine.stop()
 ```
 
-For programs that receive, `engine.read(n, timeout_ms=1000)` returns up to `n` bytes and `engine.read_available()`
-returns what is waiting now. The receive FIFO holds only 8 bytes and drops the rest, so read while a long frame arrives
-and check `status()["rx_overflow"]`. Keep the SPI clock well below a quarter of the chip clock.
+On another board, make the transport yourself: `protoemu.Chip(protoemu.SPITransport(spi, cs_pin))`. The host SPI is
+`ui_in[0]` = SCK, `ui_in[1]` = CS_N, `ui_in[2]` = MOSI, `uo_out[0]` = MISO, mode 0, well below a quarter of the chip clock.
+
+Things to know:
+
+* **CAN and USB transmit:** `send()` the whole frame *before* `start()`, or the engine runs out of bytes mid-frame.
+  For the next frame, `stop()`, `send()`, `start()`. Before `start()` at most 8 bytes fit.
+* **Receiving:** `engine.read(n, timeout_ms=1000)` returns up to `n` bytes, `engine.read_available()` what is waiting
+  now. The receive FIFO holds 8 bytes and drops the rest: check `status()["rx_overflow"]`.
+* **Pins:** `P0`..`P4` are `ui_in[3..7]` (inputs), `P5`..`P10` are `uo_out[2..7]` (outputs), `P11`..`P18` are
+  `uio[0..7]` (both). Open drain only works on `uio`.
+* What a program expects from the host (byte order, result bytes) is in the comment at the top of the program.
+  Settings are listed at the top of [`sw/compiler/smimage.py`](sw/compiler/smimage.py), the shipped programs' presets in
+  [`sw/compiler/presets.py`](sw/compiler/presets.py).
 
 ## Table of contents
 

@@ -77,7 +77,7 @@ def run(coroutine):
 
 def image_of(name, *settings):
     with open(os.path.join(ROOT, "programs", name + ".sm"), encoding="utf-8") as f:
-        return smimage.build(f.read(), settings)
+        return smimage.build(f.read(), settings, presets=False)
 
 
 def writes(log):
@@ -255,7 +255,7 @@ class ImageTest(unittest.TestCase):
             with open(path, encoding="utf-8") as f:
                 text = f.read()
             _, words = smc.encode(*smc.parse(text), smimage.ABITS)
-            table = smimage.build(text)["table"]
+            table = smimage.build(text, presets=False)["table"]
             self.assertEqual([int.from_bytes(bytes(w), "little") for w in table], words, path)
 
     def test_config_lines_and_overrides(self):
@@ -281,7 +281,8 @@ class ImageTest(unittest.TestCase):
             out = os.path.join(folder, "uart.json")
             program = os.path.join(ROOT, "programs", "uart_tx.sm")
             self.assertEqual(smimage.main(["smimage.py", program, out, "pin_line=P11"]), 0)
-            self.assertEqual(protoemu.load_image(out), image_of("uart_tx", "pin_line=P11"))
+            with open(program, encoding="utf-8") as f:
+                self.assertEqual(protoemu.load_image(out), smimage.build(f.read(), ["pin_line=P11"]))
 
 
 if __name__ == "__main__":

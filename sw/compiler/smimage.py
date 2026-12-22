@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Turn a .sm program into an upload image for the chip (runs on the PC).
 
-    python sw/compiler/smimage.py programs/uart_tx.sm uart_tx.json pin_line=P11 period=65
+    python sw/compiler/smimage.py programs/uart_tx.sm uart_tx.json pin_line=P11 bit_rate=115200
 
 The image is a JSON file with the table words and the engine settings; sw/host/protoemu.py uploads it.
 Settings are `key=value`, given on the command line or in the program as `config key=value ...` lines outside the
-state blocks (smc.py ignores those). The command line wins. A setting that is not given keeps the chip's reset value.
+state blocks (smc.py ignores those). The command line wins. The shipped programs have presets (presets.py) for
+everything except the pins. A setting that neither gives keeps the chip's reset value.
+
+    bit_rate          bits per second (instead of period)
+    ticks_per_bit     needed with bit_rate for a program of your own
+    clock             chip clock in Hz, default 60000000
+    engine            0 or 1: the engine the image is meant for
 
     period            chip clocks per tick, 0..65535 (0 or 1: every clock)
     stuffing, nrzi, open_drain, resync                        0 or 1
@@ -22,6 +28,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import smc  # noqa: E402
+from presets import PRESETS  # noqa: E402
 
 ABITS = 5                      # the chip has 32 states per engine (src/project.v)
 WORD_BYTES = 7                 # a table word is staged in 7 bytes, TBL_B0..TBL_B6 (src/host_regs.v)
@@ -34,7 +41,10 @@ RANGES = {
     "stuff_limit": (0, 15), "stuff_only_ones": (0, 1),
     "crc_width": (1, 16), "crc_poly": (0, 0xFFFF), "crc_init": (0, 0xFFFF), "crc_residue": (0, 0xFFFF),
     "crc_invert": (0, 1),
+    "bit_rate": (1, 30000000), "ticks_per_bit": (1, 100000), "clock": (1, 66000000), "engine": (0, 1),
 }
+DEFAULT_CLOCK = 60000000                 # info.yaml
+MAX_RATE_ERROR = 0.02                    # for protocols without a clock wire
 # the lowest usable pin of each signal: P0..P4 are inputs only (src/pin_matrix.v)
 PINS = {"pin_line": 5, "pin_sck": 5, "pin_cs": 5, "pin_in": 0, "pin_in2": 0}
 
@@ -83,10 +93,62 @@ def outside_states(text):
     return name, settings
 
 
-def build(text, overrides=()):
+def speed(rate, clock, ticks, master):
+    """The tick period for a bit rate, and the rate it really gives."""
+    exact = clock / (rate * ticks)
+    # a chip that generates the clock may always be slower, so round its period up; otherwise round to the nearest
+    period = -(-clock // (rate * ticks)) if master else int(exact + 0.5)
+    if not 2 <= period <= 0xFFFF:
+        raise smc.CompileError("%d bit/s is out of reach: %d to %d with this program and a %d Hz clock"
+                               % (rate, clock // (0xFFFF * ticks) + 1, clock // (2 * ticks), clock))
+    actual = clock / (period * ticks)
+    if not master and abs(actual - rate) > MAX_RATE_ERROR * rate:
+        raise smc.CompileError("%d bit/s is not possible: the nearest is %d bit/s" % (rate, actual))
+    return period, int(actual + 0.5)
+
+
+def check_pins(settings, preset):
+    """Fill in the pins that default to another one, and reject pin choices that cannot work."""
+    if preset:
+        for key, label in preset["pins"].items():
+            if settings.get(key, NO_PIN) == NO_PIN:
+                raise smc.CompileError("choose a pin for %s (%s=P..)" % (label, key))
+        for key, other in preset["same"].items():
+            settings.setdefault(key, settings[other])
+    driven = [settings[k] for k in ("pin_line", "pin_sck", "pin_cs") if settings.get(k, NO_PIN) != NO_PIN]
+    if len(driven) != len(set(driven)):
+        raise smc.CompileError("two outputs use the same pin")
+    if settings.get("open_drain"):
+        for key in ("pin_line", "pin_sck"):
+            if settings.get(key, NO_PIN) < 11:
+                raise smc.CompileError("open drain only works on P11..P18, so %s cannot be P%d" % (key, settings[key]))
+
+
+def build(text, overrides=(), presets=True):
     """Compile program text into an image (a dict). `overrides` are 'key=value' strings. Raises smc.CompileError."""
-    name, settings = outside_states(text)
-    settings.update(parse_setting(item) for item in overrides)
+    name, given = outside_states(text)
+    given.update(parse_setting(item) for item in overrides)
+    preset = PRESETS.get(name) if presets else None
+    settings = dict(preset["settings"]) if preset else {}
+    settings.update(given)
+
+    # these describe the build, not a register
+    engine = settings.pop("engine", preset["engine"] if preset else 0)
+    clock = settings.pop("clock", DEFAULT_CLOCK)
+    rate = settings.pop("bit_rate", None)
+    ticks = settings.pop("ticks_per_bit", preset["ticks"] if preset else None)
+    if rate and "period" in given:
+        raise smc.CompileError("give either bit_rate or period, not both")
+    if rate is None and preset and "period" not in settings:
+        rate = preset["rate"]
+    if rate:
+        if not ticks:
+            raise smc.CompileError("bit_rate needs ticks_per_bit (how many ticks the program spends on one bit)")
+        settings["period"], rate = speed(rate, clock, ticks, preset["master"] if preset else False)
+    elif ticks and settings.get("period"):
+        rate = int(clock / (settings["period"] * ticks) + 0.5)
+    check_pins(settings, preset)
+
     order, states = smc.parse(text)
     if not order:
         raise smc.CompileError("the program has no states")
@@ -97,7 +159,8 @@ def build(text, overrides=()):
         raise smc.CompileError("; ".join(errors))
     _, words = smc.encode(order, states, ABITS)
     table = [[(word >> (8 * i)) & 0xFF for i in range(WORD_BYTES)] for word in words]
-    return {"name": name, "states": order, "table": table, "settings": settings}
+    return {"name": name, "states": order, "table": table, "settings": settings,
+            "engine": engine, "clock": clock, "bit_rate": rate}
 
 
 def main(argv):
@@ -112,7 +175,8 @@ def main(argv):
         return 1
     with open(argv[2], "w", encoding="utf-8") as f:
         json.dump(image, f)
-    print("ok: %d states, settings %s -> %s" % (len(image["states"]), image["settings"], argv[2]))
+    rate = ", %d bit/s" % image["bit_rate"] if image["bit_rate"] else ""
+    print("ok: %d states, engine %d%s -> %s" % (len(image["states"]), image["engine"], rate, argv[2]))
     return 0
 
 

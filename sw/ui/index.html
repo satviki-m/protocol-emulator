@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Protocol emulator</title>
+<style>
+  :root { --bg: #f6f6f4; --card: #fff; --text: #1c1c1a; --soft: #66665f; --line: #deded8; --accent: #2459d3; --bad: #b3261e; --code: #efefea; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --card: #20201f; --text: #ecece8; --soft: #a3a39b; --line: #363633; --accent: #7aa2ff; --bad: #ff8a80; --code: #2a2a28; }
+  }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 40rem; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+  h1 { font-size: 1.4rem; margin: 0 0 1rem; }
+  h2 { font-size: 1rem; margin: 0 0 .75rem; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
+  label { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin: .5rem 0; }
+  select, input, textarea, button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: .35rem .6rem; }
+  select, input { width: 12rem; box-sizing: border-box; }
+  #program { width: 100%; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 12rem; font: 13px/1.4 ui-monospace, monospace; }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--card); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  .soft { color: var(--soft); font-size: .9rem; }
+  .error { color: var(--bad); font-weight: 600; }
+  pre { background: var(--code); border-radius: 6px; padding: .6rem; overflow-x: auto; font-size: 13px; white-space: pre-wrap; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { text-align: left; padding: .25rem .5rem .25rem 0; border-bottom: 1px solid var(--line); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Protocol emulator</h1>
+
+  <section>
+    <h2>1. What should the chip do?</h2>
+    <select id="program" aria-label="Program"></select>
+    <p class="soft" id="about"></p>
+    <div id="custom" hidden>
+      <textarea id="source" aria-label="Program text" spellcheck="false">program my_program
+  state IDLE { dwell 0; pins line=1; else -> IDLE }</textarea>
+    </div>
+  </section>
+
+  <section>
+    <h2>2. Pins and speed</h2>
+    <div id="pins"></div>
+    <label id="rate-row">Speed (bits per second) <input id="rate" type="number" min="1"></label>
+    <label id="period-row">Tick period (chip clocks) <input id="period" type="number" min="0" max="65535" value="65"></label>
+    <details>
+      <summary class="soft">More</summary>
+      <label>Engine <select id="engine"><option>0</option><option>1</option></select></label>
+      <label>Chip clock (Hz) <input id="clock" type="number" value="60000000"></label>
+      <label>Other settings <input id="extra" placeholder="stuffing=1 open_drain=1"></label>
+    </details>
+    <p><button class="primary" id="make">Make the files</button></p>
+    <p class="error" id="error" role="alert"></p>
+  </section>
+
+  <section id="result" hidden>
+    <h2>3. Wire it up and run</h2>
+    <table id="wiring"></table>
+    <p class="soft" id="summary"></p>
+    <p><button class="primary" id="run">Run on the board</button></p>
+    <pre id="output" hidden></pre>
+    <p class="soft">Or run it yourself, from <code id="folder"></code>:</p>
+    <pre id="command"></pre>
+    <details><summary class="soft">main.py (change the bytes it sends here)</summary><pre id="main"></pre></details>
+    <p class="soft">These tools have not been tried on real hardware.</p>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const PIN_LABELS = {pin_line: "line (output)", pin_sck: "sck (output)", pin_cs: "cs (output)", pin_in: "Input", pin_in2: "Second input"};
+let programs = {}, built = null;
+
+async function post(path, body) {
+  const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error);
+  return data;
+}
+
+function pinMenu(key, label, chosen, optional) {
+  const row = document.createElement("label");
+  row.append(label);
+  const menu = document.createElement("select");
+  menu.dataset.key = key;
+  if (optional) menu.add(new Option("not used", ""));
+  const lowest = key.startsWith("pin_in") ? 0 : 5;        // P0..P4 are inputs only
+  for (let p = lowest; p <= 18; p++) {
+    const where = p <= 4 ? `ui_in[${p + 3}]` : p <= 10 ? `uo_out[${p - 3}]` : `uio[${p - 11}]`;
+    menu.add(new Option(`P${p}  (${where})`, `P${p}`));
+  }
+  menu.value = chosen;
+  row.append(menu);
+  return row;
+}
+
+function choose() {
+  const info = programs[$("program").value];          // undefined: the user's own program
+  $("about").textContent = info ? `programs/${$("program").value}.sm` : "Write or paste a program. Set only the pins it uses.";
+  $("custom").hidden = !!info;
+  $("pins").replaceChildren();
+  if (info) {
+    Object.entries(info.pins).forEach(([key, label], i) => $("pins").append(pinMenu(key, label + " pin", `P${11 + i}`, false)));
+    $("rate").value = info.rate || "";
+    $("engine").value = info.engine;
+  } else {
+    Object.entries(PIN_LABELS).forEach(([key, label]) => $("pins").append(pinMenu(key, label, key === "pin_line" ? "P11" : "", true)));
+  }
+  $("rate-row").hidden = !info || !info.rate;
+  $("period-row").hidden = !!info;
+  $("result").hidden = true;
+  $("error").textContent = "";
+}
+
+async function make() {
+  const info = programs[$("program").value];
+  const settings = {};
+  $("pins").querySelectorAll("select").forEach(menu => settings[menu.dataset.key] = menu.value);
+  if (info && info.rate) settings.bit_rate = $("rate").value;
+  if (!info) settings.period = $("period").value;
+  settings.engine = $("engine").value;
+  settings.clock = $("clock").value;
+  for (const item of $("extra").value.split(/\s+/).filter(Boolean)) {
+    const [key, ...value] = item.split("=");
+    settings[key] = value.join("=");
+  }
+  $("error").textContent = "";
+  $("result").hidden = true;
+  try {
+    built = await post("/make", info ? {program: $("program").value, settings} : {source: $("source").value, settings});
+  } catch (e) {
+    $("error").textContent = e.message;
+    return;
+  }
+  $("wiring").replaceChildren();
+  for (const [i, row] of [["Signal", "Pin", "On the chip"], ...built.wiring].entries()) {
+    const tr = $("wiring").insertRow();
+    for (const text of row) tr.append(Object.assign(document.createElement(i ? "td" : "th"), {textContent: text}));
+  }
+  $("summary").textContent = `Engine ${built.engine}, ${built.states} states` + (built.bit_rate ? `, ${built.bit_rate} bit/s.` : ".");
+  $("folder").textContent = built.folder;
+  $("command").textContent = built.command;
+  $("main").textContent = built.main;
+  $("output").hidden = true;
+  $("result").hidden = false;
+  $("result").scrollIntoView({behavior: "smooth"});
+}
+
+async function run() {
+  $("run").disabled = true;
+  $("output").hidden = false;
+  $("output").className = "";
+  $("output").textContent = "Copying to the board and running...";
+  try {
+    const answer = await post("/run", {name: built.folder.split(/[\\/]/).pop()});
+    $("output").textContent = answer.text || "Done.";
+    $("output").className = answer.ok ? "" : "error";
+  } catch (e) {
+    $("output").textContent = e.message;
+    $("output").className = "error";
+  }
+  $("run").disabled = false;
+}
+
+fetch("/programs").then(r => r.json()).then(data => {
+  programs = data;
+  for (const name of Object.keys(programs)) $("program").add(new Option(programs[name].about, name));
+  $("program").add(new Option("My own program", "own"));
+  $("program").value = "uart_tx";
+  $("program").onchange = choose;
+  $("make").onclick = make;
+  $("run").onclick = run;
+  choose();
+});
+</script>
+</body>
+</html>
