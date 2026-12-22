@@ -146,7 +146,19 @@ Proposed for the RTL (pin and register numbers are suggestions):
 * `P4` high at reset starts detection. A host can also start it, or stay in charge as today.
 * `P2` = transmit enable (section 6); `P3` = the next byte received is the calibration byte.
 * `P6` = a program is loaded and running; `P7` = it was a signature match; `P8` = bytes were lost (sticky).
-* Registers for a host, if there is one: matched entry, known flag, the 16 features, unit (20 bits), frame length.
+* Registers for a host, if there is one (numbers as in the RTL being written; `sw/host/protoemu.py` follows them):
+
+  | Address | Access | Content |
+  |---------|--------|---------|
+  | `0x28` | RW | write bit 0: 1 start, 0 stop. Read: bit 0 on, 1 loaded, 2 known, 3 bytes lost, 4 transmit allowed |
+  | `0x29` | R | matched signature, counted from 0 in the order of the table in section 3 |
+  | `0x2A`, `0x2B` | R | the features, low byte first |
+  | `0x2C` to `0x2E` | R | the bit time in clocks, low byte first (20 bits) |
+  | `0x2F` | R | frame length in bit times, 0 for none |
+
+  **Confidence:** loaded and known = a signature matched; loaded and not known = **inferred**; known and not loaded =
+  recognized but not receivable (it keeps listening). While the detector loads an engine, host reads return other
+  registers, so read the report until two passes agree.
 * **Received bytes go out on a UART, `P5`, 115200 8N1:** engine 1 is loaded with `uart_tx` and a byte mover pops engine
   0's RX FIFO into engine 1's TX FIFO. No host is involved. A source faster than 115200 overflows the 8-byte FIFOs on
   anything long, which `P8` shows. A FIFO sends each byte as `uart_tx` does, so for a detected UART the mover should

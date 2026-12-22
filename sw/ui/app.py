@@ -39,6 +39,20 @@ engine.load(protoemu.load_image("image.json"))
 
 %s"""
 
+DETECT = """# made by sw/ui/app.py
+import board
+import protoemu
+
+chip = board.connect()
+try:
+    print("listening on P11 and P12 for %d seconds: send something now")
+    report = chip.detect(timeout_ms=%d)
+    print(protoemu.describe(report))
+    print("seen:", ", ".join(report["features"]) or "no features")
+except OSError as error:
+    print(error)
+"""
+
 
 def program_names():
     return sorted(os.path.splitext(os.path.basename(p))[0] for p in glob.glob(os.path.join(PROGRAMS, "*.sm")))
@@ -88,6 +102,23 @@ def make_files(program, settings, source=None, out=OUT):
             "command": "python -m mpremote cp protoemu.py board.py image.json : + run main.py"}
 
 
+def make_detector_files(seconds=30, out=OUT):
+    """Build the folder that asks the chip's detector what is on P11 and P12."""
+    seconds = int(seconds)
+    if not 1 <= seconds <= 50:                       # run_on_board gives up after 60
+        raise ValueError("listen for 1 to 50 seconds")
+    folder = os.path.join(out, "detect")
+    os.makedirs(folder, exist_ok=True)
+    for file in BOARD_FILES:
+        shutil.copy(os.path.join(SW, "host", file), folder)
+    main = DETECT % (seconds, seconds * 1000)
+    with open(os.path.join(folder, "main.py"), "w", encoding="utf-8") as f:
+        f.write(main)
+    wiring = [["signal, or clock / data A", "P11", pin_name(11)], ["second wire, if there is one", "P12", pin_name(12)]]
+    return {"folder": folder, "wiring": wiring, "main": main,
+            "command": "python -m mpremote cp protoemu.py board.py : + run main.py"}
+
+
 def mpremote():
     """The command that runs mpremote, or None."""
     if find_spec("mpremote"):
@@ -104,7 +135,8 @@ def run_on_board(name, out=OUT):
     tool = mpremote()
     if not tool:
         return False, "mpremote is not installed. Install it with:  python -m pip install mpremote"
-    command = tool + ["cp"] + BOARD_FILES + ["image.json", ":", "+", "run", "main.py"]
+    image = ["image.json"] if os.path.isfile(os.path.join(folder, "image.json")) else []      # detection has none
+    command = tool + ["cp"] + BOARD_FILES + image + [":", "+", "run", "main.py"]
     try:
         done = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
@@ -144,6 +176,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             if self.path == "/make":
                 self.reply(200, make_files(body.get("program"), body.get("settings", {}), body.get("source")))
+            elif self.path == "/detect":
+                self.reply(200, make_detector_files(body.get("seconds", 30)))
             elif self.path == "/run":
                 ok, text = run_on_board(body["name"])
                 self.reply(200, {"ok": ok, "text": text})

@@ -34,7 +34,8 @@ what is only tested today is listed in [section 9.4](#94-what-is-proved-and-what
 
 * **Timing:** that last finished run missed 60 MHz at the slow corner (worst slack -2.6 ns). Fixes are in, but not yet measured.
 * Precheck and gate-level simulation have not run.
-* No code or functional coverage numbers, and no constrained-random tests.
+* No code coverage numbers. The constrained-random whole-chip test is not run by CI. What is and is not checked:
+  [docs/verification.md](docs/verification.md).
 * The host interface (SPI slave, registers, FIFOs, pin routing) has tests but no formal proof.
 * **Known bug:** the byte FIFOs stop reporting "full" after their pointers wrap, so unread bytes can be overwritten.
   Found in simulation; the fix is one line in `src/byte_fifo.v`.

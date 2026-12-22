@@ -35,6 +35,20 @@
   <h1>Protocol emulator</h1>
 
   <section>
+    <h2>Don't know what a signal is?</h2>
+    <p class="soft">The chip listens on <strong>P11</strong> (uio[0]) and <strong>P12</strong> (uio[1]) and says what it
+      finds, and whether that is <strong>known</strong> or only a <strong>guess</strong>. It only listens. The detector
+      is not in the chip yet, and none of this has been tried on hardware.</p>
+    <p class="soft">Do not connect P5 to P8 to the unknown device: the chip drives them.</p>
+    <label>Listen for (seconds) <input id="seconds" type="number" min="1" max="50" value="30"></label>
+    <p><button class="primary" id="detect">Find out</button></p>
+    <p class="error" id="detect-error" role="alert"></p>
+    <pre id="detect-output" hidden></pre>
+    <details id="detect-files" hidden><summary class="soft">Files and command</summary>
+      <p class="soft">From <code id="detect-folder"></code>:</p><pre id="detect-command"></pre></details>
+  </section>
+
+  <section>
     <h2>1. What should the chip do?</h2>
     <select id="program" aria-label="Program"></select>
     <p class="soft" id="about"></p>
@@ -169,6 +183,27 @@ async function run() {
   $("run").disabled = false;
 }
 
+async function detect() {
+  const output = $("detect-output");
+  $("detect").disabled = true;
+  $("detect-error").textContent = "";
+  try {
+    const files = await post("/detect", {seconds: $("seconds").value});
+    $("detect-folder").textContent = files.folder;
+    $("detect-command").textContent = files.command;
+    $("detect-files").hidden = false;
+    output.hidden = false;
+    output.textContent = "Send something now...";
+    const answer = await post("/run", {name: "detect"});
+    output.textContent = answer.text || "No answer.";
+    output.className = answer.ok ? "" : "error";
+  } catch (e) {
+    $("detect-error").textContent = e.message;
+    output.hidden = true;
+  }
+  $("detect").disabled = false;
+}
+
 fetch("/programs").then(r => r.json()).then(data => {
   programs = data;
   for (const name of Object.keys(programs)) $("program").add(new Option(programs[name].about, name));
@@ -177,6 +212,7 @@ fetch("/programs").then(r => r.json()).then(data => {
   $("program").onchange = choose;
   $("make").onclick = make;
   $("run").onclick = run;
+  $("detect").onclick = detect;
   choose();
 });
 </script>
