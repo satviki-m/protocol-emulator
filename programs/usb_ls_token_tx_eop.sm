@@ -1,0 +1,45 @@
+# USB low-speed TOKEN packet transmitter with a real END OF PACKET: usb_ls_token_tx followed by SE0 SE0 J.
+# Host bytes and engine configuration are those of usb_ls_token_tx (4 bytes, each bit-reversed; CRC-5, stuffing, NRZI).
+# Outputs as in usb_ls_packet_tx: line = D-, sck = 1 while both data lines must be low (SE0), cs = driver enable,
+# active low. The original program stays as it is because the formal proof is about it.
+program usb_ls_token_tx_eop
+  state IDLE  { dwell 0; pins line=1 sck=0 cs=1;
+                on tx_nonempty -> PULL;  else -> IDLE }
+  state PULL  { dwell 0; pull; pins cs=0;
+                else -> SYNC1 }
+
+  state SYNC1 { dwell 7; send_raw; c0 = 7;
+                on stuff_due -> SYNC_S;  else -> SYNC }
+  state SYNC  { dwell 7; send_raw; c0--;
+                on stuff_due -> SYNC_S;  on c0_zero -> PID1;  else -> SYNC }
+  state SYNC_S{ dwell 7; send_stuff;
+                on c0_zero -> PID1;  else -> SYNC }
+
+  state PID1  { dwell 7; send_raw; c0 = 7;
+                on stuff_due -> PID_S;  else -> PID }
+  state PID   { dwell 7; send_raw; c0--;
+                on stuff_due -> PID_S;  on c0_zero -> DAT1;  else -> PID }
+  state PID_S { dwell 7; send_stuff;
+                on c0_zero -> DAT1;  else -> PID }
+
+  state DAT1  { dwell 7; send_data; c0 = 10;
+                on stuff_due -> DAT_S;  else -> DAT }
+  state DAT   { dwell 7; send_data; c0--;
+                on stuff_due -> DAT_S;  on c0_zero -> CRC1;  else -> DAT }
+  state DAT_S { dwell 7; send_stuff;
+                on c0_zero -> CRC1;  else -> DAT }
+
+  state CRC1  { dwell 7; send_crc; c0 = 4;
+                on stuff_due -> CRC_S;  else -> CRC }
+  state CRC   { dwell 7; send_crc; c0--;
+                on stuff_due -> CRC_S;  on c0_zero -> SE0;  else -> CRC }
+  state CRC_S { dwell 7; send_stuff;
+                on c0_zero -> SE0;  else -> CRC }
+
+  # end of packet: SE0 for two bit times, J for one, then release the bus for one more before the next packet
+  state SE0   { dwell 15; pins line=0 sck=1;
+                else -> J }
+  state J     { dwell 7; pins line=1 sck=0;
+                else -> REL }
+  state REL   { dwell 7; pins cs=1;
+                else -> IDLE }

@@ -468,6 +468,43 @@ time; if they do not, the engine is simplified until they do.
 | 1-Wire, WS2812, PS/2, JTAG/SWD | Stretch | basic + CRC-8 / coder | 1 | 1-5 | if time | if time |
 | Invented demo protocol | Should | any | 1 | any | planned | planned |
 
+### Programs added after the first set
+
+Each is a file in `programs/` with a cocotb test in `test/test.py`. None of them has a formal program proof yet.
+The details of the wiring and of the host bytes are in each file's header.
+
+**UART receive** (`uart_rx.sm`)
+* Supported: 8N1, 8 ticks per bit, back-to-back frames, sender about 3 % fast or slow, short start glitches ignored.
+  A bad stop bit drops the byte and pulls the `line` pin low until the next good start bit.
+* Not supported: parity, other word lengths, more than one sample per bit, an error report in the receive FIFO. Bytes
+  arrive bit-reversed.
+
+**SPI peripheral** (`spi_peripheral_mode0.sm`)
+* Supported: mode 0, 8 bits MSB first, full duplex (reply bytes from the transmit FIFO, 0x00 when empty), SCK half
+  period of 4 ticks or more.
+* Not supported: **chip select** (an engine has only two inputs, so bytes are framed by counting SCK pulses and MISO is
+  never released), modes 1 to 3.
+
+**USB low-speed transmit** (`usb_ls_packet_tx.sm`, `usb_ls_token_tx_eop.sm`)
+* Supported: DATA packets with 0 to 8 bytes (CRC16, bit stuffing) and handshakes in one program; tokens (CRC5) in the
+  other; both end with SE0 SE0 J. CRC16 needs the engine's CRC registers set by the host.
+* Outputs are the D- level, an SE0 flag and a driver enable. Two differential pins need a transceiver with a force-SE0
+  input or two gates: the chip cannot drive the complement of an NRZI line by itself.
+* Not supported: automatic replies to the host's packets, retries, data toggle, keep-alive, suspend. Loading another
+  program means disabling the engine, so tokens and data packets are not available at the same time on one engine.
+
+**CAN error frames** (`can_error_frame.sm`)
+* Supported: reports a 6-bit dominant flag followed by an 8-bit recessive delimiter; sends an active error flag when
+  the host writes a byte. Can share the bus with a receiver or transmitter on the other engine.
+* Not supported: raising a flag on a stuff, CRC, form or bit error (the programs have no condition for those, and the
+  host is too slow to do it in time), error counters, error-passive and bus-off states. Overload frames look like error
+  frames.
+
+**WS2812 LED strip** (`ws2812_tx.sm`)
+* Supported: 0.4 us / 0.8 us high pulses with a 1.2 us bit at 60 MHz, any number of bytes as long as the host keeps the
+  transmit FIFO fed.
+* Not supported: timing of the latch gap (the host waits), RGBW-specific handling (it is just bytes), reading back.
+
 ### How many peripherals at once
 
 The limit is **engines** (concurrent channels) and **pins**, not "devices":
