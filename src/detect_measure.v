@@ -41,7 +41,7 @@ module detect_measure (
   localparam [8:0]  DECIDE_EDGES = 9'd500;
   localparam [7:0]  MIN_EDGES = 8'd8, LEARN_EDGES = 8'd12;
   localparam [6:0]  PAUSE_UNITS = 7'd11;
-  localparam [3:0]  FRAMES_NEEDED = 4'd8;
+  localparam [3:0]  FRAMES_NEEDED = 4'd12;
   localparam [1:0]  K_UART = 2'd1, K_I2C = 2'd2, K_CAN = 2'd3;
 
   wire listen  = run && !decide;
