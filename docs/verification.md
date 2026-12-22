@@ -10,10 +10,10 @@ claim table is also in [README section 9.4](../README.md#94-what-is-proved-and-w
 | **tested** | simulation with chosen or random stimulus |
 | **not checked** | nothing in the repository checks it |
 
-Written for the tree at `8f8f065`.
+Written for the tree at `d4a50eb`.
 
-**Short version.** The engine is proved equal to a second description of it for any program table; ten programs have
-proofs of parts of their wire behaviour, and one more a bounded check. The host interface, FIFOs, tick generator and pins are only tested.
+**Short version.** The engine is proved equal to a second description of it for any program table; 17 of the 35 programs
+have proofs of parts of their wire behaviour (two through an identical table), and one more a bounded check. The host interface, FIFOs, tick generator and pins are only tested.
 Nothing has run on an FPGA board or silicon, or against a real device. There is one known RTL defect and one known hole
 in the proofs (section 6).
 
@@ -26,7 +26,8 @@ in the proofs (section 6).
 | Host software and detector model | Python `unittest` | `.github/workflows/host.yaml` |
 | Layout, DRC, LVS, precheck, gate-level test | Tiny Tapeout `tt-gds-action` | `.github/workflows/gds.yaml` |
 
-Each proof folder has a `run.sh`: `sh formal/<name>/run.sh sby` (or `yowasp-sby`).
+Each proof folder has a `run.sh`: `sh formal/<name>/run.sh sby` (or `yowasp-sby`). CI does **not** yet run `formal/ws2812`,
+`formal/hc595`, `formal/servo` or `formal/midi`.
 
 ## 2. Formal: the engine and blocks, for any program table
 
@@ -59,6 +60,10 @@ other property, so a wrong one makes the job fail.
 | `can_frame_tx` | every bit from start of frame to the last CRC bit, stuff bits, arbitration, result byte | proved, depth 4 | reset first | **no** | 2 |
 | `can_frame_rx_var` | after which data bit each byte is delivered, any waveform and length | proved, depth 4 | reset first | **no** | 2 |
 | `usb_ls_token_rx`, `_eop` | after which data bit each byte is delivered, its contents, CRC-5 and stuff status | proved, depth 4 | reset first | yes | 2 and 3 |
+| `ws2812_tx`, `sk6812_tx` (not in CI) | the line, for every byte sequence, host timing and tick pattern: three equal phases a bit, MSB first, otherwise low | proved, depth 4 | reset first | yes | 3 each |
+| `hc595_tx` (not in CI) | 8 clock edges a byte, MSB first, data held while the clock is high, latch only after the last byte | proved, depth 4 | reset first | yes | 4 |
+| `servo_tx` (not in CI) | high for 521 + 2v ticks for every value v, then low for 8209; low otherwise | proved, depth 4 | reset first | **no** | 3 |
+| `midi_tx`, `midi_rx` (not in CI) | the compiled tables are identical to `uart_tx` and `uart_rx`, so those proofs apply | comparison | those of the UART proofs | as UART | as UART |
 | `usb_ls_token_tx` | line levels equal `sw/model/usb_token.py` | **bounded**: six tokens, every cycle a tick | the host offers the four bytes in order | n/a | 1 |
 
 The receive proofs say what is delivered for whatever arrives. They do **not** say the sample points sit inside each bit
@@ -77,7 +82,8 @@ single lines of the RTL and expects the random test to notice each. The model wa
 disagreement between two descriptions, not a wrong intention.
 
 **Host software** (`sw/tests/`, in CI): compiler and upload images, the MicroPython library and web page against a fake
-chip. Never on a board.
+chip. Never on a board. `test_bringup.py` runs the demos of [bringup.md](bringup.md) on the whole-chip model; it is skipped
+unless `BRINGUP=1`, so CI does not run it.
 
 **Protocol auto-detection** is a Python model only, with synthetic waveforms; accuracy numbers are in
 [autodetect.md](autodetect.md), section 7a. No RTL for it is in the chip.
@@ -116,7 +122,7 @@ chip. Never on a board.
 
 * Table memory, FIFOs, tick generator, input synchronizers, pin matrix, host SPI and registers.
 * Two engines together: pins shared, one reading the other.
-* 24 of the 35 programs have no formal job (the eleven in section 3 have).
+* 18 of the 35 programs have no formal result (section 3 lists the 17 that have one).
 * `explore/` holds further checks of design variants (an equivalence proof of engine variants, a capture program). CI runs
   none of them, and they are not claims about the chip in `src/`.
 
