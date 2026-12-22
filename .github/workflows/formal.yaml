@@ -21,6 +21,8 @@ jobs:
         run: sh formal/engine/run.sh sby
       - name: UART TX program proof
         run: sh formal/uart_tx/run.sh sby
+      - name: UART RX program proof, any waveform (and four mutants)
+        run: sh formal/uart_rx/run.sh sby
       - name: SPI master program proof
         run: sh formal/spi_master/run.sh sby
       - name: I2C master program proof (branching)
