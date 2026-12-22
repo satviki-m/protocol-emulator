@@ -15,11 +15,9 @@ and each shipped protocol correct against its spec**. Verification is the
 spine of this project, not a late phase. What is proved, what is only bounded and
 what is only tested today is listed in [section 9.4](#94-what-is-proved-and-what-is-tested).
 
-> **Status: not yet manufactured.** The Verilog (`src/`), example programs (`programs/`), tests and host tools (`sw/`)
-> exist. To try the tools, start at [Using the chip from a host](#using-the-chip-from-a-host). The rest of this README
-> is the roadmap and design document, written before the code, so details there may differ from what was built.
-> *(est.)* marks an estimate that an experiment must replace with a measured number. *(open)* marks a decision an
-> experiment will close.
+> **Status: not yet manufactured.** What exists and what does not is in the table below. Sections 1 to 8 and 10 to 18
+> were written as the plan, before the code; where the chip differs, an **As built** note says so. *(est.)* marks an
+> estimate and *(open)* a decision still open when written. How AI was used: [docs/ai-usage.md](docs/ai-usage.md).
 
 ### What is completed (as of 2026-12-21)
 
@@ -38,6 +36,8 @@ what is only tested today is listed in [section 9.4](#94-what-is-proved-and-what
 * Precheck and gate-level simulation have not run.
 * No code or functional coverage numbers, and no constrained-random tests.
 * The host interface (SPI slave, registers, FIFOs, pin routing) has tests but no formal proof.
+* **Known bug:** the byte FIFOs stop reporting "full" after their pointers wrap, so unread bytes can be overwritten.
+  Found in simulation; the fix is one line in `src/byte_fifo.v`.
 * Programs not listed under formal proofs above are tested only.
 * The pulse-width timer and on-chip detector hardware.
 
@@ -77,6 +77,14 @@ stop it with Ctrl+C.
 | `usb_ls_token_rx`, `usb_ls_token_rx_eop` | Receive USB low-speed tokens; `_eop` waits for the end of packet |
 | `ws2812_tx` | Drive WS2812 (NeoPixel) LEDs |
 | `flag_watch` | Report every time a signal falls |
+| `i2c_master` | I2C master with reads, repeated START and clock stretching |
+| `onewire_master` | 1-Wire master |
+| `ps2_rx` | Receive from a PS/2 keyboard or mouse |
+| `midi_tx`, `midi_rx` | MIDI out and in |
+| `dmx_tx` | Send DMX512 |
+| `dali_tx` | Send DALI |
+| `nec_tx` | Send NEC infrared remote-control codes |
+| `jtag_master` | JTAG controller |
 
 CAN and USB need a transceiver or other outside circuit, and each program has limits: read the comment at the top of
 `programs/<name>.sm`.
@@ -153,6 +161,10 @@ Things to know:
 
 ## 1. Goals and how we are judged
 
+**As built:** this is the goal list, not the result. Done: UART, SPI mode 0 and I2C master tables; CAN and USB low-speed
+pieces; 1-Wire, WS2812, PS/2 and JTAG. Not done: SPI modes 1 to 3 as programs, I2C target, SWD, 10BASE-T, the invented
+demo protocol. Not every shipped table has a program proof (section 9.4).
+
 The organizers say flexibility is the main criterion: *can the chip be
 reprogrammed to support a protocol it was not designed for?* After that: which
 protocols are demonstrated, what is unique about the architecture, how it was
@@ -188,6 +200,11 @@ reprogrammable.
 | Submission | Public repo: RTL, tests, passing GDS/precheck, architecture + ISA-equivalent docs, toolchain + examples, verification write-up (including AI usage) | |
 
 ## 3. Architecture overview
+
+**As built** (the diagram shows the plan): **2 engines** of 32 states each; table words of 51 bits kept in flip-flops;
+three output pins per engine chosen through the pin matrix, with no palette; two input pins per engine. There are no
+shared flag registers: an engine can read the other's output on `P5`..`P10`. One interrupt output says received bytes are
+waiting.
 
 N identical **engines** (default 4, *open*) share a host interface, a table
 memory, a pin matrix, and a set of IRQ flags. Each engine is an extended state
@@ -244,6 +261,10 @@ Design principles, in priority order:
    so area experiments are parameter sweeps, not rewrites.
 
 ## 4. The engine: an extended state machine
+
+**As built** (the text and diagram below are the draft): two **4-bit** counters; the tick divider is a **16-bit integer**
+(no fraction); no palette; the word is 51 bits, laid out at the top of [`sw/compiler/smc.py`](sw/compiler/smc.py), with
+its condition and block-operation codes.
 
 "Extended" means the flowchart has a few small registers (counters) that
 conditions can read and actions can write. That avoids the state explosion of a
@@ -326,6 +347,9 @@ fetched while the current state dwells.
 
 ## 5. The stream-block toolkit
 
+**As built:** NRZI, bit stuffing, CRC up to **16** bits, receive resynchronisation and arbitration loss detection exist.
+**Manchester coding and a CRC-32 do not** (the DALI program does Manchester in its states).
+
 The five blocks are the *only* protocol-specific hardware. They are orthogonal,
 independently provable, and each is configured by registers and commanded by
 `blk_op`.
@@ -362,6 +386,10 @@ A block that does not fit is cut *with its protocols* (see section 12).
 
 ## 6. Writing a protocol
 
+**As built:** there is no `config` or `counter` directive and there are no `.spec` files; spec monitors are Verilog under
+`formal/`. Settings such as the tick period are given to the image builder. The example below is the draft syntax; for the
+real thing read [`programs/uart_tx.sm`](programs/uart_tx.sm).
+
 A protocol is a source file in a small state-machine language (`.sm`). The
 compiler turns it into table words, palette entries and register settings, and
 runs the program-level checks (section 9) before it ever touches hardware.
@@ -395,6 +423,9 @@ deliberately made-up protocol written without any chip changes.
 
 ## 7. Timing model
 
+**As built:** the divider is a whole number of clocks, so rates are rounded to it. The shipped CAN programs use 8 ticks a
+bit, which cannot make 1 Mbit/s from 60 MHz (7.5 clocks a tick). 10BASE-T is not supported.
+
 `bit time = divider (clocks/tick) x dwell (ticks)`. At 60 MHz:
 
 | Protocol | Rate | Divider | Ticks/bit | Result |
@@ -414,6 +445,10 @@ The 12.4 fixed-point divider keeps odd baud rates within ~0.1 %. The tick
 generator is itself a formal target (section 9, P4).
 
 ## 8. Host interface, memory map, pins
+
+**As built:** the registers are 7-bit addresses, one per chip-select, listed at the top of
+[`src/host_regs.v`](src/host_regs.v) and summarised in [`docs/info.md`](docs/info.md); the memory map below was not built.
+The pin map is as shown. Keep SCK at most a quarter of the chip clock.
 
 ### Pin map (draft)
 
@@ -610,16 +645,18 @@ quoted in section 11 were run by hand once.
 | Netlist equivalence | Yosys `equiv` | RTL vs synthesized netlist |
 | CI | GitHub Actions | Lint, unit tests, compiler tests, **proofs on every push (time-boxed)**, Tiny Tapeout GDS flow |
 
-AI-assisted work (spec drafting, test generation, review) is logged in
-`docs/ai-usage.md`, as the competition asks. Proof obligations and properties
-are reviewed by hand; an AI-written property is not trusted until it fails on a
-deliberately broken design (mutation check).
+How AI was used is described in [`docs/ai-usage.md`](docs/ai-usage.md), as the competition asks. The mutation checks that
+exist are listed in 9.4; not every property has one.
 
 **Design for provability.** The solver budget is a design constraint. Experiment
 E9 checks early that the golden-equivalence and program proofs finish in CI
 time; if they do not, the engine is simplified until they do.
 
 ## 10. Protocol coverage matrix and concurrency
+
+**As built:** there are **two** engines, so two channels at once, not four. SPI has mode 0 programs only. 1-Wire, WS2812,
+PS/2 and JTAG, listed as "if time", have programs tested in simulation (no proofs); SWD does not. The combinations under
+"How many peripherals at once" assumed four engines.
 
 ### Matrix (target; Proof and Sim columns show today's status, labels as in section 9)
 
@@ -852,6 +889,11 @@ Optimization techniques to apply:
 
 ## 12. Area budget
 
+**As built** (the table is the early estimate): about **13,000 generic cells** in Yosys with two engines. In the hardening
+run on commit `ef7188e` the layout was about 39 % full and passed DRC, LVS and antenna checks, but **setup timing failed**
+in the slow corner by 2.6 ns. Two timing changes since then are not reflected in these figures. Auto-detection is not
+included.
+
 Available: ~32K cells nominal; plan for **<= 65 % utilization** (~20K cells).
 All numbers are *(est.)* and are overwritten after E0/E7.
 
@@ -873,6 +915,10 @@ If there is room: deeper FIFOs, a fifth engine, a second CRC unit.
 
 ## 13. Software stack
 
+**As built:** `sw/compiler/` (compiler, invariant generator, image builder, presets), `sw/host/` (MicroPython library and
+board setup), `sw/ui/` (web page), `sw/model/` (Python models of CAN, USB tokens and the detector, not of the whole
+engine) and `sw/tests/`. There is no `sw/check/` and there is no `spec/` folder.
+
 | Piece | Description |
 |-------|-------------|
 | `sw/compiler/` | `.sm` -> table words, palette, config registers; emits hex/mem/C header; runs the graph checks (9.3). Clear errors with line numbers |
@@ -889,36 +935,20 @@ real programs before any large RTL exists.
 
 ```
 .
-├── README.md                # this roadmap/spec
-├── info.yaml                # Tiny Tapeout config (tile size 8x4)
-├── src/                     # RTL (Verilog; top is tt_um_*)
-│   ├── project.v            # top: host IF + engines + pin matrix
-│   ├── engine.v             # extended state machine
-│   ├── tick_gen.v
-│   ├── table_mem.v          # wrapper over the E1 winner
-│   ├── blocks/              # shifter, line_coder, stuffer, resync, crc, arb
-│   ├── fifo.v
-│   ├── pin_matrix.v
-│   ├── host_spi.v
-│   └── config.json          # LibreLane/TT hardening config
-├── formal/
-│   ├── engine_ref.sv        # simple golden model (spec)
-│   ├── props/               # P1-P10 and block properties
-│   ├── *.sby                # SymbiYosys jobs
-│   └── programs/            # generated per-protocol proof harnesses
-├── test/                    # cocotb tests + Makefile (RTL and gate-level)
-├── sw/                      # compiler, checker, model, host driver
-├── programs/                # .sm + .spec per protocol
-├── spec/                    # monitors and independent peer models
-├── experiments/             # E0-E9 stubs and results (kept for the write-up)
-└── docs/
-    ├── architecture.md
-    ├── formal.md            # proofs, assumptions, trust map
-    ├── ai-usage.md
-    └── results.md           # area, timing, proof times, coverage, mutation score
+├── README.md            # this document
+├── info.yaml            # Tiny Tapeout config (8x4 tiles)
+├── src/                 # Verilog; the top is project.v
+├── formal/              # one folder per proof job, each with run.sh
+├── test/                # cocotb tests
+├── sw/                  # compiler, host library, web page, models, their tests
+├── programs/            # .sm state tables
+├── experiments/         # proof feasibility write-up
+└── docs/                # datasheet (info.md), autodetect.md, ai-usage.md
 ```
 
 ## 15. Schedule and phase gates
+
+**This is the plan as first drawn**, not a record of progress.
 
 Today is 2026-12-19; the deadline is 2027-01-18 (**30 days**). Target: submit
 by **Jan 16**, two days of buffer.
@@ -980,6 +1010,8 @@ Phase gates (nothing moves on until the gate is green):
 
 ## 17. Open questions
 
+**Answered since:** 2 engines of 32 states (1); flip-flops (2); dedicated host pins (4). The rest is as written.
+
 1. Engine count (3/4/5) and states per engine. *(E2)*
 2. Table memory implementation: flops, latches, or SRAM macro; word width. *(E1)*
 3. Do we need target-mode features in hardware (I2C clock stretching, address
@@ -999,6 +1031,6 @@ Phase gates (nothing moves on until the gate is green):
 - [ ] Program proofs for UART, SPI, I2C (+ CAN, USB-LS if delivered)
 - [ ] Architecture and table-format documentation
 - [ ] Compiler, checker and example programs with specs
-- [ ] Host loader/driver for the demo board
+- [ ] Host loader/driver for the demo board (written; not tried on a board)
 - [ ] Verification write-up: trust map, coverage, mutation score, AI usage
 - [ ] Final submission form filled before **2027-01-18 23:59 AoE**
