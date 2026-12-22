@@ -47,7 +47,7 @@ With no clock, input A is measured in **units** (the bit time):
   restarts on every edge, gives one **mid-bit strobe** as it passes half a unit (`mid_bits()`). A trial takes an edge
   leaving idle as a start bit, counts `length - 1` strobes, and checks that the line is idle at the next one, the middle
   of the last bit. A failed frame just tries the next edge, so a trial finds its own alignment in traffic that never
-  pauses. The length with the longest unbroken run of good frames is the frame length if that run is **12 or more** (the RTL still uses 8)
+  pauses. The length with the longest unbroken run of good frames is the frame length if that run is **12 or more**
   (the shortest on a tie). The run counts saturate at 15.
 
 The frame trials in Verilog, co-simulated with the model on 220,000 random events with no difference:
@@ -66,7 +66,7 @@ always @(posedge clk)
     end else if (running && strobe) bits <= bits + 4'd1;
     if (edge_a && (!running || at_end) && level != idle) begin running <= 1; bits <= 0; end
   end
-// frame_length: the largest `longest` that is at least 12 (8 in the RTL so far), the shortest length on a tie; else 0
+// frame_length: the largest `longest` that is at least 12, the shortest length on a tie; else 0
 ```
 
 Also recorded: the first low pulse, the high after it and the second low (1-Wire reset and presence, NEC leader).

@@ -42,7 +42,7 @@ receive a bit through the stream blocks), and which state comes next on which co
 |---|---|
 | Engines | 2, each with 3 outputs and 2 inputs on any pins |
 | Helpers in hardware | bit stuffing, NRZI, CRC of 1 to 16 bits, receive resynchronisation, arbitration and open drain |
-| Programs | 35 in `programs/`, many covering only part of their protocol ([README](../README.md)) |
+| Programs | 38 in `programs/`, many covering only part of their protocol ([README](../README.md)) |
 | Detector | recognizes UART, SPI, I2C and CAN timing, or infers a simple receiver; only listens unless four safeguards hold |
 | Host software | compiler, upload image builder, MicroPython library, a local web page |
 
@@ -50,18 +50,18 @@ receive a bit through the stream blocks), and which state comes next on which co
 
 * **For any table**, including ones not written yet, the engine is proved equal to a second description of it
   (k-induction).
-* **17 of the 35 programs** have proofs about their wire behaviour, two of them because their tables are identical to the
-  UART ones; one more has a bounded check. CI does not yet run the job for one of the 17.
+* **22 of the 38 programs** have proofs about their wire behaviour, two of them because their tables are identical to the
+  UART ones; one more has a bounded check.
 * The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved.
 * The detector's **transmit gate is proved**: the chip cannot drive the observed bus without every safeguard. The rest of
-  the detector has no test in the repository.
+  the detector has two chip-level tests only.
 * The gaps are listed in [verification.md](verification.md), with the detector's accuracy and false-confidence numbers.
 
 ## What is not done
 
 * **The present design has not been hardened.** A later run on an older commit (`b4e4820`) built and passed precheck and
   the gate-level test; its 60 MHz timing has not been read, and the run before missed it by 2.6 ns. Since then the pulse
-  timer and the detector were added: estimated 59 % of the area against a target of 60 %.
+  timer and the detector were added: estimated 57 % of the area against a target of 60 %.
 * Nothing has run on an FPGA, a board or silicon, or against a real device.
 
 ## Where to look

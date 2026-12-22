@@ -1,46 +1,85 @@
 # Protocol Emulator ASIC
 
-A reprogrammable protocol emulator for the
-[Jane Street ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/)
-(IHP 130 nm CMOS5L via Tiny Tapeout, 8x4 tiles, deadline **2027-01-18 23:59 AoE**).
+A chip that is told its protocol after it is made. Entry for the
+[Jane Street protocol-emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/)
+(Tiny Tapeout, IHP 130 nm CMOS5L, 8x4 tiles, deadline **2027-01-18 23:59 AoE**). **Not yet manufactured.**
 
-**The idea in one paragraph.** A protocol is a finite flowchart plus some bit-level
-plumbing. Each engine on the chip is an *extended state machine* (a table of
-states, timed dwells, conditional arcs and two small counters) wired to a
-*toolkit of stream blocks* (line coder, bit-stuffer, edge resync, CRC, bus
-arbitration compare). Inventing a protocol means writing a state table, not
-Verilog. Because a program is a finite graph and the hardware is small and
-regular, **the goal is to formally prove the chip correct for every possible table,
-and each shipped protocol correct against its spec**. Verification is the
-spine of this project, not a late phase. What is proved, what is only bounded and
-what is only tested today is listed in [section 9.4](#94-what-is-proved-and-what-is-tested).
+## What it is
 
-> **Status: not yet manufactured.** What exists and what does not is in the table below. Sections 1 to 8 and 10 to 18
-> were written as the plan, before the code; where the chip differs, an **As built** note says so. *(est.)* marks an
-> estimate and *(open)* a decision still open when written. How AI was used: [docs/ai-usage.md](docs/ai-usage.md).
-> Short versions: [overview with block diagram](docs/overview.md) and [bring-up and demo guide](docs/bringup.md).
+A protocol is a finite flowchart plus some bit-level plumbing. So the chip has no UART or CAN block: it has **two small
+engines that each run a state table** of up to 32 states, loaded by a host over SPI, next to hardware for the plumbing
+(bit stuffing, NRZI, CRC, receive resynchronisation, arbitration, a pulse-width timer). A new protocol is a new table,
+not new Verilog. A second block, the **protocol detector**, can listen to a wire with no host, work out what it is
+(UART, SPI, I2C, CAN, or a simple made-up one) and set an engine up to receive it.
 
-### What is completed (as of 2026-12-21)
+[Block diagram and one-page overview](docs/overview.md). 38 example programs are in [`programs/`](programs/): UART, SPI,
+I2C, CAN, USB low-speed, 1-Wire, PS/2, JTAG, SWD, MIDI, DMX512, DALI, LIN, NEC infrared, WS2812, I2S, shift registers,
+servo, DHT sensors and more. Many cover only part of their protocol ([section 10](#10-protocol-coverage-matrix-and-concurrency)).
 
-| Area | Done | How it was checked |
-|---|---|---|
-| Chip RTL | 2 table-driven engines (32 states each), stream blocks (CRC, stuffing, NRZI), FIFOs, pin routing, SPI host registers | cocotb tests and the proofs below |
-| Programs | 35 in `programs/`: UART, SPI, I2C, CAN, USB low-speed, 1-Wire, PS/2, JTAG, SWD, MIDI, DMX512, DALI, LIN, NEC infrared, WS2812, I2S, shift registers, servo and more | cocotb tests (three programs have formal jobs only). Several programs support only part of their protocol, see section 10 |
-| Formal proofs | Engine against a golden model for any table; receive path; stream blocks; SPI slave, registers, FIFOs, pin matrix; the detector's transmit gate; 17 programs, one more bounded | SymbiYosys; scope, limits and gaps in [docs/verification.md](docs/verification.md) |
-| Host software | Program compiler, upload image builder, MicroPython library, local web page | PC tests in CI; never run on a board |
-| Protocol auto-detection | Python model, and RTL in the chip (`docs/autodetect.md`) | Model on simulated waveforms; of the RTL only the transmit gate is checked from this repository |
-| Layout (gds) | A run of `b4e4820` built and passed precheck and gate-level test; the last run with timing read (`ef7188e`) passed DRC, LVS and antenna at about 39 % area | The design since then has not been hardened |
+## What is proved
 
-**Not done yet**
+"Proved" means by induction on the RTL: at every clock, for all inputs the stated assumptions allow.
+Assumptions, bounded and tested items and gaps: [docs/verification.md](docs/verification.md).
 
-* **Timing:** the last run with a read result missed 60 MHz at the slow corner (worst slack -2.6 ns). Later runs'
-  timing has not been read, and the design with the pulse-width timer and detector has not been through the gds flow.
-  Precheck and gate-level simulation passed at commit `b4e4820`.
-* The new CI jobs (random tests, Verilator coverage, the added program proofs) have not run yet. Code coverage was
-  measured before the pulse timer and detector were added. What is and is not checked:
-  [docs/verification.md](docs/verification.md).
-* Nothing has run on an FPGA board or silicon, or against a real device.
-* Programs not listed under formal proofs are tested only.
+| Claim | Scope |
+|-------|-------|
+| The engine does what a second, simpler description of it does | **any program table**, including ones nobody has written |
+| The receive path delivers what a reference receiver does | any program table, 4-state engine |
+| The host side works: SPI slave, registers, byte FIFOs, pin matrix | block by block |
+| Programs behave as their protocol requires on the wire, in the parts stated | **22 of the 38**, two of them because their tables are identical to the UART ones; one more has a bounded check; 15 have neither |
+| The detector cannot drive the observed bus unless every safeguard holds | the transmit gate only, not the rest of the detector |
+
+The golden models and monitors were written in this project, most of it by AI agents, so agreement with them is not
+independent confirmation ([how AI was used](docs/ai-usage.md)).
+
+## Results
+
+| Measure | Result | Read it as |
+|---------|--------|------------|
+| Detector, 10,800 synthetic cases | 74.8 % right, 24.4 % "unknown", 0.7 % wrong guess (flagged as a guess), 0.09 % wrong but "known" | the Python model on simulated waveforms |
+| Detector, 11,800 harder cases | 77.3 % right, 21.1 % unknown, 1.5 % guess, 0.13 % wrong-known | the same |
+| Random whole-chip test against a Python model | 73 of 74 sessions with the detector's start pin held low; 40 of 74 as shipped | the model does not include the detector |
+| Size | about 57 % of the 8x4 core | **estimate** from 21,126 generic Yosys cells |
+| Last layout with a timing result (commit `ef7188e`) | DRC, LVS, antenna clean, about 39 % full; **60 MHz missed by 2.6 ns** at the slow corner | older and smaller design |
+| Later layout (commit `b4e4820`) | built; precheck and gate-level test passed | as reported from CI; timing not read |
+
+## Try it
+
+Without a board, with Python 3:
+
+```sh
+python -m unittest discover -s sw/tests     # host software and detector model
+python sw/model/stress.py                   # the detector numbers above (uses every CPU core)
+python sw/ui/app.py                         # local web page: choose a program, get the board files and the wiring
+```
+
+With Icarus Verilog: `cd test && make` (cocotb, after `pip install -r test/requirements.txt`). Proofs need SymbiYosys:
+`sh formal/engine/run.sh sby`, and likewise for the other folders in [`formal/`](formal/). On a Tiny Tapeout demo board
+(once the chip exists): [Using the chip](#using-the-chip-from-a-host) and [bring-up and demos](docs/bringup.md).
+
+## What is not done
+
+* **The present design has not been through the layout flow**, so neither its area nor its timing is known.
+* Nothing has run on an FPGA board or silicon, or against a real device. Protocol peers are models.
+* The protocol detector is proved only at its transmit gate; two chip-level tests cover a UART and a made-up protocol.
+* 15 programs have no proof.
+* The random whole-chip test does not pass as shipped: its model lacks the detector, which the random pins start
+  ([verification.md](docs/verification.md), section 4).
+
+## Documents
+
+| Document | Contents |
+|----------|----------|
+| [docs/overview.md](docs/overview.md) | one page with the block diagram |
+| [docs/verification.md](docs/verification.md) | what is proved, bounded, tested, unchecked |
+| [docs/autodetect.md](docs/autodetect.md) | the protocol detector: design, rules, measurements |
+| [docs/bringup.md](docs/bringup.md) | demos on the board, and safe wiring |
+| [docs/info.md](docs/info.md) | the Tiny Tapeout datasheet page |
+| [docs/ai-usage.md](docs/ai-usage.md) | how AI was used |
+| the rest of this page | how to use the chip, then the design document |
+
+The design document (sections 1 to 18 below) was written as the plan, before the code. Where the chip differs, an
+**As built** note says so; *(est.)* marks an estimate and *(open)* a decision open when written.
 
 ---
 
@@ -86,6 +125,7 @@ stop it with Ctrl+C.
 | `dali_tx` | Send DALI |
 | `nec_tx` | Send NEC infrared remote-control codes |
 | `jtag_master` | JTAG controller |
+| the rest of `programs/` | Servo out and in, shift registers, SK6812, LIN, Manchester receive, SWD, I2S, NEC receive, DHT sensors: [section 10](#10-protocol-coverage-matrix-and-concurrency) |
 
 CAN and USB need a transceiver or other outside circuit, and each program has limits: read the comment at the top of
 `programs/<name>.sm`.
@@ -163,7 +203,7 @@ Things to know:
 ## 1. Goals and how we are judged
 
 **As built:** this is the goal list, not the result. Done: UART, SPI mode 0 and I2C master tables; CAN and USB low-speed
-pieces; 1-Wire, WS2812, PS/2 and JTAG. Not done: SPI modes 1 to 3 as programs, I2C target, SWD, 10BASE-T, the invented
+pieces; 1-Wire, WS2812, PS/2, JTAG and SWD. Not done: SPI modes 1 to 3 as programs, I2C target, 10BASE-T, the invented
 demo protocol. Not every shipped table has a program proof (section 9.4).
 
 The organizers say flexibility is the main criterion: *can the chip be
@@ -449,7 +489,8 @@ generator is itself a formal target (section 9, P4).
 
 **As built:** the registers are 7-bit addresses, one per chip-select, listed at the top of
 [`src/host_regs.v`](src/host_regs.v) and summarised in [`docs/info.md`](docs/info.md); the memory map below was not built.
-The pin map is as shown. Keep SCK at most a quarter of the chip clock.
+The pin map is as shown. Keep SCK at a sixth of the chip clock or slower: at a quarter, reads can come back one bit
+late (section 9.4).
 
 ### Pin map (draft)
 
@@ -570,7 +611,8 @@ fabricated, not an abstraction of it.
 
 ### 9.4 What is proved and what is tested
 
-Labels as defined at the top of this section. The formal jobs live in `formal/`
+Labels as defined at the top of this section. A shorter, fuller account with assumptions is
+[docs/verification.md](docs/verification.md). The formal jobs live in `formal/`
 and run in CI (`.github/workflows/formal.yaml`); `test/` holds the cocotb suite.
 
 **Engine and blocks (any program table)**
@@ -609,8 +651,14 @@ them (**tested**). Host SPI, registers, FIFOs and the pin matrix have their own 
 | `can_frame_tx` | Every bit from start of frame to the last CRC bit, stuff bits, arbitration, result byte | **proved** |
 | `can_frame_rx_var` | After which data bit each byte is delivered, for any waveform and length | **proved** |
 | `usb_ls_token_rx`, `usb_ls_token_rx_eop` | After which data bit each byte is delivered, its contents, the CRC-5 and stuff status, for any waveform; the `_eop` program reports status only after SE0 | **proved** |
-| `usb_ls_token_tx` | Line levels equal the Python model's for six tokens covering every place a stuff bit can fall | **tested** |
-| `can_frame_rx`, `flag_watch`, `can_error_frame`, `usb_ls_packet_tx`, `usb_ls_token_tx_eop`, `ws2812_tx` | Behaviour in the cocotb suite | **tested** |
+| `usb_ls_token_tx` | Line levels equal the Python model's for six tokens covering every place a stuff bit can fall | **bounded** |
+| `i2c_master` | Every command against the I2C pin rules, for any behaviour of the bus | **proved** |
+| `ws2812_tx`, `sk6812_tx` | The waveform for every byte sequence, host timing and tick pattern | **proved** |
+| `hc595_tx`, `hc165_rx`, `i2s_tx` | The shift clock, latch or word select and data (see section 10) | **proved** |
+| `servo_tx`, `servo_rx` | The pulse width for every value; one byte per input pulse | **proved** |
+| `nec_rx`, `dht_rx` | Every result byte and marker for every waveform within the stated limits | **proved** |
+| `midi_tx`, `midi_rx` | Tables identical to the UART tables, so the UART proofs apply | **proved** |
+| `can_frame_rx`, `flag_watch`, `can_error_frame`, `usb_ls_packet_tx`, `usb_ls_token_tx_eop`, `dali_tx`, `dmx_tx`, `i2s_rx`, `jtag_master`, `lin_tx`, `manchester_rx`, `nec_tx`, `onewire_master`, `ps2_rx`, `swd_master` | Behaviour in the cocotb suite | **tested** |
 
 The receive proofs say what is delivered for whatever arrives. That the sampling
 points sit inside each bit of a real waveform, including a sender off by a few
@@ -634,13 +682,13 @@ section 11 were run by hand once.
 | Claim | Evidence |
 |-------|----------|
 | Protocol works against a peer | **tested**: cocotb against Python models. No real device |
-| The whole chip matches a cycle-accurate Python model on every output pin, every clock, under seeded random tables, data, timing and host traffic over SPI | **tested**: `test/run_random.py`. The model was written from this RTL, so it catches disagreement between two descriptions, not a wrong intention. `test/mutate_random.py` breaks ten lines of the RTL and the test catches each |
+| The whole chip matches a cycle-accurate Python model on every output pin, every clock, under seeded random tables, data, timing and host traffic over SPI | **tested**: `test/run_random.py`. The model was written from this RTL, so it catches disagreement between two descriptions, not a wrong intention. `test/mutate_random.py` breaks twelve lines of the RTL and expects the test to catch each. The model does not include the protocol detector, and **the test currently fails as shipped** ([docs/verification.md](docs/verification.md), section 4) |
 | Fixed defect | `byte_fifo` once computed `full` at the wrong width, so a full FIFO could accept a ninth byte and overwrite the oldest. Fixed; the proofs below cover it |
 | Host link: the SPI slave turns SPI mode 0 traffic into register accesses and returns the register value, for any bytes and any timing with SCK levels of 3 chip clocks or more (10 MHz at 60 MHz) | **proved**, `formal/host`. Metastability is not modelled. With levels of 2 clocks (the ~15 MHz quoted in section 8) reads come back one bit late |
 | Register map: every register, every read, pulses go to the selected engine only, a running engine's table is never written | **proved**, `formal/host` |
 | Pin matrix routes as its header says, for every pin assignment | **proved**, `formal/host` |
 | `byte_fifo` is a queue: level, empty, full, oldest byte, sticky overflow | **proved**; the proof fails, as it should, on the original source |
-| The tests reach the code: every line and branch of the `always` blocks in `src/`, and 7274 of 7284 bits toggled both ways (the other 10 are constants) | **measured**, random and directed sessions, `test/coverage_icarus.py`. Conditional operators are not measured. The Verilator job (`coverage.yaml`) has not run yet |
+| The tests reach the code: every line and branch of the `always` blocks in `src/`, and 7274 of 7284 bits toggled both ways (the other 10 are constants) | **measured**, random and directed sessions, `test/coverage_icarus.py`. Conditional operators are not measured. These counts are older than the pulse-width timer and the detector |
 | Silicon matches RTL | Only the gate-level test job of the Tiny Tapeout flow (**tested**, where that job passes). No netlist equivalence yet |
 | Timing at 60 MHz closes | STA from the Tiny Tapeout flow; not a claim of the proofs |
 | Pad speed and jitter | Assumed from Tiny Tapeout estimates; no silicon data |
@@ -668,7 +716,7 @@ time; if they do not, the engine is simplified until they do.
 ## 10. Protocol coverage matrix and concurrency
 
 **As built:** there are **two** engines, so two channels at once, not four. SPI has mode 0 programs only. 1-Wire, WS2812,
-PS/2 and JTAG, listed as "if time", have programs tested in simulation (no proofs); SWD does not. The combinations under
+PS/2, JTAG and SWD, listed as "if time", have programs tested in simulation; of these only WS2812 has a proof. The combinations under
 "How many peripherals at once" assumed four engines.
 
 ### Matrix (target; Proof and Sim columns show today's status, labels as in section 9)
@@ -979,8 +1027,8 @@ Optimization techniques to apply:
 
 **As built** (the table is the early estimate): about **13,000 generic cells** in Yosys with two engines. In the hardening
 run on commit `ef7188e` the layout was about 39 % full and passed DRC, LVS and antenna checks, but **setup timing failed**
-in the slow corner by 2.6 ns. Two timing changes since then are not reflected in these figures. Auto-detection is not
-included.
+in the slow corner by 2.6 ns. Since then the pulse-width timer and the protocol detector were added: Yosys counts
+21,126 generic cells, estimated at 57 % of the core ([autodetect.md](docs/autodetect.md), section 11).
 
 Available: ~32K cells nominal; plan for **<= 65 % utilization** (~20K cells).
 All numbers are *(est.)* and are overwritten after E0/E7.
@@ -1031,7 +1079,7 @@ real programs before any large RTL exists.
 ├── sw/                  # compiler, host library, web page, models, their tests
 ├── programs/            # .sm state tables
 ├── experiments/         # proof feasibility write-up
-└── docs/                # datasheet (info.md), autodetect.md, ai-usage.md
+└── docs/                # datasheet, overview, verification, detector design, bring-up, AI usage
 ```
 
 ## 15. Schedule and phase gates
@@ -1111,6 +1159,8 @@ Phase gates (nothing moves on until the gate is green):
 7. Which stretch protocol first: Ethernet or an invented demo protocol?
 
 ## 18. Submission checklist
+
+The list as first drawn; its boxes are not kept up to date. The current state is at the top of this page.
 
 - [ ] Public repo with RTL, tests, `info.yaml` set to 8x4
 - [ ] Tiny Tapeout flow and precheck green on the latest template/action

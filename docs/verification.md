@@ -10,10 +10,10 @@ claim table is also in [README section 9.4](../README.md#94-what-is-proved-and-w
 | **tested** | simulation with chosen or random stimulus |
 | **not checked** | nothing in the repository checks it |
 
-Written for the tree at `88c6754`.
+Written for the tree at `b65a205`. The proofs and the cocotb tests were not all re-run for this page.
 
-**Short version.** The engine is proved equal to a second description of it for any program table; 17 of the 35 programs
-have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 17 have
+**Short version.** The engine is proved equal to a second description of it for any program table; 22 of the 38 programs
+have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 15 have
 neither. The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved block by block. Of the protocol detector,
 **only the transmit gate is checked from this repository**. Nothing has run on an FPGA board or silicon, or against a real
 device. The biggest gaps are in section 6.
@@ -27,8 +27,9 @@ device. The biggest gaps are in section 6.
 | Host software and detector model | Python `unittest` | `.github/workflows/host.yaml` |
 | Layout, DRC, LVS, precheck, gate-level test | Tiny Tapeout `tt-gds-action` | `.github/workflows/gds.yaml` |
 
-Each proof folder has a `run.sh`: `sh formal/<name>/run.sh sby` (or `yowasp-sby`). CI does **not** yet run `formal/i2c_full`.
-A second CI job, `formal/vacuity.sh`, requires every program suite to fail for a program that does nothing.
+Each proof folder has a `run.sh`: `sh formal/<name>/run.sh sby` (or `yowasp-sby`), and `formal.yaml` runs every one of
+them. A further CI job, `formal/vacuity.sh`, requires a program suite to fail for a program that does nothing; its list
+does **not** include `servo_rx`, `nec_rx`, `dht_rx`, `hc165` or `i2s_tx`.
 
 ## 2. Formal: the engine and blocks, for any program table
 
@@ -73,8 +74,13 @@ other property, so a wrong one makes the job fail.
 | `ws2812_tx`, `sk6812_tx` | the line, for every byte sequence, host timing and tick pattern: high, data and low phases of a bit, MSB first, otherwise low | proved, depth 4 | reset first | yes | 3 each |
 | `hc595_tx` | 8 clock edges a byte, MSB first, data held while the clock is high, latch only after the last byte | proved, depth 4 | reset first | yes | 4 |
 | `servo_tx` | high for 521 + 2v ticks for every value v, then low for 8209; low otherwise | proved, depth 4 | reset first | **no** | 3 |
+| `servo_rx` | one byte per input pulse, equal to its length in ticks | proved | levels of 3 ticks or more | yes | 3 |
+| `nec_rx` | every result byte and frame marker, for any threshold | proved | levels of 4 ticks or more | yes | 3 |
+| `dht_rx` | the start signal, every result byte and timeout marker | proved | levels of 4 ticks or more | **no** | 3 |
+| `hc165_rx` | the load pulse, 8 clock edges a byte, the bytes read, for any input | proved | reset first | yes | 3 |
+| `i2s_tx` | bit clock, word select and data for every byte sequence and host timing | proved | reset first | yes | 3 |
 | `midi_tx`, `midi_rx` | the compiled tables are identical to `uart_tx` and `uart_rx`, so those proofs apply | comparison | those of the UART proofs | as UART | as UART |
-| `i2c_master` (not in CI) | every command against the I2C pin rules, including ACK, NACK, clock stretching and minimum clock times, for any behaviour of the bus | proved, depth 4 | reset first | yes | 3 (2 more with `FULL=1`) |
+| `i2c_master` | every command against the I2C pin rules, including ACK, NACK, clock stretching and minimum clock times, for any behaviour of the bus | proved, depth 4 | reset first | yes | 5 |
 | `usb_ls_token_tx` | line levels equal `sw/model/usb_token.py` | **bounded**: six tokens, every cycle a tick | the host offers the four bytes in order | n/a | 1 |
 
 The receive proofs say what is delivered for whatever arrives. They do **not** say the sample points sit inside each bit
@@ -82,29 +88,40 @@ of a real waveform; that is tested only.
 
 ## 4. Simulation
 
-**Directed tests** (`test/test.py`, 42 tests, in CI; none for the detector or the pulse-width timer): each protocol against a Python model of the other side, the host
-interface, FIFO overflow flag from reset, interrupt level, two engines watching each other, clock skew for USB, error
-frames. No model is of a real device.
+**Directed tests** (`test/test.py`, 45 tests, and `test/test_detect.py`, 2, in CI): each protocol against a Python model
+of the other side, the host interface, FIFO overflow flag from reset, interrupt level, two engines watching each other,
+clock skew for USB, error frames. The two detector tests go through the chip's pins only: a UART and a made-up protocol
+are found, reported on `P5`, and `P12` is pulled only when the safeguards hold. They are skipped on the gate netlist. No
+model is of a real device.
 
-**Random tests** (`test/run_random.py`, `test/test_random.py`; **not run by CI**): the whole chip against a
+**Random tests** (`test/run_random.py`, `test/test_random.py`; in CI, `coverage.yaml`): the whole chip against a
 cycle-accurate Python model (`test/chip_model.py`), every output pin on every clock, with random tables, data, timing
 and SPI host traffic, and each shipped program. It prints a functional coverage report. `test/mutate_random.py` breaks
 single lines of the RTL and expects the random test to notice each. The model was written from the RTL, so this finds
-disagreement between two descriptions, not a wrong intention. The model has neither the detector nor the pulse timer.
+disagreement between two descriptions, not a wrong intention. The model includes the pulse timer, **not the detector**.
+
+**It currently fails as shipped.** Run on the tree at `b65a205`, `test/run_random.py` passed 40 of its 74 sessions. The
+random stimulus also moves `P4`, which starts the detector at reset, and the model knows nothing of that. With `P4` held
+low (a change made for this measurement only, not in the repository) 73 of 74 passed and all 221 functional coverage bins
+were hit. The remaining one (seed 22) reads an unknown value on `MISO`; a likely cause, not confirmed, is a detector report
+register that has no reset value. So the CI job that runs this test should be expected to fail until the stimulus or the
+model is changed.
 
 **Coverage** (`test/coverage_icarus.py`, random and directed sessions): every line and branch of the `always` blocks in
 `src/` and 7274 of 7284 bits toggled both ways. **Measured before the pulse timer and the detector were merged**, so it
-says nothing about them. Conditional operators are not measured. The Verilator job (`coverage.yaml`) has no result here.
+says nothing about them. The script has since been extended to conditional operators and register arrays; no new figures
+are recorded here. No result of the Verilator job (`coverage.yaml`) is recorded here.
 
 **Host software** (`sw/tests/`, in CI): compiler and upload images, the MicroPython library and web page against a fake
 chip. Never on a board. `test_bringup.py` runs the demos of [bringup.md](bringup.md) on the whole-chip model; it is skipped
 unless `BRINGUP=1`, so CI does not run it.
 
 **Protocol auto-detection.** The Python model is tested with synthetic waveforms; accuracy numbers are in
-[autodetect.md](autodetect.md), section 7a. The RTL is in the chip (section 11 there) and is reported as co-simulated with
-the model, but **no test of the detector RTL is in the repository**, so nothing here repeats that.
+[autodetect.md](autodetect.md), section 7a. The RTL is in the chip (section 11 there). The only tests of
+it here are the two in `test_detect.py`; the co-simulation with the model that section 11's history reports is not in the
+repository.
 
-**Pulse-width timer.** Inside the `engine` proof; no shipped program uses it and no test drives it on the whole chip.
+**Pulse-width timer.** Inside the `engine` proof. `servo_rx`, `nec_rx` and `dht_rx` use it, each with a proof and a test.
 
 **Programs without a behavioural test** in `test/test.py`: `i2c_master_arb`, `i2c_master_write1`, `usb_ls_token_tx`
 (formal jobs only, apart from the random test).
@@ -127,7 +144,8 @@ sender 3 % off. It found that **random bits on a standard grid were believed**: 
 them as a known UART, because 8 good frames in a row happen by chance. The model now asks for **12**: for that traffic the
 guesses fell to 3.1 % and wrong-known to 0.3 %. The first set lost 0.9 points of "right" to "unknown".
 
-**The RTL still asks for 8** (`FRAMES_NEEDED` in `src/detect_measure.v`), so these numbers are the model's, not the chip's.
+The RTL asks for 12 as well (`FRAMES_NEEDED` in `src/detect_measure.v`). The numbers are still the model's: the
+RTL has not been run on these waveforms.
 
 What is left: a quadrature encoder is read as a clocked bus about 15 % of the time (flagged as a guess); 8E1, two-stop-bit
 and spiky traffic sometimes gets a guess; most remaining wrong-known answers are a UART whose bit time was measured about
@@ -142,8 +160,8 @@ answers into "unknown". None of this says how a real wire behaves.
 | gds run #12, commit `b4e4820` (as reported from CI; not recorded elsewhere in the repository) | built; precheck and gate-level test passed; **60 MHz timing not yet read** |
 
 `b4e4820` is older than the byte FIFO fix, the pulse-width timer and the detector. **The design in `src/` now has not been
-hardened.** With the detector, Yosys counts 21,705 generic cells for the whole chip against 14,353 before; scaled from the
-last run that is about 59 % of the core against a placement target of 60 % ([autodetect.md](autodetect.md), section 11):
+hardened.** With the detector, Yosys counts 21,126 generic cells for the whole chip against 14,353 before; scaled from the
+last run that is about 57 % of the core against a placement target of 60 % ([autodetect.md](autodetect.md), section 11):
 an estimate, with little room left. No netlist equivalence check of the whole chip. No silicon, pad speed or jitter data.
 
 ## 6. Known defects and gaps
@@ -158,21 +176,24 @@ an estimate, with little room left. No netlist equivalence check of the whole ch
 **Holes in the proofs**
 
 * Earlier, the CAN proofs passed for a program that never sends or receives, and the `cover` statements of the `blocks`
-  jobs never ran. Commit `da28c9f` added CAN progress covers, block covers and deadlines, and `formal/vacuity.sh`. That
-  commit reports the CAN covers and `vacuity.sh` for `can_rx`, `can_tx` and `servo` as verified, and **the new block jobs
-  and mutants, the changed SPI cover and `vacuity.sh` for the other suites as not yet run to completion**.
-* A program mutant counts as rejected when its proof ends in FAIL **or UNKNOWN**. UNKNOWN means induction did not close,
-  which is weaker evidence than a counterexample; several of the shipped mutants end that way.
-* `uart_tx`, `spi_master_mode0` and `i2c_master_arb` have covers but no mutant run of their own in CI.
+  jobs never ran. CAN progress covers, block covers and deadlines, and `formal/vacuity.sh` were added.
+* In the later program proofs (those sharing `formal/progkit`, and `servo_rx`, `nec_rx`, `dht_rx`, `hc165`, `i2s_tx`) a
+  broken program counts as rejected only with a counterexample from reset. Some older jobs still accept UNKNOWN
+  (induction did not close), which is weaker evidence; the UART receive, SPI peripheral, CAN and USB receive mutants must
+  also fail on scripted traffic, except one USB mutant that behaves correctly on every well-formed packet.
+* `vacuity.sh` leaves out five suites (section 1). `uart_tx`, `spi_master_mode0` and `i2c_master_arb` have no mutant run
+  of their own in CI; `vacuity.sh` covers only the do-nothing case for them.
 
 **Not checked**
 
-* **The protocol detector apart from the transmit gate**: measuring, matching, the ROM, the loader, the byte mover, its
-  registers `0x28` to `0x2F` and its share of the pins. Nor whether the gate's inputs mean what their names say.
+* **The protocol detector apart from the transmit gate and two chip-level tests**: most of measuring, matching, the ROM,
+  the loader, the byte mover and registers `0x28` to `0x2F`. Nor whether the gate's inputs mean what their names say.
 * Table memory, tick generator, input synchronizers, `engine_block` and the top level as formal properties.
 * Two engines together: pins shared, one reading the other.
-* 17 of the 35 programs have no formal result at all, and one has only the bounded check.
+* 15 of the 38 programs have no formal result at all, and one has only the bounded check.
 * `explore/` holds checks of design variants. CI runs none of them, and they are not claims about `src/`.
+
+* The random whole-chip test does not pass as shipped (section 4).
 
 **Limits of the method**
 
@@ -189,3 +210,23 @@ python test/run_random.py              # random whole-chip test (Icarus only)
 python test/mutate_random.py           # does the random test notice a broken chip
 python -m unittest discover -s sw/tests
 ```
+
+## 8. Claims not re-checked
+
+These are stated in the documents but were not confirmed when this page was last written:
+
+| Claim | What it rests on |
+|-------|------------------|
+| The formal proofs pass on the current tree | earlier runs and commit messages; not all re-run since the last changes |
+| The 47 cocotb tests pass | not run for this page |
+| The CI workflows pass | no CI result is recorded in the repository |
+| Layout results: DRC, LVS, antenna, area, timing, precheck, gate-level test (section 5) | reports of CI runs on older commits |
+| About 57 % of the core for the present design | a scaled Yosys cell count, not a layout |
+| Coverage of every line and branch | a measurement of an older design |
+| The detector RTL agrees with the Python model | a co-simulation that is not in the repository |
+| `vacuity.sh` fails every suite it lists | the commit that added the progress checks had completed only some of the runs; later commit messages report the rest |
+| Anything about the board, MicroPython, real devices or silicon | never tried |
+| The competition's deadline and judging criteria | the organizers' announcement, not re-read |
+
+The detector accuracy numbers (section 4a) come from the scripts named there and can be repeated.
+

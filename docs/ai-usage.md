@@ -55,6 +55,6 @@ Kept because it says more about the method than the successes do.
 | The CI step meant to show that a broken program is rejected passes on any tool error | The same review. Fixed |
 | The design notes quoted an SPI clock of about 15 MHz; with that, register reads come back one bit late | The SPI slave proof. Documented |
 | New registers were added without updating the register-map proof, which now fails | Running the proofs again while writing the verification page. Fixed |
-| The detector believed 8 good frames enough, so random bits on a standard grid were often reported as a protocol, sometimes as a known one | A second round of random stress aimed at false confidence. Fixed in the model; the RTL must follow |
+| The detector believed 8 good frames enough, so random bits on a standard grid were often reported as a protocol, sometimes as a known one | A second round of random stress aimed at false confidence. Fixed in the model and the RTL |
 
 The byte FIFO fault is fixed, and the FIFOs now have proofs.

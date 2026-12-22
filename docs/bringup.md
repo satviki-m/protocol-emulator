@@ -26,8 +26,8 @@ The board's microcontroller uses `ui[0..2]` and `uo[0]` to talk to the chip over
 
 ### The protocol detector
 
-It is in the current RTL (`docs/autodetect.md`, section 11), but that has not been hardened, and apart from the transmit
-gate's proof nothing in the repository tests it.
+It is in the current RTL (`docs/autodetect.md`, section 11), but that has not been hardened. The repository checks it with
+a proof of the transmit gate and two chip-level tests (`test/test_detect.py`).
 
 * **Do not wire `P5` to `P8` to the unknown device.** While the detector is on, the chip drives them.
 * The unknown signal goes to `P11` (`uio[0]`) and, if it has a second wire, `P12` (`uio[1]`). Nothing else.
@@ -164,7 +164,7 @@ Read the warnings in section 1 first. Keep `ui[5]` low. Wire a 3.3 V UART adapte
 115200 8N1, open the page (`python sw/ui/app.py`), press **Find out**, and send a few sentences while it listens.
 
 Expect `KNOWN protocol (a stored signature matched): UART`, a bit rate near 115200, and then what you type coming out of
-`P5` (`uo[2]`) as a UART at 115200. It needs at least 8 good frames (the model now asks for 12); a single short word is not enough. A result that
+`P5` (`uo[2]`) as a UART at 115200. It needs at least 12 good frames; a single short word is not enough. A result that
 starts with `GUESS` was set up from timing alone. The detector keeps running: reset the board or write 0 to register
 `0x28` to stop it. **This demo has not been run anywhere**, not even in simulation from the repository.
 
