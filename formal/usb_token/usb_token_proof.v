@@ -3,13 +3,14 @@
 // the RTL or the program). The host offers the 4 bytes in order; every cycle is a tick.
 // Checked, for the given token: every bit time is exactly 8 ticks apart, the level after bit n equals the model's
 // level n (SYNC, PID, data, CRC5, stuff bits, NRZI), nothing extra is sent, and the line is back to idle (J) at the end.
-// This is a test on concrete vectors (bounded model check), not a proof for all tokens.
+// This is a test on concrete vectors (bounded model check), not a proof for all tokens. run.sh picks tokens that put a
+// stuff bit in every place one can fall. Every input is a constant, so the solver only has to run the design.
 `default_nettype none
 `include "table.vh"
 `include "vector.vh"
-module usb_token_proof (input wire clk, input wire rst_n);
+module usb_token_proof (input wire clk);
   reg first = 1'b1;  always @(posedge clk) first <= 1'b0;
-  always @* if (first) assume (!rst_n); else assume (rst_n);
+  wire rst_n = !first;                          // one cycle of reset
 
   reg [2:0] npop = 3'd0;
   wire [7:0] tx_data = HOST_BYTES[31 - 8*npop -: 8];

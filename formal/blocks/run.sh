@@ -1,6 +1,5 @@
 #!/bin/sh
 # Stream-block checks. Usage: ./run.sh [SBY_BIN]   Block RTL lives in ../../src.
-set -e
 cd "$(dirname "$0")"
 SBY=${1:-yowasp-sby}
 B=../../src
@@ -12,7 +11,9 @@ run() {  # name top params mode depth files...
     for f in "$@"; do echo "read_verilog -formal $(basename $f)"; done
     [ -n "$params" ] && echo "chparam $params $top"; echo "prep -top $top"; echo
     echo "[files]"; for f in "$@"; do echo "$f"; done; } > "$name.sby"
-  echo "== $name"; $SBY -f "$name.sby" | grep -E "DONE|Reached cover" || true
+  echo "== $name"; $SBY -f "$name.sby" > "$name.log" 2>&1; rc=$?
+  grep -E "DONE|Reached cover|Assert failed" "$name.log"
+  [ $rc = 0 ] || { echo "FAILED: $name"; exit 1; }
 }
 run stuff_can    stuff_proof "-set LIMIT 5 -set ONLY_ONES 0" prove 6 stuff_proof.v $B/stuff_tracker.v $B/bit_stuffer.v $B/bit_destuffer.v
 run stuff_usb    stuff_proof "-set LIMIT 6 -set ONLY_ONES 1" prove 6 stuff_proof.v $B/stuff_tracker.v $B/bit_stuffer.v $B/bit_destuffer.v

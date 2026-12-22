@@ -10,9 +10,10 @@ states, timed dwells, conditional arcs and two small counters) wired to a
 *toolkit of stream blocks* (line coder, bit-stuffer, edge resync, CRC, bus
 arbitration compare). Inventing a protocol means writing a state table, not
 Verilog. Because a program is a finite graph and the hardware is small and
-regular, **we can formally prove the chip correct for every possible table, and
-prove each shipped protocol correct against its spec**. Verification is the
-spine of this project, not a late phase.
+regular, **the goal is to formally prove the chip correct for every possible table,
+and each shipped protocol correct against its spec**. Verification is the
+spine of this project, not a late phase. What is proved, what is only bounded and
+what is only tested today is listed in [section 9.4](#94-what-is-proved-and-what-is-tested).
 
 > **Status: not yet manufactured.** The Verilog (`src/`), example programs (`programs/`), tests and host tools (`sw/`)
 > exist. To try the tools, start at [Using the chip from a host](#using-the-chip-from-a-host). The rest of this README
@@ -433,7 +434,15 @@ deselect" is not a problem.
 ## 9. Verification and formal proof plan
 
 Verification is organized in **three nested levels**, each with a different
-tool and a different kind of guarantee.
+tool and a different kind of guarantee. **Sections 9.1 to 9.3 and 9.5 are the
+plan; section 9.4 is what exists.** Every claim about results in this README
+carries one of three labels:
+
+* **proved**: unbounded (k-induction). Holds for runs of any length, for all
+  inputs the harness leaves free, under the assumptions written in it.
+* **bounded**: every input combination, but only up to a fixed depth or size.
+* **tested**: particular inputs only (simulation, a solver run on fixed vectors,
+  or a cover trace showing that something is reachable).
 
 ```mermaid
 flowchart TB
@@ -450,7 +459,8 @@ flowchart TB
 
 ### 9.1 Level 1: engine proofs (hold for every table)
 
-The table memory is an unconstrained input (`$anyseq`); the proof must hold for
+The table memory is an unconstrained constant (`anyconst`: the hardware only lets
+it change while the engine is in reset); the proof must hold for
 all possible contents and all pin/host input sequences within stated
 assumptions.
 
@@ -479,7 +489,7 @@ assumptions.
 
 ### 9.3 Level 3: program proofs (per protocol)
 
-Two layers, both run automatically by the compiler/CI:
+Two layers, planned to run automatically in the compiler and CI:
 
 1. **Graph checks (fast, Python):** every state is reachable; every arc target
    exists; each state has a default arc; no unreachable or dead states; no
@@ -488,7 +498,7 @@ Two layers, both run automatically by the compiler/CI:
 2. **Behavioural proofs on the real RTL (SymbiYosys):** the engine RTL is
    instantiated with the compiled table *fixed as constants*. The protocol's
    `.spec` monitor is compiled to assertions over the pins and FIFOs. We prove,
-   under documented environment assumptions, e.g.:
+   under documented environment assumptions. Target properties (status in 9.4):
 
 | Protocol | Example property |
 |----------|-----------------|
@@ -502,21 +512,72 @@ Two layers, both run automatically by the compiler/CI:
 Because the proof runs on the *actual RTL*, it covers the hardware that gets
 fabricated, not an abstraction of it.
 
-### 9.4 What is proven and what is tested
+### 9.4 What is proved and what is tested
 
-We publish an explicit **trust map** in the write-up:
+Labels as defined at the top of this section. The formal jobs live in `formal/`
+and run in CI (`.github/workflows/formal.yaml`); `test/` holds the cocotb suite.
+
+**Engine and blocks (any program table)**
+
+| Claim | Status | Where |
+|-------|--------|-------|
+| `engine_slice` matches a golden model: state, dwell, counters, pins, shift registers, transmit and receive paths, host handshakes, resync; any table, settings and inputs | **proved**, at 4 and 32 states (the chip has 32) | `formal/engine` |
+| The received byte, stuff error, CRC, bytes pushed and data-bit count match a reference receiver written from the protocol rules | **proved**, 4 states | `formal/rx_engine` |
+| Stuffing: no run longer than the limit on the wire, round trip returns the data, violations flagged; NRZI round trip | **proved** | `formal/blocks` |
+| A whole frame through `tx_pipeline` and `rx_pipeline` comes back with the same data and a good CRC (11-bit USB, 12-bit CAN) | **bounded**: all data, these lengths only | `formal/blocks` |
+| CRC-15/CAN, CRC-5/USB, CRC-16/USB give the published check values | **tested** | `formal/blocks` |
+
+The golden model was written inside this project from the word layout, with the
+RTL at hand. It is a second, simpler description of the engine, not an
+independent specification. One behaviour it records: reset applies state 0's pin
+actions but not its counter or block operation.
+
+Against the planned properties P1 to P10 (9.1), for `engine_slice` only: P1
+(reset), P2 (totality), P3 (dwell), P5 (pins change only on ticks), P7
+(counters) and P9 (golden model) are **proved** through the model above. P4
+(tick generator), P6 (FIFOs), P8 (host safety and synchronizers) and P10 (two
+engines and shared flags) are not proved; the cocotb suite exercises parts of
+them (**tested**). Table memory, host SPI, registers and the pin matrix are
+**tested** only.
+
+**Programs (the real engine with a fixed table)**
+
+| Program | Claim | Status |
+|---------|-------|--------|
+| `uart_tx` | Wire matches the 8N1 frame for every byte sequence and tick pattern | **proved** |
+| `spi_master_mode0` | Mode 0 framing, MOSI data, received byte equals sampled MISO | **proved** |
+| `i2c_master_write1` | Start, data, ACK/NACK, stop for every byte and target response inside the ACK slot; no clock stretching | **proved** |
+| `i2c_master_arb` | The same, plus release of the bus on lost arbitration | **proved** |
+| `uart_rx` | For any waveform: glitch rejection, sample instants, byte delivered (bit-reversed) only with a high stop bit, framing-error flag | **proved** |
+| `spi_peripheral_mode0` | Both directions against a mode 0 controller with SCK levels of 4 ticks or more and replies queued 8 ticks ahead; whole bytes only (no chip select) | **proved** |
+| `can_frame_tx` | Every bit from start of frame to the last CRC bit, stuff bits, arbitration, result byte | **proved** |
+| `can_frame_rx_var` | After which data bit each byte is delivered, for any waveform and length | **proved** |
+| `usb_ls_token_rx`, `usb_ls_token_rx_eop` | After which data bit each byte is delivered, its contents, the CRC-5 and stuff status, for any waveform; the `_eop` program reports status only after SE0 | **proved** |
+| `usb_ls_token_tx` | Line levels equal the Python model's for six tokens covering every place a stuff bit can fall | **tested** |
+| `can_frame_rx`, `flag_watch`, `can_error_frame`, `usb_ls_packet_tx`, `usb_ls_token_tx_eop`, `ws2812_tx` | Behaviour in the cocotb suite | **tested** |
+
+The receive proofs say what is delivered for whatever arrives. That the sampling
+points sit inside each bit of a real waveform, including a sender off by a few
+percent, is **tested** only. Known limit: `usb_ls_token_rx` does not look for the
+end of packet, takes the following SE0 as a new packet and delivers extra bytes;
+use `usb_ls_token_rx_eop`.
+
+**Vacuity and mutation checks.** UART, SPI and I2C have cover traces showing that
+whole frames are reachable. The engine, UART receive, SPI peripheral, CAN, USB receive and USB transmit jobs
+rebuild deliberately broken engines or programs on every run and fail if one
+passes; CI does the same for one broken I2C program. The other mutation results
+quoted in section 11 were run by hand once.
+
+**Outside formal**
 
 | Claim | Evidence |
 |-------|----------|
-| Engine correct for every table | Formal (P1-P10), plus equivalence to the golden model |
-| Each block matches its reference | Formal (Level 2) |
-| Each shipped protocol meets its spec | Formal (graph + RTL), plus cocotb against independent peer models |
-| Protocol works against a *real* peer device | Simulation of independent peer models (and hardware if available); *not* proven |
-| Silicon matches RTL | Netlist equivalence (Yosys `equiv`), gate-level simulation; *not* proven beyond the tools |
-| Timing at 60 MHz closes | STA from the Tiny Tapeout flow |
-| Pad speed/jitter | Assumed from Tiny Tapeout estimates; no silicon data |
+| Protocol works against a peer | **tested**: cocotb against Python models. No real device |
+| Silicon matches RTL | Only the gate-level test job of the Tiny Tapeout flow (**tested**, where that job passes). No netlist equivalence yet |
+| Timing at 60 MHz closes | STA from the Tiny Tapeout flow; not a claim of the proofs |
+| Pad speed and jitter | Assumed from Tiny Tapeout estimates; no silicon data |
 
-### 9.5 Simulation, coverage and process
+### 9.5 Simulation, coverage and process (plan)
 
 | Layer | Tool | What |
 |-------|------|------|
@@ -540,40 +601,41 @@ time; if they do not, the engine is simplified until they do.
 
 ## 10. Protocol coverage matrix and concurrency
 
-### Matrix (target state at submission)
+### Matrix (target; Proof and Sim columns show today's status, labels as in section 9)
 
 | Protocol | Tier | Blocks used | Engines | Pins | Proof | Sim vs independent peer |
 |----------|------|-------------|---------|------|-------|-------------------------|
-| UART (TX, RX) | Must | shifter, resync | 1 each | 1 each | planned | planned |
-| SPI controller (0-3) | Must | shifter | 1 | 3 + CS per device | planned | planned |
-| SPI target | Should | shifter, resync | 1 | 4 | planned | planned |
-| I2C controller | Must | shifter, resync, arb | 1 | 2 | planned | planned |
+| UART (TX, RX) | Must | shifter, resync | 1 each | 1 each | TX and RX proved | tested |
+| SPI controller (0-3) | Must | shifter | 1 | 3 + CS per device | mode 0 proved | mode 0 tested |
+| SPI target | Should | shifter, resync | 1 | 4 | mode 0 proved (no chip select) | mode 0 tested |
+| I2C controller | Must | shifter, resync, arb | 1 | 2 | write proved | tested |
 | I2C target | Should | shifter, resync | 1 | 2 | planned | planned |
-| CAN | Should | stuffer, CRC, resync, arb | 1 | 2 | planned | planned |
-| USB low-speed | Should | NRZI, stuffer, CRC, resync | 1 | 2 | planned | planned |
+| CAN | Should | stuffer, CRC, resync, arb | 1 | 2 | TX, variable RX proved | tested |
+| USB low-speed | Should | NRZI, stuffer, CRC, resync | 1 | 2 | token RX proved, TX tested | token tested |
 | 10BASE-T | Stretch | Manchester, CRC-32, resync | 2 | 4 | if time | if time |
 | 1-Wire, WS2812, PS/2, JTAG/SWD | Stretch | basic + CRC-8 / coder | 1 | 1-5 | if time | if time |
 | Invented demo protocol | Should | any | 1 | any | planned | planned |
 
 ### Programs added after the first set
 
-Each is a file in `programs/` with a cocotb test in `test/test.py`. None of them has a formal program proof yet.
+Each is a file in `programs/` with a cocotb test in `test/test.py` (**tested**). UART receive and the SPI peripheral also
+have a program proof (**proved**, section 9.4); the others have none.
 The details of the wiring and of the host bytes are in each file's header.
 
 **UART receive** (`uart_rx.sm`)
-* Supported: 8N1, 8 ticks per bit, back-to-back frames, sender about 3 % fast or slow, short start glitches ignored.
+* Supported (**tested**; the sampling instants and delivery are **proved**): 8N1, 8 ticks per bit, back-to-back frames, sender about 3 % fast or slow, short start glitches ignored.
   A bad stop bit drops the byte and pulls the `line` pin low until the next good start bit.
 * Not supported: parity, other word lengths, more than one sample per bit, an error report in the receive FIFO. Bytes
   arrive bit-reversed.
 
 **SPI peripheral** (`spi_peripheral_mode0.sm`)
-* Supported: mode 0, 8 bits MSB first, full duplex (reply bytes from the transmit FIFO, 0x00 when empty), SCK half
+* Supported (**proved**): mode 0, 8 bits MSB first, full duplex (reply bytes from the transmit FIFO, 0x00 when empty), SCK half
   period of 4 ticks or more.
 * Not supported: **chip select** (an engine has only two inputs, so bytes are framed by counting SCK pulses and MISO is
   never released), modes 1 to 3.
 
 **USB low-speed transmit** (`usb_ls_packet_tx.sm`, `usb_ls_token_tx_eop.sm`)
-* Supported: DATA packets with 0 to 8 bytes (CRC16, bit stuffing) and handshakes in one program; tokens (CRC5) in the
+* Supported (**tested**): DATA packets with 0 to 8 bytes (CRC16, bit stuffing) and handshakes in one program; tokens (CRC5) in the
   other; both end with SE0 SE0 J. CRC16 needs the engine's CRC registers set by the host.
 * Outputs are the D- level, an SE0 flag and a driver enable. Two differential pins need a transceiver with a force-SE0
   input or two gates: the chip cannot drive the complement of an NRZI line by itself.
@@ -581,14 +643,14 @@ The details of the wiring and of the host bytes are in each file's header.
   program means disabling the engine, so tokens and data packets are not available at the same time on one engine.
 
 **CAN error frames** (`can_error_frame.sm`)
-* Supported: reports a 6-bit dominant flag followed by an 8-bit recessive delimiter; sends an active error flag when
+* Supported (**tested**): reports a 6-bit dominant flag followed by an 8-bit recessive delimiter; sends an active error flag when
   the host writes a byte. Can share the bus with a receiver or transmitter on the other engine.
 * Not supported: raising a flag on a stuff, CRC, form or bit error (the programs have no condition for those, and the
   host is too slow to do it in time), error counters, error-passive and bus-off states. Overload frames look like error
   frames.
 
 **WS2812 LED strip** (`ws2812_tx.sm`)
-* Supported: 0.4 us / 0.8 us high pulses with a 1.2 us bit at 60 MHz, any number of bytes as long as the host keeps the
+* Supported (**tested**): 0.4 us / 0.8 us high pulses with a 1.2 us bit at 60 MHz, any number of bytes as long as the host keeps the
   transmit FIFO fed.
 * Not supported: timing of the latch gap (the host waits), RGBW-specific handling (it is just bytes), reading back.
 
@@ -678,54 +740,54 @@ where needed, the real Tiny Tapeout/LibreLane flow.
   which meets the first Phase 0 gate (empty 8x4 design through the full flow). Whole run: 1 h 21 min. `gds` took **57 min** for a 79-cell design at 8x4 (0.07 % utilization, ~95K fill
   cells), so the flow time is dominated by die size, not logic. Budget for iteration time and the 6 h CI limit
   (risk table). The `viewer` job fails only because GitHub Pages is not enabled for the repo.
-* **E9 (proof feasibility), control path: feasible.** An optimized engine stub is proved equivalent to a golden
-  model for *every* table (unbounded k-induction, z3) in 6 s / 11 s / 30 s / 99 s for 4 / 8 / 16 / 32 states.
-  Details, spec findings (invariants needed, table-stability precondition, self-arc semantics) in
-  [`experiments/E9-proof-feasibility.md`](experiments/E9-proof-feasibility.md). Stream blocks and program proofs
-  are still to be tested.
+* **E9 (proof feasibility), control path: feasible.** The experiment proved a stub engine equal to a golden model for
+  every table (**proved**, z3, 6 s / 11 s / 30 s / 99 s for 4 / 8 / 16 / 32 states); see
+  [`experiments/E9-proof-feasibility.md`](experiments/E9-proof-feasibility.md). The stubs were not the chip's engine, so
+  they have been removed from `formal/` and nothing in section 9.4 relies on them; `formal/engine` does the same job on
+  the real `engine_slice`.
 
-* **Level 3 slice: a UART TX program proof works on the real RTL.** `programs/uart_tx.sm` is compiled by
+* **Level 3 slice: a UART TX program proof works on the real RTL** (**proved**). `programs/uart_tx.sm` is compiled by
   `sw/compiler/smc.py` (with graph checks) and proved against a wire-level spec monitor for every byte sequence and tick
   pattern; mutation and cover checks confirm it is not vacuous. Frame-long properties need strengthening
   invariants tied to the monitor position; these are now **generated automatically** from the compiled table
   (`sw/compiler/invgen.py`). Branching, data-dependent programs (I2C, CAN) are the next open case.
   See the second half of [`experiments/E9-proof-feasibility.md`](experiments/E9-proof-feasibility.md).
-* **SPI master (mode 0) is proved too**, with the same generated-invariant flow and an independent pin-level
+* **SPI master (mode 0) is proved too** (**proved**), with the same generated-invariant flow and an independent pin-level
   monitor (MSB first, MOSI stable across every rising edge, the received byte equals the MISO values actually seen).
-  Nine mutants are all rejected. UART needs 4 states and SPI 6, so 32 states per engine is likely oversized (E1/E2).
-* **I2C master write (data-dependent control flow) is proved.** The invariant generator now forks on the ACK bit and
+  Nine mutants are all rejected (run by hand). UART needs 4 states and SPI 6, so 32 states per engine is likely oversized (E1/E2).
+* **I2C master write (data-dependent control flow) is proved** (**proved**). The invariant generator now forks on the ACK bit and
   emits per-path invariants tied to the monitor's own record of the sampled bit. Both paths are covered, twelve mutants
   are rejected, and mutation testing exposed a spec gap (a monitor must require that results are delivered, not only check
   them when they are). I2C needs 11 states / 40-bit words. See the I2C section of
   [`experiments/E9-proof-feasibility.md`](experiments/E9-proof-feasibility.md).
 * **First stream blocks for CAN and USB low-speed** (`src/`, plain readable Verilog, checks in `formal/blocks/`):
   bit stuffer/destuffer (one shared `stuff_tracker`; CAN limit 5 both values, USB limit 6 ones only), NRZI
-  encoder/decoder, bit-serial CRC. Proved by induction: the wire never carries a run longer than the limit, tx to rx
+  encoder/decoder, bit-serial CRC. **Proved** by induction: the wire never carries a run longer than the limit, tx to rx
   round trip returns exactly the data with no error, the destuffer flags a stuffing violation on exactly the right
-  steps, NRZI decode(encode(x)) = x. The CRC is only *tested* (BMC against the published check values for
+  steps, NRZI decode(encode(x)) = x. The CRC is only **tested** (BMC against the published check values for
   CRC-15/CAN, CRC-5/USB, CRC-16/USB), not proved. Seven block mutants are rejected. `tx_pipeline` / `rx_pipeline` chain
   CRC, stuffing and NRZI behind one small interface (the program sends a RAW / DATA / CRC / STUFF bit and branches on
-  `stuff_due`). Bounded exhaustive check (BMC, every data stream): an 11-bit USB frame with CRC-5 and a 12-bit CAN frame
+  `stuff_due`). **Bounded** exhaustive check (BMC, every data stream): an 11-bit USB frame with CRC-5 and a 12-bit CAN frame
   with CRC-15 come back as the same data, no stuffing error, good CRC residue. The pipeline is now wired into the
   engine as four block ops (`send_raw`, `send_data`, `send_crc`, `send_stuff`) plus a `stuff_due` condition; the host byte
   stream is continuous (the shifter refills itself from the host FIFO, so there are no gaps between bytes), and `c0 = N`
   now loads any value 0..15 (word width 41 to 45 bits: a cost to review in E1). **USB low-speed token transmitter**
-  (`programs/usb_ls_token_tx.sm`, 15 states) runs on the real engine RTL; a bounded model check compares its line levels
+  (`programs/usb_ls_token_tx.sm`, 15 states) runs on the real engine RTL; its line levels are compared
   bit-for-bit (SYNC, PID, address/endpoint, CRC-5, stuff bits, NRZI, 8-tick bit times) with an independent Python model
-  (`sw/model/usb_token.py`) for one token that needs a stuff bit (a second vector is generated by the same script but not yet confirmed). This is a test on concrete vectors, not an
-  all-data proof (the branch on `stuff_due` depends on the data, so the path-enumerating invariant generator does not
-  apply; an unbounded proof needs counter-based invariants, future work). Missing for USB: EOP (needs the second data pin).
+  (`sw/model/usb_token.py`) for six tokens (**tested**). This is not an all-data proof (the branch on `stuff_due`
+  depends on the data, so the path-enumerating invariant generator does not apply; an unbounded proof needs counter-based
+  invariants, future work). Missing on the transmit side: EOP.
   **Receive side** (engine ops `recv_raw`, `recv_data`, `rx_start`, `push_status`; conditions `in_low`, `in_high`): the input pin
   goes through NRZI decode, stuff-bit removal and a CRC check (`rx_pipeline`); in a receive state `c0--` counts only real data
   bits, and an optional per-engine resync re-aligns the sampling point on every input edge. Programs: `usb_ls_token_rx.sm`
-  (11 states), `can_frame_rx.sm` (fixed one-byte data frames, 15 states). Tested end to end in the cocotb suite against the
+  (11 states), `can_frame_rx.sm` (fixed one-byte data frames, 15 states). **Tested** end to end in the cocotb suite against the
   Python models `sw/model/usb_token.py` and `sw/model/can_frame.py` (stuffed frames, a 6 % fast sender, a corrupted CRC).
   **CAN transmit** (`programs/can_frame_tx.sm`, 21 states, so the chip now has 32 states per engine: 48-bit words, about
   11,000 generic cells in Yosys, up from 7,000: a cost to review in E1/E2): arbitration on SOF, ID and RTR (sent, then
   sampled; a mismatch releases the bus), CRC and stuff bits from the pipeline, then CRC delimiter, ACK slot (checked),
   ACK delimiter and EOF by pin actions, and a result code pushed to the host (0 acknowledged, 1 no ACK, 2 lost arbitration;
-  new block op `push_c0`). Tested in the cocotb suite on a wired-AND bus model against `can_frame.py`.
-  **Second counter, second input, flags, runtime CRC** (all in the cocotb suite): a second 4-bit counter `c1` (`c1 = N`,
+  new block op `push_c0`). **Tested** in the cocotb suite on a wired-AND bus model against `can_frame.py`.
+  **Second counter, second input, flags, runtime CRC** (all **tested** in the cocotb suite): a second 4-bit counter `c1` (`c1 = N`,
   `c1 = rx` to take a length just received, `c1 = sh` to take a length the host just sent, `c1--`, `c1++`, condition
   `c1_zero`) makes CAN data length variable: `can_frame_rx_var.sm` and `can_frame_tx.sm` handle 0..8 data bytes (the table
   word is now 51 bits, the host stages it in 7 bytes). A second input pin per engine (`PIN_IN2`, conditions `se0`,
@@ -736,15 +798,15 @@ where needed, the real Tiny Tapeout/LibreLane flow.
   any engine can run any of the bit-stuffed protocols. IRQ_LEVEL (0x21) sets how many received bytes raise the interrupt. A receive FIFO that fills up now sets a sticky overflow bit in
   FIFO_STATUS (the FIFOs are 8 bytes deep, so a host must read while a long frame arrives). The chip is about 13,000 generic
   cells in Yosys with two engines; four engines (`N` in `src/project.v`) would be about 26,000, so two is the default until
-  the hardening run says what fits. Stream-block proofs, UART/SPI/I2C proofs and the USB token check still pass with the
-  runtime CRC. **Receive path proved** (`formal/rx_engine`): for any program table, any settings and any input, the byte,
+  the hardening run says what fits. The `formal/` jobs pass with the runtime CRC. **Receive path** (**proved**, `formal/rx_engine`): for any program table, any settings and any input, the byte,
   stuff error, CRC, every byte pushed to the host and the data-bit count in `c0` match a reference receiver written from
-  the protocol rules (k-induction, 4-state table). **CAN receiver proved** (`formal/can_rx`): `can_frame_rx_var.sm` delivers bytes after data
+  the protocol rules (k-induction, 4-state table). **CAN receiver** (**proved**, `formal/can_rx`): `can_frame_rx_var.sm` delivers bytes after data
   bits 8, 16, 19 and every 8 up to 19 + 8*DLC, then takes 15 CRC bits and delivers the status, for any waveform, tick
-  pattern and DLC. **CAN transmitter proved**
-  (`formal/can_tx`): every bit from start of frame to the last CRC bit is the host's bytes, the right CRC-15 or a stuff bit sent
+  pattern and DLC. **CAN transmitter**
+  (**proved**, `formal/can_tx`): every bit from start of frame to the last CRC bit is the host's bytes, the right CRC-15 or a stuff bit sent
   exactly when due; the engine gives up arbitration only when the bus differs; the result byte matches what happened; for any
-  bytes, bus waveform, tick pattern and length. Not yet done: error frames, real area and timing from the hardening run.
+  bytes, bus waveform, tick pattern and length. **USB token receivers** (**proved**, `formal/usb_rx`) and **any-table engine proof** (**proved**, `formal/engine`):
+  see section 9.4. Not yet done: error frames, real area and timing from the hardening run.
 
 Optimization techniques to apply:
 
