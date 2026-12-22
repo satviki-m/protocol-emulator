@@ -1754,3 +1754,111 @@ async def test_manchester_rx(dut):
     assert await receive(dut, host, 1) == [3]
     await send([0x3C])
     assert await receive(dut, host, 2) == [0x3C, 8], "good again"
+
+
+class SwdTarget:
+    """An SWD target on SWCLK = uio[1], SWDIO: the host's drive (uio[0]) through a resistor, seen on uio[2]. It takes a bit
+    on each rising clock edge and changes its own output just after one."""
+
+    def __init__(self, dut):
+        self.dut, self.drive = dut, None            # None: not driving, the host's level is on the wire
+        self.registers = {(0, 0): 0x2BA01477}       # DP IDCODE
+        self.acks, self.ones, self.resets, self.seen = [], 0, 0, []
+
+    def bus(self):
+        return (int(self.dut.uio_out.value) & 1) if self.drive is None else self.drive
+
+    async def clock(self):
+        """Wait for a rising SWCLK edge; return the bit on the wire at that moment."""
+        while True:
+            last = int(self.dut.uio_out.value) >> 1 & 1
+            await RisingEdge(self.dut.clk)
+            bit = self.bus()
+            self.dut.uio_in.value = 0xFA | bit << 2 | int(self.dut.uio_out.value) & 1    # the pin itself loops back
+            if int(self.dut.uio_out.value) >> 1 & 1 and not last:
+                return bit
+
+    async def run(self):
+        while True:
+            bit = await self.clock()
+            if self.ones >= 50 and not bit:
+                self.resets += 1
+            self.ones = self.ones + 1 if bit else 0
+            if not bit or self.ones > 1 or not self.resets:
+                continue                                        # waiting for a start bit
+            request = [bit] + [await self.clock() for _ in range(7)]
+            _, apndp, rnw, a2, a3, parity, stop, park = request
+            if stop or not park or parity != (apndp + rnw + a2 + a3) % 2:
+                continue
+            key = (apndp, a2 << 2 | a3 << 3)
+            await self.clock()                                  # turnaround
+            ack = self.acks.pop(0) if self.acks else 1          # 1 OK, 2 WAIT, 4 FAULT (sent LSB first)
+            for i in range(3):
+                self.drive = ack >> i & 1
+                await self.clock()
+            if ack == 1 and rnw:
+                value = self.registers.get(key, 0)
+                for b in [value >> i & 1 for i in range(32)] + [bin(value).count("1") % 2]:
+                    self.drive = b
+                    await self.clock()
+            self.drive = None
+            await self.clock()                                  # turnaround
+            if ack == 1 and not rnw:
+                bits = [await self.clock() for _ in range(33)]
+                value = sum(b << i for i, b in enumerate(bits[:32]))
+                if bits[32] == bin(value).count("1") % 2:
+                    self.registers[key] = value
+            self.ones = 0
+
+
+@cocotb.test()
+async def test_swd_master(dut):
+    """Engine 0 resets a model SWD target, reads its IDCODE, writes and reads back a register, and sees a WAIT reply."""
+    host = await start(dut)
+    await host.load_program(0, "swd_master")
+    await host.write(SEL, 0)
+    for register, pin in ((PIN_LINE, 11), (PIN_SCK, 12), (PIN_IN, 13), (PIN_IN2, 11)):
+        await host.write(register, pin)
+    await host.write(PER_LO, 3)
+    target = SwdTarget(dut)
+    cocotb.start_soon(target.run())
+    await host.write(CTRL, CTRL_ENABLE)
+
+    async def write_bits(value, n):
+        for i in range(0, n, 8):
+            await send_all(dut, host, [min(8, n - i), value >> i & 0xFF])
+
+    async def read_bits(n):
+        value = 0
+        for i in range(0, n, 8):
+            count = min(8, n - i)
+            await send_all(dut, host, [0x80 | count])
+            byte = (await receive(dut, host, 1))[0]
+            value |= int(f"{byte & ((1 << count) - 1):0{count}b}"[::-1], 2) << i
+        return value
+
+    async def transfer(apndp, rnw, address, data=None):
+        a2, a3 = address >> 2 & 1, address >> 3 & 1
+        parity = (apndp + rnw + a2 + a3) % 2
+        await write_bits(0x81 | apndp << 1 | rnw << 2 | a2 << 3 | a3 << 4 | parity << 5, 8)
+        await read_bits(1)
+        ack = await read_bits(3)
+        if ack == 1 and rnw:
+            data, check = await read_bits(32), await read_bits(1)
+            assert check == bin(data).count("1") % 2, "read parity"
+        await read_bits(1)
+        if ack == 1 and not rnw:
+            await write_bits(data | (bin(data).count("1") % 2) << 32, 33)
+        await write_bits(0, 8)                                  # idle cycles
+        return ack, data
+
+    await write_bits((1 << 56) - 1, 56)                         # line reset
+    await write_bits(0, 8)
+    got = await transfer(0, 1, 0x0)
+    assert got == (1, 0x2BA01477), f"IDCODE {got} {target.resets} {target.ones}"
+    assert target.resets == 1
+    assert (await transfer(0, 0, 0x4, 0x50000F01))[0] == 1
+    assert await transfer(0, 1, 0x4) == (1, 0x50000F01)
+    target.acks = [2]
+    assert await transfer(1, 1, 0xC) == (2, None), "WAIT"
+    assert (await transfer(0, 1, 0x0))[1] == 0x2BA01477, "in step again after WAIT"

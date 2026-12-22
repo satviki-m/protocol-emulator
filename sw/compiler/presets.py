@@ -264,6 +264,33 @@ print("sent")
     "manchester_rx": _preset(
         "Receive Manchester code (DALI): data bytes, then 8 at the end of each frame.", {"pin_in": "signal"},
         _LISTEN, ticks=16, rate=1200),
+    "swd_master": _preset(
+        "Talk SWD to an ARM chip. SWDIO is driven through a 1 k resistor.",
+        {"pin_sck": "SWCLK", "pin_line": "SWDIO through a resistor", "pin_in": "SWDIO"},
+        """def write(value, n):                          # n bits, LSB first
+    for i in range(0, n, 8):
+        engine.send(bytes([min(8, n - i), value >> i & 0xFF]))
+
+def read(n):                                  # n bits of at most 8; the first one comes back on top
+    engine.send(bytes([0x80 | n]))
+    result = engine.read(1)
+    return sum((result[0] >> (n - 1 - i) & 1) << i for i in range(n)) if result else 0
+
+engine.start()
+write((1 << 56) - 1, 56)                      # line reset
+write(0xE79E, 16)                             # switch from JTAG to SWD
+write((1 << 56) - 1, 56)
+write(0, 8)
+write(0xA5, 8)                                # read the ID code register
+read(1)
+ack = read(3)
+value = 0
+for i in range(4):
+    value |= read(8) << (8 * i)
+read(1)                                       # parity
+read(1)                                       # turnaround
+print("acknowledge", ack, "ID code", hex(value))
+""", ticks=4, rate=1000000, same={"pin_in2": "pin_line"}, master=True),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),

@@ -792,6 +792,12 @@ transmit FIFO when it reports empty, with at most 8 bytes (the long WS2812 and D
   with another number of bits is marked. Receives DALI backward and forward frames.
 * Not supported: 10BASE-T (6 clocks per bit at 60 MHz is too fast for the engine), a separate frame-start marker.
 
+**SWD host** (`swd_master.sm`)
+* Supported (**tested** against a model target): any sequence of bit writes and reads up to the host's needs: line reset,
+  the switch from JTAG, DP and AP transfers. Needs one resistor between `line` and SWDIO.
+* Not supported: whole transfers in hardware (they need about 49 states, more than the 32 there are), so acknowledge,
+  parity and retries are host software and each piece costs an SPI round trip.
+
 ### How many peripherals at once
 
 The limit is **engines** (concurrent channels) and **pins**, not "devices":
