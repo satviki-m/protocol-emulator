@@ -1,0 +1,12 @@
+# Generic receiver for 9-bit frames such as I2C: 8 bits are delivered, the ninth clock (the acknowledge) is skipped.
+# Input 1 is data, input 2 is the clock. A change of data while the clock is high is a START or a STOP, and realigns it.
+program clocked_rx9
+  state IDLE  { dwell 0; on in2_low -> ARM;  else -> IDLE }
+  state ARM   { dwell 0; c0 = 8;  else -> WAIT }
+  state WAIT  { dwell 0; on in2_high -> BIT;  else -> WAIT }
+  state BIT   { dwell 0; sample; c0--;  on c0_zero -> PUSH;  on in_high -> HIGH1;  else -> HIGH0 }
+  state HIGH0 { dwell 0; on in2_low -> WAIT;  on in_high -> IDLE;  else -> HIGH0 }
+  state HIGH1 { dwell 0; on in2_low -> WAIT;  on in_low -> IDLE;  else -> HIGH1 }
+  state PUSH  { dwell 0; push;  else -> LAST }
+  state LAST  { dwell 0; on in2_low -> NINTH;  else -> LAST }
+  state NINTH { dwell 0; on in2_high -> IDLE;  else -> NINTH }
