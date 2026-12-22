@@ -117,3 +117,5 @@ jobs:
         run: sh formal/ps2_rx/run.sh sby
       - name: LIN transmitter program proof (and five mutants)
         run: sh formal/lin_tx/run.sh sby
+      - name: DMX512 transmitter program proof (and five mutants)
+        run: sh formal/dmx_tx/run.sh sby
