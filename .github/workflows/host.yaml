@@ -1,0 +1,17 @@
+# The PC tests of the host tools (sw/). They need only Python: no simulator, no board, no packages.
+name: host
+on: [push, workflow_dispatch]
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Setup python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Run tests
+        run: python -m unittest discover -s sw/tests -v
