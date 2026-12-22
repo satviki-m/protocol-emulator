@@ -1,0 +1,20 @@
+# SHIFT-REGISTER INPUT CHAIN (74HC165 and relatives): `line` is the load pin SH/LD (low = take the inputs), `sck` the
+# shift clock, input pin 1 the serial output Q of the nearest chip. One host byte = the number of chips (1..15): the
+# program loads all inputs once and returns that many bytes, the nearest chip first, input H in the top bit.
+# Each bit takes 4 ticks (tick period 2 or more). Tie CLK INH low.
+program hc165_rx
+  state IDLE  { dwell 0; pins line=1 sck=0;
+                on tx_nonempty -> PULL;  else -> IDLE }
+  state PULL  { dwell 0; pull;
+                else -> LOAD }
+  state LOAD  { dwell 3; pins line=0; c1 = sh;
+                else -> REL }
+  state REL   { dwell 3; pins line=1; c0 = 8;
+                else -> SMP }
+  # sample just before the rising edge that moves the chain on
+  state SMP   { dwell 1; pins sck=0; sample; c0--;
+                else -> CLK }
+  state CLK   { dwell 1; pins sck=1;
+                on c0_zero -> PUSH;  else -> SMP }
+  state PUSH  { dwell 0; push; c1--; c0 = 8;
+                on c1_zero -> IDLE;  else -> SMP }

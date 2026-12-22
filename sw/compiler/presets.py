@@ -240,6 +240,13 @@ print("done")
 engine.send(bytes([2, 0x0F, 0xA5]))           # two bytes, then the latch
 print("sent")
 """, ticks=4, rate=1000000),
+    "hc165_rx": _preset(
+        "Read the inputs of a 74HC165 shift-register chain.",
+        {"pin_line": "load (SH/LD)", "pin_sck": "clock (CLK)", "pin_in": "serial out (QH)"},
+        """engine.start()
+engine.send(bytes([2]))                       # a chain of two chips
+print("inputs", list(engine.read(2)))
+""", ticks=4, rate=1000000),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),

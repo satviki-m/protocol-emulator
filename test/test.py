@@ -1615,3 +1615,36 @@ async def test_hc595_tx(dut):
     outputs = [v & 0xFF for v in latched]
     nibbles = [a >> 4 for a, b in zip(outputs, outputs[1:]) if a & 4 and not b & 4 and a & 1]
     assert bytes(nibbles[i] << 4 | nibbles[i + 1] for i in range(0, len(nibbles), 2)) == text, nibbles
+
+
+@cocotb.test()
+async def test_hc165_rx(dut):
+    """Engine 0 reads chains of one and three model 74HC165s: SH/LD = uio[0], CLK = uio[1], Q = uio[3]."""
+    host = await start(dut)
+    await host.load_program(0, "hc165_rx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)
+    await host.write(PIN_SCK, 12)
+    await host.write(PIN_IN, 14)
+    await host.write(PER_LO, 2)
+    inputs = [0, 0, 0]                              # the parallel inputs, nearest chip first
+
+    async def chain():
+        register, last = 0, 0
+        while True:
+            await RisingEdge(dut.clk)
+            pins = int(dut.uio_out.value)
+            if not pins & 1:                        # SH/LD low: take the inputs
+                register = inputs[0] << 16 | inputs[1] << 8 | inputs[2]
+            elif pins & 2 and not last & 2:
+                register = register << 1 & 0xFFFFFF
+            last = pins
+            dut.uio_in.value = 0xF7 | (register >> 23) << 3
+
+    cocotb.start_soon(chain())
+    await host.write(CTRL, CTRL_ENABLE)
+    for values, chips in (([0xA5, 0, 0], 1), ([0x81, 0x3C, 0x7E], 3), ([0x00, 0xFF, 0x01], 3)):
+        inputs[:] = values
+        await send_all(dut, host, [chips])
+        assert await receive(dut, host, chips) == values[:chips]
+        assert int(await host.read(FIFO_STATUS)) & 4
