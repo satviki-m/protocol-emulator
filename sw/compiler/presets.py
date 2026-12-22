@@ -247,6 +247,13 @@ print("sent")
 engine.send(bytes([2]))                       # a chain of two chips
 print("inputs", list(engine.read(2)))
 """, ticks=4, rate=1000000),
+    "sk6812_tx": _preset(
+        "Drive SK6812 LEDs. Needs a 60 MHz chip clock.", {"pin_line": "LED data in"},
+        """# two RGB LEDs, three bytes each in the order green, red, blue
+engine.send(bytes([0, 32, 0,  32, 0, 0]))       # queue BEFORE starting: a slow host would leave gaps that latch
+engine.start()
+print("sent")
+""", ticks=None, settings={"period": 1}),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),

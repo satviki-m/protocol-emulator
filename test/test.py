@@ -1648,3 +1648,22 @@ async def test_hc165_rx(dut):
         await send_all(dut, host, [chips])
         assert await receive(dut, host, chips) == values[:chips]
         assert int(await host.read(FIFO_STATUS)) & 4
+
+
+@cocotb.test()
+async def test_sk6812_tx(dut):
+    """Engine 0 drives an SK6812 strip: 0.3 us or 0.6 us high pulses in a 0.9 us bit."""
+    host = await start(dut)
+    await host.load_program(0, "sk6812_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)
+    data = [0x00, 0xFF, 0xA5, 0x80]
+    for byte in data:
+        await host.write(TX, byte)
+    capture = cocotb.start_soon(ws2812_pulses(dut, 8 * len(data)))
+    await host.write(CTRL, CTRL_ENABLE)
+    got = await capture
+    expected = []
+    for i, bit in enumerate((byte >> (7 - k)) & 1 for byte in data for k in range(8)):
+        expected += [36 if bit else 18, (18 if bit else 36) + (2 if i % 8 == 7 else 0)]
+    assert got == expected[:-1], got

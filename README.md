@@ -777,6 +777,10 @@ transmit FIFO when it reports empty, with at most 8 bytes (the long WS2812 and D
 * Supported (**tested**): 74HC165 chains of 1 to 15 chips, all inputs loaded together.
 * Not supported: reading on its own (the host asks each time); longer than 8 chips needs the host to read while it runs.
 
+**SK6812 LED strip** (`sk6812_tx.sm`)
+* Supported (**tested**): 0.3 us / 0.6 us high pulses, 0.9 us bit, RGB or RGBW.
+* Not supported: WS2811 at 400 kHz (needs its own dwell times; not written).
+
 ### How many peripherals at once
 
 The limit is **engines** (concurrent channels) and **pins**, not "devices":
