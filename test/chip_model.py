@@ -7,7 +7,11 @@
 # One call of `cycle(rst_n, ui_in, uio_in)` is one clock: it returns the pins as they are with these inputs, before the
 # rising edge, and then advances. The registers the hardware does not reset start at 0 (test/tb_vectors.v does the same).
 #
+# The protocol detector and its transmit gate are in detector_model.py.
+#
 # `coverage` collects functional coverage as the model runs: see `goals()` for what there is to hit.
+
+import detector_model
 
 N, AB, NS = 2, 5, 32
 AW = 4 + AB
@@ -31,6 +35,8 @@ REGISTERS = {
     0x1C: ("CRC_INIT_HI", "rw"), 0x1D: ("CRC_RES_LO", "rw"), 0x1E: ("CRC_RES_HI", "rw"),
     0x1F: ("CRC_INVERT", "rw"), 0x20: ("STUFF", "rw"), 0x21: ("IRQ_LEVEL", "rw"),
     0x22: ("PULSE_LONG", "rw"), 0x23: ("PULSE_TIMEOUT", "rw"), 0x24: ("MODE", "rw"),
+    0x28: ("AUTO", "rw"), 0x29: ("AUTO_ENTRY", "r"), 0x2A: ("AUTO_FEAT_LO", "r"), 0x2B: ("AUTO_FEAT_HI", "r"),
+    0x2C: ("AUTO_UNIT0", "r"), 0x2D: ("AUTO_UNIT1", "r"), 0x2E: ("AUTO_UNIT2", "r"), 0x2F: ("AUTO_FRAME", "r"),
 }
 
 
@@ -55,6 +61,11 @@ def goals():
     g["register write"] = [n for a, (n, m) in sorted(REGISTERS.items()) if "w" in m] + ["unmapped", "read-only"]
     g["register access, no engine selected"] = ["read", "write"]
     g["table write"] = ["accepted", "refused: engine enabled"]
+    g["detector state"] = ["off", "clear", "listen", "rates", "match", "choose", "load", "wait", "enable", "run"]
+    g["detector result"] = ["matched", "inferred", "nothing loadable"]
+    g["detector signature matched"] = ["I2C", "CAN", "UART", "SPI"]
+    g["detector events"] = ["host start", "host stop", "host takes over", "byte passed on", "calibration byte",
+                            "bytes lost", "frames confirmed", "gate open", "pad pulled low"]
     return g
 
 
@@ -398,11 +409,16 @@ class Chip:
         self.bit_count = self.in_shift = self.out_shift = 0
         self.is_write = self.load_pending = self.miso = 0
         self.addr = self.wdata = self.wr = self.rd = 0
+        self.auto = detector_model.Detector()
+        self.gate = detector_model.Gate()
+        self.auto_report = [0] * 8
 
     def read_register(self, a):
         ok = self.sel < N
         if a == 0x00:
             return 0x5E
+        if 0x28 <= a <= 0x2F:
+            return self.auto_report[a - 0x28]
         if a == 0x01:
             return sum((self.cfg[e].ctrl & 1 and self.engines[e].state != 0) << e for e in range(N))
         if a == 0x02:
@@ -465,10 +481,60 @@ class Chip:
         irq = int(any(c.irq and e.rx.level >= c.irq for c, e in zip(self.cfg, self.engines)))
         if irq:
             cov.hit("engine events", "irq raised")
-        out = (mid << 2 | irq << 1 | self.miso, uio_out, uio_oe)
+        # the protocol detector: status pins, and the only way out for the two observed pins while it is on
+        det, gate = self.auto, self.gate
+        enable_pin = ui_in >> 5 & 1
+        busy, active = det.bus_busy, det.active
+        allowed = gate.allowed(det, enable_pin)
+        request = uio_oe & ~uio_out & 3
+        pads_out, pads_oe = uio_out & 3, uio_oe & 3
+        if active:
+            pads_out, pads_oe = 0, request & det.tx_pads() & (3 if allowed else 0)
+        uio_out, uio_oe = uio_out & 0xFC | pads_out, uio_oe & 0xFC | pads_oe
+        uo_mid = mid
+        if active:
+            uo_mid = mid & ~0b1110 | (det.lost << 3 | int(bool(det.known and det.loaded)) << 2 | det.loaded << 1)
+        out = (uo_mid << 2 | irq << 1 | self.miso, uio_out, uio_oe)
 
         # ---- host SPI and register bus, values during this cycle ----
-        wr, rd, a, d = self.wr, self.rd, self.addr, self.wdata
+        spi_wr, spi_rd, spi_a, spi_d = self.wr, self.rd, self.addr, self.wdata
+        self.auto_report = det.report(allowed)
+        auto_wr, auto_a, auto_d = det.bus()
+        wr, a, d = (auto_wr, auto_a, auto_d) if busy else (spi_wr, spi_a, spi_d)
+        rd = spi_rd and not busy
+        auto_write = rst_n and spi_wr and spi_a == 0x28
+        takes_over = spi_wr and spi_a in (0x03, 0x0D)
+        e0, e1 = self.engines
+        rx_empty, rx_overflow, rx_head, tx_full = e0.rx.empty, e0.rx.overflow, e0.rx.head, e1.tx.full
+        move, take, move_byte = det.bridge(rx_empty, rx_head, tx_full)
+        if rst_n:
+            state = ("boot", "off", "clear", "listen", "rates", "match", "choose", "load", "wait", "enable", "run")
+            if det.state:
+                cov.hit("detector state", state[det.state])
+            if det.state == detector_model.S_CHOOSE:
+                cov.hit("detector result", "matched" if det.known else "inferred")
+                if det.known:
+                    name = detector_model.ref.SIGNATURES[det.entry]["name"]
+                    name = "SPI" if name.startswith("SPI") else name
+                    if name in ("I2C", "CAN", "UART", "SPI"):
+                        cov.hit("detector signature matched", name)
+            for hit, event in ((auto_write and spi_d & 1, "host start"), (auto_write and not spi_d & 1, "host stop"),
+                               (takes_over and det.loaded, "host takes over"), (move, "byte passed on"),
+                               (take, "calibration byte"), (det.lost, "bytes lost"),
+                               (det.confirmed, "frames confirmed"), (allowed, "gate open"),
+                               (active and pads_oe, "pad pulled low")):
+                if hit:
+                    cov.hit("detector events", event)
+        ready = det.ready(request)
+        gate.step(rst_n, det, enable_pin, ready)
+        was_choose, was_state = det.state == detector_model.S_CHOOSE, det.state
+        det.step(rst_n, (uio_in & 1, uio_in >> 1 & 1, ui_in >> 7 & 1, ui_in >> 6 & 1),
+                 host_start=auto_write and spi_d & 1, host_stop=auto_write and not spi_d & 1, takes_over=takes_over,
+                 rx_empty=rx_empty, rx_overflow=rx_overflow, rx_head=rx_head, tx_full=tx_full,
+                 tx_request=request, tx_driving=pads_oe if active else 0)
+        if rst_n and was_choose and det.state == detector_model.S_CLEAR:
+            cov.hit("detector result", "nothing loadable")
+
         ok = self.sel < N
         rdata = self.read_register(a)
         name = REGISTERS.get(a)
@@ -489,8 +555,10 @@ class Chip:
             e.step(rst_n, c, inputs[2 * i], inputs[2 * i + 1],
                    tbl_we=wr and mine and a == 0x0D and not c.ctrl & 1, waddr=self.tbl_state,
                    wdata=self.staging & ((1 << W) - 1),
-                   tx_push=wr and mine and a == 0x12, tx_byte=d,
-                   rx_pop=rd and mine and a == 0x13, clear=wr and mine and a == 0x15)
+                   tx_push=(wr and mine and a == 0x12) or (i == 1 and move),
+                   tx_byte=move_byte if i == 1 and move else d,
+                   rx_pop=(rd and mine and a == 0x13) or (i == 0 and (move or take)),
+                   clear=wr and mine and a == 0x15)
 
         # ---- registers ----
         if not rst_n:

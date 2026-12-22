@@ -12,6 +12,8 @@ import random
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sw", "compiler"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sw", "model"))
+import can_frame  # noqa: E402
 import smc  # noqa: E402
 
 from chip_model import AB, AW, NS, W, REGISTERS  # noqa: E402
@@ -55,6 +57,7 @@ class Stimulus:
         self.rst = 0
         self.sck, self.csn, self.mosi = 0, 1, 0
         self.pins = self.rng.getrandbits(13)          # P0..P4 and uio[0..7]
+        self.bus = None                               # traffic for uio[0] and uio[1]: one (a, b) per clock
         self.activity = 0.05                          # chance per clock that a protocol pin changes
         self.enabled = [0, 0]
         self.ctrl = [0, 0]
@@ -66,7 +69,10 @@ class Stimulus:
             if self.rng.random() < self.activity:
                 for _ in range(self.rng.choice([1, 1, 1, 2, 4])):
                     self.pins ^= 1 << self.rng.randrange(13)
-            ui = self.sck | self.csn << 1 | self.mosi << 2 | (self.pins & 15) << 3
+            if self.bus:
+                a, b = next(self.bus)
+                self.pins = self.pins & ~(3 << 5) | a << 5 | b << 6
+            ui = self.sck | self.csn << 1 | self.mosi << 2 | (self.pins & 31) << 3
             self.cycles.append((self.rst, ui, self.pins >> 5))
 
     def reset(self, n=4):
@@ -164,7 +170,7 @@ class Stimulus:
         if kind == "read":
             self.read(rng.choice(list(REGISTERS) + [rng.randrange(128)]))
         elif kind == "write":
-            addr = rng.choice([a for a in REGISTERS if a not in (0x02, 0x03, 0x0D, 0x15)] + [rng.choice([a for a in range(0x25, 128) if not 0x28 <= a <= 0x2F])])
+            addr = rng.choice([a for a in REGISTERS if a not in (0x02, 0x03, 0x0D, 0x15)] + [rng.randrange(0x25, 128)])
             if addr == 0x18:
                 self.write(addr, rng.randrange(1, 17))
             else:
@@ -212,6 +218,122 @@ def edge_words():
     return smc.encode(order, states, AB)[1]
 
 
+def noise(rng):
+    """A second wire nobody uses: irregular pulses, so that it is not taken for a clock."""
+    level = 1
+    while True:
+        level ^= 1
+        for _ in range(rng.choice([17, 40, 90, 230]) + rng.randrange(30)):
+            yield level
+
+
+def traffic(kind, rng):
+    """What the protocol detector listens to: (P11, P12), one pair per clock, for ever."""
+    def hold(n, a, b):
+        for _ in range(n):
+            yield a, b
+
+    half = rng.choice([8, 10, 13, 20])
+    if kind == "spi":                                       # data on one wire, clock on the other, any mode
+        idle, swap, late = rng.randrange(2), rng.randrange(2), rng.randrange(2)
+        a = 1
+        while True:
+            for _ in range(rng.randrange(1, 4) * 8):
+                new = rng.randrange(2)
+                for level, data in ((idle, a if late else new), (1 - idle, new)):
+                    for x, y in hold(half, data, level):
+                        yield (y, x) if swap else (x, y)
+                a = new
+            for x, y in hold(half * rng.choice([6, 12]), a, idle):
+                yield (y, x) if swap else (x, y)
+    elif kind == "i2c":                                     # SDA on P11, SCL on P12
+        while True:
+            yield from hold(half * 12, 1, 1)
+            yield from hold(half, 0, 1)                     # START
+            sda = 0
+            for _ in range(rng.randrange(1, 4) * 9):
+                yield from hold(half // 2, sda, 0)
+                sda = rng.randrange(2)
+                yield from hold(half - half // 2, sda, 0)
+                yield from hold(half, sda, 1)
+            yield from hold(half // 2, sda, 0)
+            yield from hold(half - half // 2, 0, 0)
+            yield from hold(half, 0, 1)                     # STOP
+    else:                                                   # one asynchronous wire, the other one noise
+        other = noise(rng)
+        bit = {"can": 120, "uartfast": 60}.get(kind, 64)   # 60: no tick period comes within 3 %
+        while True:
+            if kind in ("uart", "uart7", "uartfast"):
+                data = 7 if kind == "uart7" else 8
+                word = rng.getrandbits(data)
+                levels = [0] + [word >> i & 1 for i in range(data)] + [1] * rng.choice([1, 1, 2, 3, 14])
+            elif kind == "can":
+                levels = can_frame.frame(rng.getrandbits(11), [rng.getrandbits(8) for _ in range(rng.randrange(3))])[1]
+                levels = levels + [1, 0] + [1] * rng.choice([11, 14, 25])
+            else:                                           # "junk": pulses of no particular length
+                levels = [rng.randrange(2)]
+                bit = rng.randrange(5, 200)
+            for level in levels:
+                for _ in range(bit):
+                    yield level, next(other)
+
+
+# (what is on the bus, seed, clocks) of the detector sessions of the random tests
+DETECTOR_SESSIONS = [("spi", 800, 80000), ("i2c", 811, 80000), ("uart", 812, 100000), ("can", 803, 200000),
+                     ("uart7", 804, 100000), ("uartfast", 805, 80000), ("junk", 806, 60000)]
+
+
+def puller_words():
+    """Pull the line and let go of it, over and over."""
+    text = """
+      state REL  { dwell 31; pins line=1; else -> PULL }
+      state PULL { dwell 31; pins line=0; else -> REL }
+    """
+    order, states = smc.parse(text)
+    return smc.encode(order, states, AB)[1]
+
+
+def detector_session(s, kind, cycles):
+    """The protocol detector: started by P4 or by the host, fed `kind` traffic, then asked to let an engine pull."""
+    rng = s.rng
+    s.activity = 0.0
+    s.bus = traffic(kind, rng)
+    pin_start = rng.random() < 0.8
+    s.pins = s.pins & ~0b11100 | pin_start << 4 | (rng.random() < 0.3) << 3          # P4 start, P3 calibrate, P2 low
+    s.reset()
+    if not pin_start:
+        s.write(0x28, 1)
+    start = len(s.cycles)
+    armed = False
+    while len(s.cycles) < start + cycles:
+        done = len(s.cycles) - start
+        if not armed and done > cycles * 0.6:
+            armed = True
+            s.pins |= 1 << 2                                # P2: transmit enable
+            for engine, pad in enumerate(rng.choice([(11, 12), (12, 11)])):       # one engine on each pad
+                s.select(engine)
+                s.control(0)
+                s.load(engine, puller_words())
+                s.write(0x04, rng.choice([1, 3, 8]))
+                s.write(0x05, 0)
+                s.write(0x0E, pad)
+                s.control(1 | 8)                            # open drain
+        action = rng.random()
+        if action < 0.25:
+            s.read(rng.randrange(0x28, 0x30))
+        elif action < 0.27:
+            s.read(rng.choice([0x01, 0x14]))
+        elif action < 0.275:
+            s.pins ^= 1 << 2
+        elif action < 0.278:
+            s.write(0x28, rng.choice([1, 1, 0]))
+        elif action < 0.28:
+            s.reset(rng.randrange(1, 6))
+        else:
+            s.idle(rng.randrange(100, 900))
+    return s.cycles
+
+
 def stream_words():
     """A loopback program: take a byte from the transmit FIFO when there is one, hand it straight back to the host."""
     text = """
@@ -230,6 +352,8 @@ def session(seed, cycles=30000, program=None):
     s = Stimulus(seed)
     rng = s.rng
     s.half = rng.choice([3, 3, 3, 4, 5, 8])
+    if program and program.startswith("detect-"):
+        return detector_session(s, program[len("detect-"):], cycles)
     s.reset()
     if program == "extremes":
         for engine in (0, 1):

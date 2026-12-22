@@ -328,6 +328,7 @@ def main():
            [(700, "extremes"), (701, "edges")] + \
            [(1000 + i, p) for i, p in enumerate(stimulus.shipped_programs())]
     cycles = [c for s, p in jobs for c in stimulus.session(s, args.cycles, p)]
+    cycles += [c for kind, seed, n in stimulus.DETECTOR_SESSIONS for c in stimulus.session(seed, n, f"detect-{kind}")]
     captured = []
     real_run = subprocess.run
 

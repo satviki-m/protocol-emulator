@@ -19,9 +19,11 @@ async def test_random_against_model(dut):
     model = chip_model.Chip(fifo_bug=os.environ.get("ALLOW_FIFO_BUG") == "1")
     jobs = [(f"random{s}", s, None) for s in range(seeds)] + [("stream0", 500, "stream"), ("extremes", 700, "extremes"), ("edges", 701, "edges")] + \
            [(p, 1000 + i, p) for i, p in enumerate(stimulus.shipped_programs())]
+    jobs += [(f"detect_{kind}", seed, f"detect-{kind}") for kind, seed, n in stimulus.DETECTOR_SESSIONS]
+    length = {f"detect_{kind}": n for kind, seed, n in stimulus.DETECTOR_SESSIONS}
     dut.ena.value = 1
     for name, seed, program in jobs:            # every session starts with a reset; what is not reset carries over
-        for i, (rst_n, ui_in, uio_in) in enumerate(stimulus.session(seed, cycles, program)):
+        for i, (rst_n, ui_in, uio_in) in enumerate(stimulus.session(seed, length.get(name, cycles), program)):
             dut.clk.value = 0
             dut.rst_n.value = rst_n
             dut.ui_in.value = ui_in

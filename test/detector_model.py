@@ -1,0 +1,647 @@
+# Cycle-accurate model of the protocol detector (src/detect_measure.v, src/autodetect.v, src/tx_gate.v), for the chip
+# scoreboard (chip_model.py). Written with the RTL at hand, register for register, so agreement shows that the two
+# descriptions match, not that the intention is right. Signatures, bit rates and the loaded programs come from the
+# sources the ROM is generated from (sw/model/autodetect.py, the .sm files).
+#
+# Every `step` reads the registers as they were before the clock edge and then updates them.
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sw", "model"))
+import autodetect as ref  # noqa: E402
+
+SAT = 0xFFFFF
+CLOCK = 60000000
+PROGRAMS = ("clocked_rx", "clocked_rx9", "can_frame_rx_var", "uart_rx", "uart_tx")     # program numbers 1..5
+P_NONE, P_CLOCKED, P_CLOCKED9, P_CAN, P_UART_RX, P_UART_TX = range(6)
+
+ROM = {}                                        # (program, state) -> 56-bit word
+for number, name in enumerate(PROGRAMS, 1):
+    order, states = ref.rom_states(name)
+    for i, word in enumerate(ref.smc.encode(order, states, 5)[1]):
+        ROM[number, i] = word
+    if name == "uart_rx":
+        UART_WAIT = order.index("WAIT")
+SIGNATURES = [(s["mask"], s["value"], PROGRAMS.index(s["program"]) + 1 if s["program"] else 0)
+              for s in ref.SIGNATURES]
+AT = {s["name"]: i for i, s in enumerate(ref.SIGNATURES)}
+RATES = [((97 * CLOCK + 100 * r - 1) // (100 * r), (103 * CLOCK) // (100 * r), can)
+         for rates, can in ((ref.UART_BAUDS, False), (ref.CAN_RATES, True)) for r in rates]
+
+
+def inc(v, limit):
+    return v if v >= limit else v + 1
+
+
+class Pin:
+    def __init__(self):
+        self.level = self.idle = self.gapped = self.not8 = self.not9 = self.pending = 0
+        self.width = self.shortest = self.edges = self.stretched = self.ch_high = self.ch_low = 0
+        self.burst = self.burst18 = 0
+
+
+class Frame:
+    def __init__(self):
+        self.running = self.bits = self.streak = 0
+
+
+class Measure:
+    """detect_measure.v. The registers start at 0, as test/tb_vectors.v sets the ones reset does not touch."""
+
+    def __init__(self):
+        self.pins = [Pin(), Pin()]
+        self.lows_seen = self.lead = self.release_ok = 0
+        self.unit = self.sub = self.units = self.measured = self.off_grid = 0
+        self.max_low = self.max_high = self.burst_run = self.burst_units = 0
+        self.ones_total = self.ones = self.can_shape = 0
+        self.line_idle = self.best = self.best_index = 0
+        self.frames = [Frame() for _ in range(6)]
+        self.count = self.bad = 0
+
+    # ---- outputs that depend on registers only ----
+    def clock_choice(self):
+        p, q = self.pins
+        c0 = p.edges >= 16 and p.stretched != 3 and q.edges >= 2
+        c1 = q.edges >= 16 and q.stretched != 3 and p.edges >= 2
+        return int(c0 or c1), int(c1 and (not c0 or q.edges > p.edges))
+
+    def silent(self):
+        return self.pins[0].width == SAT and self.pins[1].width == SAT
+
+    def decide(self):
+        total = self.pins[0].edges + self.pins[1].edges
+        return total >= 500 or (self.silent() and total >= 8)
+
+    def frame_length(self):
+        return self.best_index + 7 if self.best >= 12 else 0
+
+    def on_grid(self):
+        return int(self.measured >= 8 and self.off_grid <= self.measured >> 5)
+
+    def line_coded(self):
+        return int(self.measured >= 32 and (self.max_low if self.line_idle else self.max_high) <= 2)
+
+    def step(self, clear, run, watch_start, watch, judge, kind, watch_frame, a, b):
+        decide = self.decide()
+        listen = run and not decide
+        step = listen or watch
+        judging = listen or (watch and judge)
+        old = [vars(p).copy() for p in self.pins]
+        in_ = (a, b)
+        chg = [in_[i] ^ old[i]["level"] for i in (0, 1)]
+        long_pulse = [old[i]["width"] >= old[i]["shortest"] * 4 for i in (0, 1)]
+        much_shorter = [old[i]["width"] < old[i]["shortest"] - (old[i]["shortest"] >> 2) for i in (0, 1)]
+        clocked, clock_is_b = self.clock_choice()
+
+        # ---- the unit of input A and the pulses counted in it ----
+        level0, edges0, wa = old[0]["level"], old[0]["edges"], old[0]["width"]
+        unit_r, sub, units = self.unit, self.sub, self.units
+        edge_a_now = step and chg[0]
+        pulse_a = listen and chg[0] and edges0 != 0
+        learn = pulse_a and edges0 <= 12
+        restart = pulse_a and not learn and wa < unit_r - (unit_r >> 2)
+        measure = pulse_a and not learn and not restart
+        to_next = (unit_r - sub) & SAT
+        half_up = sub >= to_next
+        rounded = units + int(half_up)
+        remainder = to_next if half_up else sub
+        pause = rounded >= 11
+        single = rounded == 1 and remainder <= unit_r >> 2
+        refine = measure and single and self.ones == 7
+        refined = ((self.ones_total + wa + 4) & 0x7FFFFF) >> 3
+        unit_meas = refined if refine else unit_r
+        off = not pause and rounded <= 15 and remainder > unit_meas >> 2
+        run_len = 15 if rounded > 15 else rounded
+        bu_sum = self.burst_units + rounded
+        unit1 = wa if (learn and wa < unit_r) or restart else unit_meas
+        sub1 = 0 if edge_a_now else sub
+        units1 = 0 if edge_a_now else units
+        counting = unit1 != SAT
+        sub_inc = (sub1 + 1) & SAT
+        unit_done = sub_inc == unit1
+        sub2 = sub1 if not counting else 0 if unit_done else sub_inc
+        units2 = units1 + 1 if counting and unit_done and units1 != 63 else units1
+        stuffed = self.burst_units >= 30 and self.burst_run <= 5
+
+        line_idle = self.line_idle
+        strobe = counting and step and sub2 == unit1 >> 1
+        flip = measure and pause and level0 != line_idle
+        idle_now = level0 if flip else line_idle
+        forget = clear or restart or flip or watch_start
+        frames = [(f.running, f.bits, f.streak) for f in self.frames]
+        at_end = [bool(frames[f][0] and judging and strobe and frames[f][1] == f + 6) for f in range(6)]
+        stop_good = level0 == line_idle
+
+        w_off = rounded == 0 or (not pause and remainder > unit_r >> 2)
+        edge_w = watch and judge and chg[0]
+        uart_off = edge_w and kind == 1 and w_off
+        uart_end = watch and kind == 1 and watch_frame < 6 and at_end[watch_frame]
+        w_pause = pause and level0
+        can_edge = edge_w and kind == 3
+        bits_add = (measure and not pause) or (can_edge and not w_pause)
+        bits_end = (measure and pause) or (can_edge and w_pause)
+        long_quiet = self.silent() and unit_r <= 95325
+        ci = clock_is_b
+        i2c_edge = watch and judge and kind == 2 and chg[ci]
+        whole = not self.bad and old[ci]["burst18"] == 2
+        one_more = inc(self.count, 31)
+
+        # ---- the two pins ----
+        for p in (0, 1):
+            r, s = old[p], self.pins[p]
+            o = 1 - p
+            w = r["width"]
+            w_next = 1 if chg[p] else inc(w, SAT)
+            quarter = old[o]["shortest"] >> 2 if old[o]["edges"] >= 3 else 0
+            settle = (r["pending"] or chg[p]) and listen and (chg[o] or w_next >= quarter)
+            stale = r["pending"] and chg[p] and listen
+            was_other = in_[0] if (p == 1 and chg[0]) else old[o]["level"]
+            add_high = (stale and was_other) or (settle and in_[o])
+            add_low = (stale and not was_other) or (settle and not in_[o])
+            shorter = w < r["shortest"]
+            new_short = w if shorter and not watch else r["shortest"]
+            gap = long_pulse[p]
+            odd_len = w > r["shortest"] + (r["shortest"] >> 1)
+            gap_seen = chg[p] and judging and (watch or r["edges"] != 0) and gap
+            end_cut = run and decide and long_pulse[p]
+            ended = (gap_seen or end_cut) and r["burst"] != 0
+            this_level = 2 if r["level"] else 1
+            if clear:
+                s.level = s.idle = in_[p]
+                s.width = s.gapped = s.edges = s.stretched = s.ch_high = s.ch_low = 0
+                s.burst = s.burst18 = s.not8 = s.not9 = s.pending = 0
+                s.shortest = SAT
+            elif watch_start:
+                s.level, s.width, s.burst, s.burst18 = in_[p], 0, 0, 0
+            else:
+                if ended:
+                    if r["gapped"]:
+                        s.not8 = int(r["not8"] or r["burst"] & 15 != 0)
+                        s.not9 = int(r["not9"] or r["burst18"] != 2)
+                    s.burst = s.burst18 = 0
+                if step:
+                    s.width = w_next
+                    if chg[p]:
+                        s.level = in_[p]
+                if chg[p] and judging:
+                    if ended:
+                        s.burst = s.burst18 = 1
+                    elif r["burst"] != 255:
+                        s.burst = r["burst"] + 1
+                        s.burst18 = 0 if r["burst18"] == 17 else r["burst18"] + 1
+                if chg[p] and listen:
+                    if r["edges"] != 0:
+                        s.shortest = new_short
+                        if much_shorter[p]:
+                            s.stretched = 0 if r["edges"] < 3 else this_level
+                        elif odd_len:
+                            s.stretched = r["stretched"] | this_level
+                            s.idle = r["level"]
+                            if gap:
+                                s.gapped = 1
+                    s.edges = inc(r["edges"], 255)
+                if listen:
+                    s.pending = int((r["pending"] or chg[p]) and not settle)
+                    if add_high:
+                        s.ch_high = inc(r["ch_high"], 255)
+                    if add_low:
+                        s.ch_low = inc(r["ch_low"], 255)
+
+        # ---- the first pulses of input A ----
+        if clear:
+            self.lows_seen = self.lead = self.release_ok = 0
+        elif pulse_a:
+            seen, lead, release_ok = self.lows_seen, self.lead, self.release_ok
+            if not level0:
+                self.lows_seen = inc(seen, 3)
+                if seen == 0:
+                    if 480000 <= wa <= 600000:
+                        self.lead = 1
+                    elif 26400 <= wa <= 57600:
+                        self.lead = 2
+                elif seen == 1 and lead == 2 and 3600 <= wa <= 14400 and release_ok:
+                    self.lead = 6
+            elif seen == 1:
+                self.release_ok = int(600 <= wa <= 4200)
+
+        # ---- bit time ----
+        if clear:
+            self.unit = SAT
+        elif listen:
+            self.unit = unit1
+        if clear or restart or watch_start:
+            self.burst_units = self.burst_run = 0
+        elif bits_end:
+            self.burst_units = self.burst_run = 0
+        elif bits_add:
+            self.burst_units = 63 if bu_sum > 63 else bu_sum
+            if run_len > self.burst_run:
+                self.burst_run = run_len
+        if clear or restart or watch_start:
+            self.sub = self.units = 0
+        if not clear and not watch_start and step:
+            self.sub, self.units = sub2, units2
+        if clear or restart:
+            self.measured = self.off_grid = self.max_low = self.max_high = self.ones_total = self.ones = 0
+        elif measure:
+            self.measured = inc(self.measured, 255)
+            if single:
+                if self.ones == 7:
+                    self.ones_total = self.ones = 0
+                else:
+                    self.ones_total, self.ones = self.ones_total + wa, self.ones + 1
+            if off:
+                self.off_grid = inc(self.off_grid, 15)
+            if not pause:
+                if level0:
+                    self.max_high = max(self.max_high, run_len)
+                else:
+                    self.max_low = max(self.max_low, run_len)
+        if clear or restart:
+            self.can_shape = 0
+        elif (measure and pause and stuffed) or (run and decide and stuffed and long_quiet):
+            self.can_shape = 1
+
+        # ---- frame trials ----
+        best, best_index = self.best, self.best_index
+        if clear:
+            self.line_idle = 1
+        elif flip:
+            self.line_idle = level0
+        beats, ties = [], []
+        for f in range(6):
+            running, bits, streak = frames[f]
+            s = self.frames[f]
+            start = chg[0] and judging and (not running or restart or flip) and in_[0] != idle_now
+            more = inc(streak, 15)
+            good = at_end[f] and stop_good
+            if good and streak == best and best != 15:
+                beats.append(f)
+            if good and more == best and f < best_index:
+                ties.append(f)
+            if clear or watch_start:
+                s.running = s.bits = s.streak = 0
+            else:
+                if restart or flip:
+                    s.running = s.bits = s.streak = 0
+                if at_end[f]:
+                    s.running = s.bits = 0
+                    s.streak = more if stop_good else 0
+                elif running and judging and strobe and not restart and not flip:
+                    s.bits = bits + 1
+                if start:
+                    s.running, s.bits = 1, 0
+        if forget:
+            if not watch_start:
+                self.best = self.best_index = 0
+        elif listen:
+            if beats:
+                self.best, self.best_index = best + 1, beats[0]
+            elif ties:
+                self.best_index = ties[0]
+
+        # ---- good frames in a row ----
+        if clear or watch_start:
+            self.count, self.bad = 0, 1
+        elif uart_off:
+            self.count = 0
+        elif uart_end:
+            self.count = one_more if stop_good else 0
+        elif i2c_edge:
+            if long_pulse[ci]:
+                self.count, self.bad = one_more if whole else 0, 0
+            elif much_shorter[ci]:
+                self.count, self.bad = 0, 1
+        elif can_edge:
+            if w_pause:
+                self.count, self.bad = one_more if (not self.bad and stuffed) else 0, 0
+            elif w_off:
+                self.count, self.bad = 0, 1
+
+
+(S_BOOT, S_OFF, S_CLEAR, S_LISTEN, S_RATES, S_MATCH, S_CHOOSE, S_LOAD, S_WAIT, S_ENABLE, S_RUN) = range(11)
+L_STOP, L_TABLE, L_SETUP, L_DONE = range(4)
+
+
+class Detector:
+    """autodetect.v."""
+
+    def __init__(self):
+        self.measure = Measure()
+        self.sync = [[0, 0] for _ in range(4)]          # pin_a, pin_b, pin_start, pin_calibrate
+        self.held = [0, 0]
+        self.ab = [0, 0]
+        self.state = S_BOOT
+        self.step_n = self.known = self.lost = self.entry = self.features = self.prog = self.frame_length = 0
+        self.uart_rate = self.can_rate = self.index = self.matched = 0
+        self.period = self.falling = self.inverted = self.data_is_b = self.data_bits = 0
+        self.part = self.which = self.row = 0
+        self.quiet = self.was_data = self.sending = 0
+        self.bridging = self.calibrated = self.mirror_set = self.mirror = 0
+
+    # ---- outputs that depend on registers only ----
+    active = property(lambda s: s.state not in (S_BOOT, S_OFF))
+    loaded = property(lambda s: s.state == S_RUN)
+    bus_busy = property(lambda s: s.state in (S_LOAD, S_ENABLE))
+    confirmed = property(lambda s: s.kind() != 0 and s.measure.count == 31)
+
+    def sig(self, name):
+        return self.known and self.entry == AT[name]
+
+    def kind(self):
+        return 1 if self.sig("UART") else 2 if self.sig("I2C") else 3 if self.sig("CAN") else 0
+
+    def tx_pads(self):
+        if self.state != S_RUN:
+            return 0
+        i2c = self.sig("I2C")
+        return int(bool(self.sig("UART") or i2c)) << 1 | int(bool(self.sig("CAN") or i2c))
+
+    def clocked_loaded(self):
+        return self.prog in (P_CLOCKED, P_CLOCKED9)
+
+    def quiet_state(self, tx_request):
+        """(calm, needed)"""
+        m = self.measure
+        a, b = self.ab
+        clocked, clock_is_b = m.clock_choice()
+        data_now = a if clock_is_b else b
+        rests = b == m.pins[1].idle if clock_is_b else a == m.pins[0].idle
+        both_idle = (rests and data_now == self.was_data) if self.clocked_loaded() else a == m.line_idle
+        calm = both_idle and (self.state == S_WAIT or tx_request & self.tx_pads() == 0)
+        needed = (m.pins[clock_is_b].shortest << 2) if self.clocked_loaded() else m.unit * 10
+        return calm, needed & 0xFFFFFF
+
+    def ready(self, tx_request):
+        calm, needed = self.quiet_state(tx_request)
+        return self.state == S_RUN and calm and self.quiet >= needed
+
+    def report(self, allowed):
+        """The bytes of registers 0x28..0x2F."""
+        unit = self.measure.unit
+        return [allowed << 4 | self.lost << 3 | self.known << 2 | int(self.loaded) << 1 | int(self.active),
+                self.entry, self.features & 0xFF, self.features >> 8, unit & 0xFF, unit >> 8 & 0xFF, unit >> 16,
+                self.frame_length]
+
+    def bus(self):
+        """(wr, addr, wdata) as the detector drives them."""
+        wr, addr, data = 0, 0x02, self.which
+        if self.state == S_LOAD:
+            wr, n = 1, self.step_n
+            if self.part == L_STOP:
+                if n:
+                    addr, data = 0x03, 0
+            elif self.part == L_TABLE:
+                if n == 0:
+                    addr, data = 0x06, self.row
+                elif n == 8:
+                    addr, data = 0x0D, 0
+                else:
+                    k = (n - 1) & 7
+                    addr = 0x16 if k == 6 else 0x07 + k
+                    data = self.word() >> (8 * k) & 0xFF
+            elif self.part == L_SETUP:
+                addr, data = self.setup(n)
+            elif n:
+                addr, data = 0x03, 1
+        elif self.state == S_ENABLE:
+            wr = 1
+            if self.step_n:
+                addr, data = 0x03, 0x13 if self.prog == P_CAN else 0x01
+            else:
+                data = 0
+        return wr, addr, data
+
+    def word(self):
+        rom_prog = P_UART_TX if self.which else self.prog
+        word = ROM.get((rom_prog, self.row), 0)
+        for i in (0, 1):
+            lo = i * 9 + 5
+            c = new = word >> lo & 15
+            if not self.which and self.falling and c in (11, 12):
+                new = c ^ 7
+            elif not self.which and self.inverted and c in (7, 8):
+                new = c ^ 15
+            word ^= (c ^ new) << lo
+        if not self.which and self.prog == P_UART_RX and self.row == UART_WAIT:
+            word = word & ~(15 << 44) | self.data_bits << 44
+        return word
+
+    def setup(self, n):
+        w = self.which
+        data_pin = 12 if self.data_is_b else 11
+        clock_pin = 11 if self.data_is_b else 12
+        table = [(0x04, 65 if w else self.period & 0xFF), (0x05, 0 if w else self.period >> 8),
+                 (0x0E, 5 if w else 31), (0x0F, 31), (0x10, 31), (0x11, 31 if w else data_pin),
+                 (0x17, 31 if w else clock_pin), (0x20, 0x05), (0x18, 15), (0x19, 0x99), (0x1A, 0x45), (0x1B, 0),
+                 (0x1C, 0), (0x1D, 0), (0x1E, 0), (0x1F, 0), (0x24, 0)]
+        return table[n] if n < len(table) else (0x15, 0)
+
+    def bridge(self, rx_empty, rx_head, tx_full):
+        """(move, take, move_byte)"""
+        bits = self.data_bits if self.prog == P_UART_RX else 8
+        drop = (8 - bits) & 7
+        as_is = rx_head & (0xFF >> drop)
+        turned = int(format(rx_head, "08b")[::-1], 2) >> drop
+        waiting = self.sync[3][1] and not self.calibrated
+        turn = self.mirror if self.mirror_set else self.prog == P_UART_RX
+        run = self.state == S_RUN and self.bridging and not rx_empty
+        return int(bool(run and not tx_full and not waiting)), int(bool(run and waiting)), turned if turn else as_is
+
+    def step(self, rst_n, pins, host_start, host_stop, takes_over, rx_empty, rx_overflow, rx_head, tx_full,
+             tx_request, tx_driving):
+        """One clock. `pins` = (pin_a, pin_b, pin_start, pin_calibrate) as they are at the pads."""
+        m = self.measure
+        a, b = self.ab
+        state, n = self.state, self.step_n
+        move, take, _ = self.bridge(rx_empty, rx_head, tx_full)
+        calm, needed = self.quiet_state(tx_request)
+        shared = self.sig("I2C") or self.sig("CAN")
+        judge = not self.sending and not (shared and tx_driving)
+        watch_start = state == S_ENABLE and n == 1
+        clocked, clock_is_b = m.clock_choice()
+        unit, decide, found_length = m.unit, m.decide(), m.frame_length()
+        d = 0 if clock_is_b else 1
+        data_pin, clock_pin = m.pins[d], m.pins[clock_is_b]
+        changes_high, changes_low = data_pin.ch_high != 0, data_pin.ch_low != 0
+        data_falling = data_pin.ch_high > data_pin.ch_low
+        nine_bits = int(not clock_pin.not9 and clock_pin.not8)
+        clock_half = clock_pin.shortest
+        kind, watch_frame = self.kind(), (self.frame_length - 7) & 7
+        sync_start = self.sync[2][1]
+
+        if clocked:
+            found = nine_bits << 15 | m.lead << 8 | changes_low << 4 | changes_high << 3 | \
+                m.pins[1 if clock_is_b else 0].idle << 2 | 1
+        else:
+            found = m.line_coded() << 14 | m.can_shape << 13 | self.uart_rate << 12 | self.can_rate << 11 | \
+                m.lead << 8 | (found_length == 10) << 7 | (m.max_low != 0 and m.max_low <= 9) << 6 | \
+                m.on_grid() << 5 | m.line_idle << 1
+        line_idle, line_coded, on_grid = m.line_idle, m.line_coded(), m.on_grid()
+        mask, value, sig_prog = SIGNATURES[self.index] if self.index < len(SIGNATURES) else (0, 0, 0)
+        match = (self.features ^ value) & mask == 0
+        inferred = P_NONE
+        if clocked and data_pin.edges >= 4 and not (changes_high and changes_low):
+            inferred = P_CLOCKED9 if self.features >> 15 else P_CLOCKED
+        elif not clocked and on_grid and not line_coded and unit != SAT and unit >= 16 and 7 <= found_length <= 10:
+            inferred = P_UART_RX
+        wanted = self.matched if self.known else inferred
+        unit_4 = unit + 4
+        miss = (-unit) & 7 if unit & 4 else unit & 7
+        timed_ok = unit >= 12 and miss <= unit >> 5 and (unit_4 >> 19) & 3 == 0
+        clocked_prog = wanted in (P_CLOCKED, P_CLOCKED9)
+        loadable = timed_ok if wanted in (P_UART_RX, P_CAN) else clocked_prog and clock_half >= 8
+
+        # ---- the measurement ----
+        m.step(state == S_CLEAR, state == S_LISTEN, watch_start, state == S_RUN, judge, kind, watch_frame, a, b)
+
+        # ---- quiet, sending ----
+        if state != S_RUN or not shared:
+            self.sending = 0
+        elif tx_driving:
+            self.sending = 1
+        elif calm and self.quiet >= needed:
+            self.sending = 0
+        if state in (S_WAIT, S_RUN):
+            if not calm:
+                calm_count = 0
+            else:
+                calm_count = self.quiet + 1 if self.quiet < needed else self.quiet
+        else:
+            calm_count = 0
+        was_quiet = calm and self.quiet >= needed
+        self.quiet = calm_count
+        self.was_data = a if clock_is_b else b
+
+        # ---- received bytes ----
+        if state != S_RUN:
+            self.bridging, self.calibrated, self.mirror_set, self.mirror = 1, 0, 0, 0
+        else:
+            bits = self.data_bits if self.prog == P_UART_RX else 8
+            drop = (8 - bits) & 7
+            as_is = rx_head & (0xFF >> drop)
+            turned = int(format(rx_head, "08b")[::-1], 2) >> drop
+            if takes_over:
+                self.bridging = 0
+            if take:
+                self.calibrated = 1
+                self.mirror_set = int(as_is == 1 or turned == 1)
+                self.mirror = int(turned == 1)
+
+        # ---- control ----
+        if not rst_n:
+            self.state, self.step_n, self.known, self.lost = S_BOOT, 0, 0, 0
+            self.entry = self.features = self.prog = self.frame_length = 0
+        elif host_stop:
+            self.state = S_OFF
+        elif host_start:
+            self.state, self.known, self.lost, self.prog = S_CLEAR, 0, 0, P_NONE
+        elif state == S_BOOT:
+            self.step_n = (n + 1) & 31
+            if n == 7:
+                self.state = S_CLEAR if sync_start else S_OFF
+        elif state == S_CLEAR:
+            self.state, self.step_n, self.uart_rate, self.can_rate = S_LISTEN, 0, 0, 0
+        elif state == S_LISTEN:
+            if decide:
+                self.state, self.step_n = S_RATES, 0
+        elif state == S_RATES:
+            low, high, can = RATES[n & 15]
+            if low <= unit <= high:
+                if can:
+                    self.can_rate = 1
+                else:
+                    self.uart_rate = 1
+            self.step_n = (n + 1) & 31
+            if n == 15:
+                self.state, self.step_n = S_MATCH, 0
+        elif state == S_MATCH:
+            if n == 0:
+                self.features, self.index, self.known, self.step_n = found, 0, 0, 1
+            elif match:
+                self.known, self.entry, self.matched, self.state = 1, self.index, sig_prog, S_CHOOSE
+            elif self.index == len(SIGNATURES) - 1:
+                self.state = S_CHOOSE
+            else:
+                self.index += 1
+        elif state == S_CHOOSE:
+            self.step_n, self.frame_length = 0, found_length
+            if loadable:
+                self.state, self.part, self.which, self.row, self.prog = S_LOAD, L_STOP, 0, 0, wanted
+                self.period = 1 if clocked_prog else (unit_4 >> 3) & 0xFFFF
+                self.falling = int(clocked_prog and data_falling)
+                self.inverted = int(wanted == P_UART_RX and not line_idle)
+                self.data_is_b = int(clocked_prog and not clock_is_b)
+                self.data_bits = (found_length - 2) & 15
+            else:
+                self.state = S_CLEAR
+        elif state == S_LOAD:
+            self.step_n = (n + 1) & 31
+            if self.part == L_STOP:
+                if n == 1:
+                    self.part, self.step_n, self.row = L_TABLE, 0, 0
+            elif self.part == L_TABLE:
+                if n == 8:
+                    self.step_n = 0
+                    if self.row == 31:
+                        self.part = L_SETUP
+                    self.row = (self.row + 1) & 31
+            elif self.part == L_SETUP:
+                if n == 17:
+                    self.step_n = 0
+                    if self.which:
+                        self.part = L_DONE
+                    else:
+                        self.which, self.part = 1, L_STOP
+            elif n == 1:
+                self.state, self.step_n = S_WAIT, 0
+        elif state == S_WAIT:
+            if was_quiet:
+                self.state, self.step_n = S_ENABLE, 0
+        elif state == S_ENABLE:
+            self.step_n = (n + 1) & 31
+            if n == 1:
+                self.state = S_RUN
+        elif state == S_RUN:
+            if rx_overflow:
+                self.lost = 1
+
+        # ---- synchronizers and glitch filter ----
+        for i in (0, 1):
+            level = self.sync[i][1]
+            differs = level != self.ab[i]
+            held = self.held[i]
+            self.held[i] = (held + 1) & 3 if differs else 0
+            if differs and held == 3:
+                self.ab[i] = level
+            if not rst_n:
+                self.ab[i], self.held[i] = 1, 0
+        for i in range(4):
+            self.sync[i] = [pins[i], self.sync[i][0]]
+
+
+class Gate:
+    """tx_gate.v."""
+
+    def __init__(self):
+        self.enable_sync = [0, 0]
+        self.seen_low = self.open = 0
+
+    def may(self, det, enable_pin):
+        return bool(det.tx_pads() and det.confirmed and self.seen_low and self.enable_sync[1] and enable_pin)
+
+    def allowed(self, det, enable_pin):
+        return int(det.active and self.open and self.may(det, enable_pin))
+
+    def step(self, rst_n, det, enable_pin, ready):
+        may = self.may(det, enable_pin)
+        if not rst_n:
+            self.enable_sync, self.seen_low, self.open = [1, 1], 0, 0
+            return
+        if not self.enable_sync[1]:
+            self.seen_low = 1
+        self.enable_sync = [enable_pin, self.enable_sync[0]]
+        if not may:
+            self.open = 0
+        elif ready:
+            self.open = 1

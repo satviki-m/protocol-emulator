@@ -30,6 +30,11 @@ MUTANTS = [
      "STATUS says busy when idle"),
     ("engine_slice.v", "width <= timer_next;", "width <= timer;", "pulse width one tick short"),
     ("engine_slice.v", "edge_now || (edge_seen && !evaluate)", "edge_seen && !evaluate", "an edge at state entry is lost"),
+    ("tx_gate.v", "enable_sync[1] && enable_pin;", "enable_sync[1];", "releasing P2 does not stop the bus at once"),
+    ("autodetect.v", "if (calm && quiet >= needed) begin state <= S_ENABLE; step <= 0; end",
+     "begin state <= S_ENABLE; step <= 0; end", "the receiver starts in the middle of a word"),
+    ("autodetect.v", "if (host_takes_over) bridging <= 1'b0;", ";", "bytes still passed on after the host took over"),
+    ("detect_measure.v", "&& count == 5'd31;", "&& count >= 5'd30;", "the gate trusts one frame too few"),
 ]
 
 
@@ -43,7 +48,22 @@ def main():
     sim = os.path.join(run_random.BUILD, "mutant.vvp")
     sessions = [(f"random{s}", s, None) for s in range(6)] + [("stream0", 500, "stream"), ("edges", 701, "edges")] + \
                [(p, 1000 + i, p) for i, p in enumerate(stimulus.shipped_programs())]
+    detector = [(f"detect_{kind}", seed, f"detect-{kind}") for kind, seed, n in stimulus.DETECTOR_SESSIONS]
+    length = {f"detect_{kind}": n for kind, seed, n in stimulus.DETECTOR_SESSIONS}
     cache, survived = {}, 0
+
+    def run(name, seed, program):
+        if name not in cache:
+            cache[name] = stimulus.session(seed, length.get(name, 30000), program)
+        return run_random.run(sim, "mutant", cache[name], bug)[1]
+
+    # a session that fails on the real chip would "catch" anything
+    run_random.build(sim)
+    for name, seed, program in sessions + detector:
+        error = run(name, seed, program)
+        if error:
+            print(f"the unmutated chip fails {name}: {error}")
+            return 1
     for module, old, new, what in MUTANTS:
         shutil.rmtree(work, ignore_errors=True)
         shutil.copytree(run_random.SRC, work)
@@ -52,11 +72,9 @@ def main():
         assert text.count(old) == 1, f"mutation does not apply: {what}"
         open(path, "w").write(text.replace(old, new))
         run_random.build(sim, src=work)
-        for name, seed, program in sessions:
-            if name not in cache:
-                cache[name] = stimulus.session(seed, 30000, program)
-            _, error = run_random.run(sim, "mutant", cache[name], bug)
-            if error:
+        first = detector if module in ("tx_gate.v", "autodetect.v", "detect_measure.v") else []
+        for name, seed, program in first + sessions:
+            if run(name, seed, program):
                 print(f"caught   {what:48s} by {name}", flush=True)
                 break
         else:
