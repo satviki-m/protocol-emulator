@@ -25,7 +25,7 @@ CONFIRM_FRAMES = 31          # good frames in a row before sending is possible
 MIN_HALF_PERIOD = 8          # clocks: the generic clocked receiver needs about this much per half clock period
 PAUSE_UNITS = 11               # an idle pulse this long is a pause (8 data bits and parity of 0 are 10 units)
 FRAME_LENGTHS = (7, 8, 9, 10, 11, 12)   # start + 5..10 bits + stop, tried side by side
-FRAMES_NEEDED = 8              # good frames in a row before a frame length is believed
+FRAMES_NEEDED = 12             # good frames in a row before a frame length is believed
 FILTER_CLOCKS = 4              # the glitch filter: a new level is believed once it has lasted this long
 
 # ---- feature bits ----

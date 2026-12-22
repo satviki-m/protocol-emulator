@@ -10,7 +10,7 @@ claim table is also in [README section 9.4](../README.md#94-what-is-proved-and-w
 | **tested** | simulation with chosen or random stimulus |
 | **not checked** | nothing in the repository checks it |
 
-Written for the tree at `6b173e2`.
+Written for the tree at `88c6754`.
 
 **Short version.** The engine is proved equal to a second description of it for any program table; 17 of the 35 programs
 have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 17 have
@@ -27,8 +27,8 @@ device. The biggest gaps are in section 6.
 | Host software and detector model | Python `unittest` | `.github/workflows/host.yaml` |
 | Layout, DRC, LVS, precheck, gate-level test | Tiny Tapeout `tt-gds-action` | `.github/workflows/gds.yaml` |
 
-Each proof folder has a `run.sh`: `sh formal/<name>/run.sh sby` (or `yowasp-sby`). CI does **not** yet run `formal/ws2812`,
-`formal/hc595`, `formal/servo`, `formal/midi` or `formal/i2c_full`.
+Each proof folder has a `run.sh`: `sh formal/<name>/run.sh sby` (or `yowasp-sby`). CI does **not** yet run `formal/i2c_full`.
+A second CI job, `formal/vacuity.sh`, requires every program suite to fail for a program that does nothing.
 
 ## 2. Formal: the engine and blocks, for any program table
 
@@ -47,7 +47,7 @@ Not covered by `engine`: table memory, tick generator, input synchronizers. The 
 | Job | Claim | Kind | Assumptions | Shown not to be empty by |
 |-----|-------|------|-------------|--------------------------|
 | `host`: SPI slave | SPI mode 0 traffic becomes the right register accesses, and reads return the value, for any bytes and timing | **proved** | each SCK level lasts **3 chip clocks or more**; metastability not modelled | cover; 3 broken copies |
-| `host`: registers | every register, write and read; pulses go to the selected engine only; a running engine's table is never written | **FAILS at `6b173e2`** (section 6); proved before registers `0x22` to `0x2F` were added | | 3 broken copies |
+| `host`: registers | every register, write and read; pulses go to the selected engine only; a running engine's table is never written | **proved**, including the pulse-timer registers; the detector's registers `0x28` to `0x2F` are not in the reference | | 5 broken copies |
 | `host`: pin matrix | routes as its header says, for every assignment | **proved** (combinational) | | 2 broken copies |
 | `host`, `byte_fifo`: FIFO | level, empty, full, oldest byte, sticky overflow, after any history | **proved** | | cover with wrapped pointers; broken copies |
 | `byte_fifo` with `deep` | order of the data | **bounded**, 20 cycles; not in CI | | |
@@ -67,13 +67,13 @@ other property, so a wrong one makes the job fail.
 | `spi_peripheral_mode0` | both directions against a mode 0 controller | proved, depth 4 | each SCK level lasts 4 ticks or more; a reply is queued 8 ticks ahead; whole bytes only (no chip select) | yes | 4 |
 | `i2c_master_write1` | start, data, ACK or NACK, stop | proved, depth 8 | the target pulls SDA only in the ACK slot; no clock stretching | yes | one, in the workflow |
 | `i2c_master_arb` | the same, plus releasing the bus on lost arbitration | proved, depth 8 | another master acts only inside the address, data and ACK window | yes | none |
-| `can_frame_tx` | every bit from start of frame to the last CRC bit, stuff bits, arbitration, result byte | proved, depth 4 | reset first | **no** | 2 |
-| `can_frame_rx_var` | after which data bit each byte is delivered, any waveform and length | proved, depth 4 | reset first | **no** | 2 |
+| `can_frame_tx` | every bit from start of frame to the last CRC bit, stuff bits, arbitration, result byte | proved, depth 4 | reset first | a whole frame | 2 |
+| `can_frame_rx_var` | after which data bit each byte is delivered, any waveform and length | proved, depth 4 | reset first | a whole frame | 2 |
 | `usb_ls_token_rx`, `_eop` | after which data bit each byte is delivered, its contents, CRC-5 and stuff status | proved, depth 4 | reset first | yes | 2 and 3 |
-| `ws2812_tx`, `sk6812_tx` (not in CI) | the line, for every byte sequence, host timing and tick pattern: three equal phases a bit, MSB first, otherwise low | proved, depth 4 | reset first | yes | 3 each |
-| `hc595_tx` (not in CI) | 8 clock edges a byte, MSB first, data held while the clock is high, latch only after the last byte | proved, depth 4 | reset first | yes | 4 |
-| `servo_tx` (not in CI) | high for 521 + 2v ticks for every value v, then low for 8209; low otherwise | proved, depth 4 | reset first | **no** | 3 |
-| `midi_tx`, `midi_rx` (not in CI) | the compiled tables are identical to `uart_tx` and `uart_rx`, so those proofs apply | comparison | those of the UART proofs | as UART | as UART |
+| `ws2812_tx`, `sk6812_tx` | the line, for every byte sequence, host timing and tick pattern: three equal phases a bit, MSB first, otherwise low | proved, depth 4 | reset first | yes | 3 each |
+| `hc595_tx` | 8 clock edges a byte, MSB first, data held while the clock is high, latch only after the last byte | proved, depth 4 | reset first | yes | 4 |
+| `servo_tx` | high for 521 + 2v ticks for every value v, then low for 8209; low otherwise | proved, depth 4 | reset first | **no** | 3 |
+| `midi_tx`, `midi_rx` | the compiled tables are identical to `uart_tx` and `uart_rx`, so those proofs apply | comparison | those of the UART proofs | as UART | as UART |
 | `i2c_master` (not in CI) | every command against the I2C pin rules, including ACK, NACK, clock stretching and minimum clock times, for any behaviour of the bus | proved, depth 4 | reset first | yes | 3 (2 more with `FULL=1`) |
 | `usb_ls_token_tx` | line levels equal `sw/model/usb_token.py` | **bounded**: six tokens, every cycle a tick | the host offers the four bytes in order | n/a | 1 |
 
@@ -109,6 +109,31 @@ the model, but **no test of the detector RTL is in the repository**, so nothing 
 **Programs without a behavioural test** in `test/test.py`: `i2c_master_arb`, `i2c_master_write1`, `usb_ls_token_tx`
 (formal jobs only, apart from the random test).
 
+## 4a. Detector accuracy and false confidence (model only)
+
+Synthetic waveforms, 100 cases per kind of traffic and condition; how often the Python model is **right**, says
+**unknown** (safe), makes a wrong **guess** flagged as inferred, or is **wrong but says known**.
+
+| Run | cases | right | unknown | guess | wrong-known |
+|-----|------:|------:|--------:|------:|------------:|
+| `sw/model/stress.py`, seeds 0 to 99 | 10,800 | 74.8 | 24.4 | 0.68 | 0.09 |
+| the same, seeds 5000 to 5099 | 10,800 | 74.7 | 24.6 | 0.58 | 0.14 |
+| `sw/model/stress_extra.py`, seeds 0 to 99 | 11,800 | 77.3 | 21.1 | 1.50 | 0.13 |
+| the same, seeds 5000 to 5099 | 11,800 | 77.4 | 21.2 | 1.39 | 0.06 |
+
+(Percent.) `stress_extra.py` adds traffic no receiver fits (WS2812, PWM, pulse distance, a lone clock, a quadrature
+encoder, random bits on a standard bit grid), two-wire cases, inverted and two-stop-bit serial, slow rising edges and a
+sender 3 % off. It found that **random bits on a standard grid were believed**: about a third got a receiver, 3.7 % of
+them as a known UART, because 8 good frames in a row happen by chance. The model now asks for **12**: for that traffic the
+guesses fell to 3.1 % and wrong-known to 0.3 %. The first set lost 0.9 points of "right" to "unknown".
+
+**The RTL still asks for 8** (`FRAMES_NEEDED` in `src/detect_measure.v`), so these numbers are the model's, not the chip's.
+
+What is left: a quadrature encoder is read as a clocked bus about 15 % of the time (flagged as a guess); 8E1, two-stop-bit
+and spiky traffic sometimes gets a guess; most remaining wrong-known answers are a UART whose bit time was measured about
+4 % off, just beyond what the 8-tick receiver tolerates. Slow edges, as on a weak open-drain pull-up, turn about half of
+answers into "unknown". None of this says how a real wire behaves.
+
 ## 5. Physical
 
 | Run | Result |
@@ -125,11 +150,6 @@ an estimate, with little room left. No netlist equivalence check of the whole ch
 
 **Defects and limits found**
 
-* **The register-map proof fails** (`sh formal/host/run.sh`, job `regs`): its reference expects 0 from every address it
-  does not list, and `host_regs` now has the pulse-timer registers (`0x22` to `0x24`) and the detector report (`0x28` to
-  `0x2F`). The reference is out of date; nothing here shows a fault in the RTL. CI runs this job, so CI will fail until the
-  harness is extended. The script stops there, so in CI the register and later mutants are not reached.
-
 * The SPI proof needs SCK levels of 3 chip clocks or more. With 2, which "SCK at most a quarter of the chip clock"
   ([info.md](info.md)) still allows, reads come back one bit late. Keep SCK at a sixth of the chip clock or slower.
   `board.py` uses 1 MHz.
@@ -137,16 +157,13 @@ an estimate, with little room left. No netlist equivalence check of the whole ch
 
 **Holes in the proofs**
 
-* **`formal/can_tx` passes even if the transmitter never sends, and `formal/can_rx` passes even if the receiver never
-  receives.** Reproduced at `8f8f065`: with the first state's arc changed to `never`, both jobs report a successful proof.
-  Every claim is conditional on the engine sending or delivering something, and neither job has a cover trace. A cover job
-  like the other programs' would close it.
-* The `cover` statements of the `blocks` jobs are in bounded-check jobs and are never run, and those jobs have no
-  mutants. The CRC check-value job still passes if its assertion is never reached.
-* A mutant counts as rejected when the proof ends in FAIL **or UNKNOWN**. UNKNOWN means induction did not close, which
-  is weaker evidence than a counterexample; several of the shipped mutants end that way.
-* The workflow's "broken program" step passes on any failure of the tool, not only on a rejected proof.
-* `uart_tx`, `spi_master_mode0` and `i2c_master_arb` have covers but no mutant run in CI.
+* Earlier, the CAN proofs passed for a program that never sends or receives, and the `cover` statements of the `blocks`
+  jobs never ran. Commit `da28c9f` added CAN progress covers, block covers and deadlines, and `formal/vacuity.sh`. That
+  commit reports the CAN covers and `vacuity.sh` for `can_rx`, `can_tx` and `servo` as verified, and **the new block jobs
+  and mutants, the changed SPI cover and `vacuity.sh` for the other suites as not yet run to completion**.
+* A program mutant counts as rejected when its proof ends in FAIL **or UNKNOWN**. UNKNOWN means induction did not close,
+  which is weaker evidence than a counterexample; several of the shipped mutants end that way.
+* `uart_tx`, `spi_master_mode0` and `i2c_master_arb` have covers but no mutant run of their own in CI.
 
 **Not checked**
 

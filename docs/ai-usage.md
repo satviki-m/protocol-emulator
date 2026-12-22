@@ -50,10 +50,11 @@ Kept because it says more about the method than the successes do.
 | The first I2C receive template sampled the acknowledge clock as data | Loading it into the RTL in simulation |
 | The first detector model could not decode traffic without pauses, or listening that started mid-message, although its tests passed | Measuring with random traffic instead of the written cases |
 | The detector was first built to run on a PC, which was not what the project needed | The owner |
-| The CAN transmit and receive proofs pass for a program that never sends or never receives | Deliberately breaking the programs. **Still open** |
-| The `cover` statements in the stream-block jobs are never run, and one check-value job passes with its assertion unreached | The same review. **Still open** |
-| The CI step meant to show that a broken program is rejected passes on any tool error | The same review. **Still open** |
+| The CAN transmit and receive proofs pass for a program that never sends or never receives | Deliberately breaking the programs. Fixed with progress covers |
+| The `cover` statements in the stream-block jobs are never run, and one check-value job passes with its assertion unreached | The same review. Fixed; the new jobs had not all run when committed |
+| The CI step meant to show that a broken program is rejected passes on any tool error | The same review. Fixed |
 | The design notes quoted an SPI clock of about 15 MHz; with that, register reads come back one bit late | The SPI slave proof. Documented |
-| New registers were added without updating the register-map proof, which now fails | Running the proofs again while writing the verification page. **Open at `6b173e2`** |
+| New registers were added without updating the register-map proof, which now fails | Running the proofs again while writing the verification page. Fixed |
+| The detector believed 8 good frames enough, so random bits on a standard grid were often reported as a protocol, sometimes as a known one | A second round of random stress aimed at false confidence. Fixed in the model; the RTL must follow |
 
 The byte FIFO fault is fixed, and the FIFOs now have proofs.

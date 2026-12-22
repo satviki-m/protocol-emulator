@@ -164,7 +164,7 @@ Read the warnings in section 1 first. Keep `ui[5]` low. Wire a 3.3 V UART adapte
 115200 8N1, open the page (`python sw/ui/app.py`), press **Find out**, and send a few sentences while it listens.
 
 Expect `KNOWN protocol (a stored signature matched): UART`, a bit rate near 115200, and then what you type coming out of
-`P5` (`uo[2]`) as a UART at 115200. It needs at least 8 good frames; a single short word is not enough. A result that
+`P5` (`uo[2]`) as a UART at 115200. It needs at least 8 good frames (the model now asks for 12); a single short word is not enough. A result that
 starts with `GUESS` was set up from timing alone. The detector keeps running: reset the board or write 0 to register
 `0x28` to stop it. **This demo has not been run anywhere**, not even in simulation from the repository.
 

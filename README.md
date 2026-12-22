@@ -25,21 +25,22 @@ what is only tested today is listed in [section 9.4](#94-what-is-proved-and-what
 | Area | Done | How it was checked |
 |---|---|---|
 | Chip RTL | 2 table-driven engines (32 states each), stream blocks (CRC, stuffing, NRZI), FIFOs, pin routing, SPI host registers | cocotb tests and the proofs below |
-| Programs | 26 in `programs/`: UART, SPI, I2C, CAN, USB low-speed, 1-Wire, PS/2, JTAG, MIDI, DMX512, DALI, NEC infrared, WS2812 and a flag demo | 31 cocotb tests passed in CI (commit `eb6023a`). Several programs support only part of their protocol, see section 10 |
-| Formal proofs | Engine against a golden model for any table; receive path; stream blocks; UART, SPI mode 0, I2C write, CAN, USB token programs | SymbiYosys; exact scope and limits in [section 9.4](#94-what-is-proved-and-what-is-tested) |
+| Programs | 35 in `programs/`: UART, SPI, I2C, CAN, USB low-speed, 1-Wire, PS/2, JTAG, SWD, MIDI, DMX512, DALI, LIN, NEC infrared, WS2812, I2S, shift registers, servo and more | cocotb tests (three programs have formal jobs only). Several programs support only part of their protocol, see section 10 |
+| Formal proofs | Engine against a golden model for any table; receive path; stream blocks; SPI slave, registers, FIFOs, pin matrix; the detector's transmit gate; 17 programs, one more bounded | SymbiYosys; scope, limits and gaps in [docs/verification.md](docs/verification.md) |
 | Host software | Program compiler, upload image builder, MicroPython library, local web page | PC tests in CI; never run on a board |
-| Protocol auto-detection | Design (`docs/autodetect.md`) and Python reference model | Simulated waveforms only; **not on the chip yet** |
-| Layout (gds) | Last finished run (commit `ef7188e`): DRC, LVS and antenna checks passed, about 39 % of the area used | |
+| Protocol auto-detection | Python model, and RTL in the chip (`docs/autodetect.md`) | Model on simulated waveforms; of the RTL only the transmit gate is checked from this repository |
+| Layout (gds) | A run of `b4e4820` built and passed precheck and gate-level test; the last run with timing read (`ef7188e`) passed DRC, LVS and antenna at about 39 % area | The design since then has not been hardened |
 
 **Not done yet**
 
-* **Timing:** that last finished run missed 60 MHz at the slow corner (worst slack -2.6 ns). Fixes are in, but not yet measured.
-* Precheck and gate-level simulation have not run.
-* The new CI jobs (random tests, Verilator coverage, the added program proofs) have not run yet. Code coverage is
-  measured with our own Icarus instrumentation only. What is and is not checked:
+* **Timing:** the last run with a read result missed 60 MHz at the slow corner (worst slack -2.6 ns). Later runs'
+  timing has not been read, and the design with the pulse-width timer and detector has not been through the gds flow.
+  Precheck and gate-level simulation passed at commit `b4e4820`.
+* The new CI jobs (random tests, Verilator coverage, the added program proofs) have not run yet. Code coverage was
+  measured before the pulse timer and detector were added. What is and is not checked:
   [docs/verification.md](docs/verification.md).
-* Programs not listed under formal proofs above are tested only.
-* The pulse-width timer and on-chip detector hardware.
+* Nothing has run on an FPGA board or silicon, or against a real device.
+* Programs not listed under formal proofs are tested only.
 
 ---
 
@@ -633,11 +634,12 @@ section 11 were run by hand once.
 | Claim | Evidence |
 |-------|----------|
 | Protocol works against a peer | **tested**: cocotb against Python models. No real device |
-| The whole chip matches a cycle-accurate Python model on every output pin, every clock, under seeded random tables, data, timing and host traffic over SPI | **tested**: `test/run_random.py`. The model was written from this RTL, so it catches disagreement between two descriptions, not a wrong intention. `test/mutate_random.py` breaks twelve lines of the RTL and the test catches each |
+| The whole chip matches a cycle-accurate Python model on every output pin, every clock, under seeded random tables, data, timing and host traffic over SPI | **tested**: `test/run_random.py`. The model was written from this RTL, so it catches disagreement between two descriptions, not a wrong intention. `test/mutate_random.py` breaks ten lines of the RTL and the test catches each |
+| Fixed defect | `byte_fifo` once computed `full` at the wrong width, so a full FIFO could accept a ninth byte and overwrite the oldest. Fixed; the proofs below cover it |
 | Host link: the SPI slave turns SPI mode 0 traffic into register accesses and returns the register value, for any bytes and any timing with SCK levels of 3 chip clocks or more (10 MHz at 60 MHz) | **proved**, `formal/host`. Metastability is not modelled. With levels of 2 clocks (the ~15 MHz quoted in section 8) reads come back one bit late |
 | Register map: every register, every read, pulses go to the selected engine only, a running engine's table is never written | **proved**, `formal/host` |
 | Pin matrix routes as its header says, for every pin assignment | **proved**, `formal/host` |
-| `byte_fifo` is a queue: level, empty, full, oldest byte, sticky overflow | **proved** for the fixed width of `full`; fails, as it should, on the original source (see Known defect) |
+| `byte_fifo` is a queue: level, empty, full, oldest byte, sticky overflow | **proved**; the proof fails, as it should, on the original source |
 | The tests reach the code: every line and branch of the `always` blocks in `src/`, and 7274 of 7284 bits toggled both ways (the other 10 are constants) | **measured**, random and directed sessions, `test/coverage_icarus.py`. Conditional operators are not measured. The Verilator job (`coverage.yaml`) has not run yet |
 | Silicon matches RTL | Only the gate-level test job of the Tiny Tapeout flow (**tested**, where that job passes). No netlist equivalence yet |
 | Timing at 60 MHz closes | STA from the Tiny Tapeout flow; not a claim of the proofs |

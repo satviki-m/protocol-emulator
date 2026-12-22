@@ -51,13 +51,11 @@ receive a bit through the stream blocks), and which state comes next on which co
 * **For any table**, including ones not written yet, the engine is proved equal to a second description of it
   (k-induction).
 * **17 of the 35 programs** have proofs about their wire behaviour, two of them because their tables are identical to the
-  UART ones; one more has a bounded check. CI does not yet run the jobs for seven of the 17.
-* The SPI slave, byte FIFOs and pin matrix are proved; the register-map proof **currently fails**, because the
-  registers added since it was written are not in its reference.
+  UART ones; one more has a bounded check. CI does not yet run the job for one of the 17.
+* The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved.
 * The detector's **transmit gate is proved**: the chip cannot drive the observed bus without every safeguard. The rest of
   the detector has no test in the repository.
-* The gaps, including two proofs that would also pass for a silent program, are listed in
-  [verification.md](verification.md).
+* The gaps are listed in [verification.md](verification.md), with the detector's accuracy and false-confidence numbers.
 
 ## What is not done
 

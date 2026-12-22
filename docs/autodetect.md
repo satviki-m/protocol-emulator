@@ -47,7 +47,7 @@ With no clock, input A is measured in **units** (the bit time):
   restarts on every edge, gives one **mid-bit strobe** as it passes half a unit (`mid_bits()`). A trial takes an edge
   leaving idle as a start bit, counts `length - 1` strobes, and checks that the line is idle at the next one, the middle
   of the last bit. A failed frame just tries the next edge, so a trial finds its own alignment in traffic that never
-  pauses. The length with the longest unbroken run of good frames is the frame length if that run is **8 or more**
+  pauses. The length with the longest unbroken run of good frames is the frame length if that run is **12 or more** (the RTL still uses 8)
   (the shortest on a tie). The run counts saturate at 15.
 
 The frame trials in Verilog, co-simulated with the model on 220,000 random events with no difference:
@@ -66,7 +66,7 @@ always @(posedge clk)
     end else if (running && strobe) bits <= bits + 4'd1;
     if (edge_a && (!running || at_end) && level != idle) begin running <= 1; bits <= 0; end
   end
-// frame_length: the largest `longest` that is at least 8, the shortest length on a tie; else 0
+// frame_length: the largest `longest` that is at least 12 (8 in the RTL so far), the shortest length on a tie; else 0
 ```
 
 Also recorded: the first low pulse, the high after it and the second low (1-Wire reset and presence, NEC leader).
@@ -91,7 +91,7 @@ host-writable ones could be added in front of them without changing anything els
 | 4 | `CHANGES_LOW` | data changes while the clock is low |
 | 5 | `ON_GRID` | pulses are whole numbers of units |
 | 6 | `LOW_LE9` | no low pulse over 9 units |
-| 7 | `FRAME10` | frames of 10 units (8 good in a row) |
+| 7 | `FRAME10` | frames of 10 units (12 good in a row) |
 | 8 | `LEAD_NEC` | first low is 8 to 10 ms |
 | 9 | `LEAD_1WIRE` | first low is 440 to 960 us |
 | 10 | `PRESENCE` | then high 10 to 70 us, low 60 to 240 us |
@@ -120,7 +120,7 @@ Two generic receivers cover a signal that matches nothing:
 | Structure found | Template | Filled with |
 |-----------------|----------|-------------|
 | a clock, and data that changes in only one half of it | `clocked_rx`: sample one edge of B, push every 8 bits (`sw/model/templates/`) | which input is the clock, the edge after which data holds still |
-| no clock, pulses on a grid, frames of 7 to 10 units (8 good in a row) | `uart_rx`: start bit, sample each bit time | bit time, idle level, data bits = length - 2 |
+| no clock, pulses on a grid, frames of 7 to 10 units (12 good in a row) | `uart_rx`: start bit, sample each bit time | bit time, idle level, data bits = length - 2 |
 
 The host is told only one thing about how sure the chip is: **known** (a signature matched) or **inferred**.
 
@@ -203,12 +203,13 @@ What this does **not** protect against:
   460800 baud the margin is thin: a measurement error of 1 % can tip the settings over.
 * The generic clocked receiver needs a half period of 8 clocks or more (checked on the RTL up to 3.75 MHz).
 * Frames of 11 units and more (8 data bits with parity, 9 data bits) are not received.
-* NEC and 1-Wire have no program on this chip; they are only named. Both need pulse widths, not bit sampling.
+* NEC and 1-Wire are only named: the detector's ROM has no receiver for them. Both need pulse widths, not bit sampling
+  (`nec_tx` and `onewire_master` in `programs/` transmit).
 * USB, WS2812, Manchester and anything using more than two wires are not recognized.
 * **Spikes of 4 clocks or more** (67 ns) get through the filter, and about one such spike per 25 edges is enough for
   "unknown" on most traffic. A longer filter would cost the fastest signals.
 * **Edge jitter** of 5 % of a bit is harmless; at 15 % nothing is identified.
-* Short captures are mostly "unknown": a UART needs 8 good frames, and I2C a whole transaction after the first.
+* Short captures are mostly "unknown": a UART needs 12 good frames, and I2C a whole transaction after the first.
 
 ## 7a. How often it is right
 
@@ -220,18 +221,18 @@ claimed. **Guess**: wrong, but flagged inferred. **Wrong-known**: flagged known 
 |-----------|------:|--------:|------:|------------:|
 | clean | 97.6 | 0.9 | 1.5 | 0.0 |
 | jitter 5 % of a bit | 96.0 | 2.6 | 1.2 | 0.2 |
-| jitter 15 % | 41.7 | 57.7 | 0.7 | 0.0 |
-| listening starts mid-message | 81.4 | 17.2 | 1.2 | 0.1 |
+| jitter 15 % | 41.7 | 58.2 | 0.1 | 0.0 |
+| listening starts mid-message | 81.4 | 17.3 | 1.2 | 0.1 |
 | spikes of 1 to 3 clocks | 97.8 | 0.9 | 1.2 | 0.0 |
 | spikes of 6 to 60 clocks | 40.9 | 57.9 | 0.6 | 0.6 |
 | sender stops after about 24 edges | 57.4 | 42.6 | 0.0 | 0.0 |
-| about 60 edges | 73.7 | 25.0 | 1.3 | 0.0 |
-| about 150 edges | 95.0 | 4.9 | 0.1 | 0.0 |
-| **all** | **75.7** | **23.3** | **0.9** | **0.09** |
+| about 60 edges | 66.3 | 33.5 | 0.2 | 0.0 |
+| about 150 edges | 94.3 | 5.6 | 0.1 | 0.0 |
+| **all** | **74.8** | **24.4** | **0.7** | **0.09** |
 
-(Percent. Part of "right" is correctly saying nothing for noise, Manchester and 8E1.) On 10,800 further cases with other
-seeds, not used while improving the model: 75.7 right, 23.5 unknown, 0.7 guess, 0.13 wrong-known. Before these changes,
-on the same harness: 65.3 right, 26.2 unknown, 8.2 guess, 0.29 wrong-known.
+(Percent, with 12 good frames required. Part of "right" is correctly saying nothing for noise, Manchester and 8E1.) On
+10,800 further cases with other seeds: 74.7 right, 24.6 unknown, 0.6 guess, 0.14 wrong-known. A second, nastier set and
+what it found: [verification.md](verification.md), section 4a.
 
 ## 8. Cost of the any-traffic path, feature by feature
 
