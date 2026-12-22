@@ -107,3 +107,7 @@ jobs:
         run: sh formal/nec_rx/run.sh sby
       - name: DHT sensor reader program proof, any waveform (and three mutants)
         run: sh formal/dht_rx/run.sh sby
+      - name: 74HC165 input chain program proof (and three mutants)
+        run: sh formal/hc165/run.sh sby
+      - name: I2S transmitter program proof (and three mutants)
+        run: sh formal/i2s_tx/run.sh sby
