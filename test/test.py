@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sw", "model"))
 import smc  # noqa: E402
 import usb_token  # noqa: E402
 import can_frame  # noqa: E402
+import usb_packet  # noqa: E402
 
 PROGRAMS = os.path.join(os.path.dirname(__file__), "..", "programs")
 ABITS = 5                      # the chip has 32 states per engine
@@ -614,3 +615,253 @@ async def test_irq_watermark(dut):
     await host.write(IRQ_LEVEL, 1)
     await ClockCycles(dut.clk, 4)
     assert irq() == 1
+
+
+def uart_bits(byte, stop=1):
+    return [0] + [(byte >> i) & 1 for i in range(8)] + [stop]
+
+
+def bit_reversed(byte):
+    return int(f"{byte:08b}"[::-1], 2)
+
+
+async def read_all(host, count):
+    """Read `count` received bytes and check that nothing else is waiting."""
+    got = [await host.read(RX) for _ in range(count)]
+    assert int(await host.read(FIFO_STATUS)) & 4, "more bytes than expected"
+    return got
+
+
+@cocotb.test()
+async def test_uart_rx(dut):
+    """Engine 0 receives UART frames (8N1) back to back, also from a sender 3 % fast and 3 % slow; it ignores a glitch,
+    drops a byte with a bad stop bit and flags that on its line pin until the next good start bit."""
+    host = await start(dut)
+    await host.load_program(0, "uart_rx")
+    await host.write(SEL, 0)
+    await host.write(PIN_IN, 12)                    # RX = uio[1]
+    await host.write(PIN_LINE, 13)                  # framing error flag = uio[2], low = error
+    await host.write(PER_LO, 8)                     # a tick every 8 clocks: a bit is 64 clocks
+    await host.write(CTRL, CTRL_ENABLE)
+    error_flag = lambda: not (int(dut.uio_out.value) >> 2) & 1
+
+    data = [0x55, 0xA3, 0x01, 0x00, 0xFF, 0x80]
+    for clocks_per_bit in (64, 62, 66):
+        await drive_bits(dut, [b for byte in data for b in uart_bits(byte)], clocks_per_bit)
+        got = await read_all(host, len(data))
+        assert got == [bit_reversed(b) for b in data], f"{clocks_per_bit} clocks/bit: got {[hex(v) for v in got]}"
+    assert not error_flag()
+
+    dut.uio_in.value = 0xFD                         # a glitch much shorter than half a bit
+    await ClockCycles(dut.clk, 16)
+    dut.uio_in.value = 0xFF
+    await ClockCycles(dut.clk, 800)
+    await read_all(host, 0)
+
+    await drive_bits(dut, uart_bits(0x42, stop=0), 64)
+    assert error_flag(), "a low stop bit is a framing error"
+    await read_all(host, 0)
+    await drive_bits(dut, uart_bits(0x42), 64)
+    assert await read_all(host, 1) == [bit_reversed(0x42)]
+    assert not error_flag()
+
+
+async def spi_controller(dut, out_bytes, half=10):
+    """A mode 0 SPI controller: MOSI = uio[1], SCK = uio[3], MISO = the chip's uio[0]. Returns the bytes read on MISO."""
+    def pins(sck, mosi):
+        dut.uio_in.value = 0xF5 | (mosi << 1) | (sck << 3)
+    received = []
+    for byte in out_bytes:
+        value = 0
+        for i in range(7, -1, -1):
+            pins(0, (byte >> i) & 1)
+            await ClockCycles(dut.clk, half)
+            assert int(dut.uio_oe.value) & 1, "MISO must be driven"
+            value = (value << 1) | (int(dut.uio_out.value) & 1)        # sampled at the rising edge
+            pins(1, (byte >> i) & 1)
+            await ClockCycles(dut.clk, half)
+        pins(0, 0)
+        received.append(value)
+    await ClockCycles(dut.clk, 4 * half)
+    return received
+
+
+@cocotb.test()
+async def test_spi_peripheral(dut):
+    """Engine 1 is an SPI peripheral: three bytes back to back are received, the first two answered from the transmit FIFO
+    and the third (FIFO empty) with 0x00; then a slow byte. Also a first byte after enable with nothing to answer."""
+    host = await start(dut)
+    await host.load_program(1, "spi_peripheral_mode0")
+    await host.write(SEL, 1)
+    await host.write(PIN_LINE, 11)                  # MISO -> uio[0]
+    await host.write(PIN_IN, 12)                    # MOSI <- uio[1]
+    await host.write(PIN_IN2, 14)                   # SCK  <- uio[3]
+    await host.write(PER_LO, 2)                     # a half period of 10 clocks is 5 ticks
+    dut.uio_in.value = 0xF5                         # SCK and MOSI low before the engine starts
+    await host.write(CTRL, CTRL_ENABLE)             # nothing queued: the very first byte is answered with 0x00
+    await ClockCycles(dut.clk, 40)
+    assert await spi_controller(dut, [0x96]) == [0x00]
+    assert await read_all(host, 1) == [0x96]
+    await host.write(CTRL, 0)                       # and again from a fresh start, with replies queued before enable
+    await host.write(TX, 0x3C)
+    await host.write(TX, 0x81)
+    await host.write(CTRL, CTRL_ENABLE)
+    await ClockCycles(dut.clk, 40)
+
+    miso = await spi_controller(dut, [0xA5, 0x0F, 0xC1])
+    assert miso == [0x3C, 0x81, 0x00], f"controller read {[hex(v) for v in miso]}"
+    assert await read_all(host, 3) == [0xA5, 0x0F, 0xC1]
+
+    await host.write(TX, 0xF0)
+    await ClockCycles(dut.clk, 40)
+    assert await spi_controller(dut, [0x5A], half=100) == [0xF0]
+    assert await read_all(host, 1) == [0x5A]
+
+
+async def usb_capture(dut, count, timeout=30000):
+    """Record `count` packets from D- level = uio[0], SE0 = uio[1], driver enable (active low) = uio[2]:
+    one list of (level, se0) per clock for each time the driver is on."""
+    packets, current = [], None
+    for _ in range(timeout):
+        await RisingEdge(dut.clk)
+        out = int(dut.uio_out.value)
+        if int(dut.uio_oe.value) & 4 and not out & 4:
+            current = [] if current is None else current
+            current.append((out & 1, (out >> 1) & 1))
+        elif current is not None:
+            packets.append(current)
+            current = None
+            if len(packets) == count:
+                return packets
+    raise AssertionError(f"saw {len(packets)} packets, expected {count}")
+
+
+def check_usb_packet(packet, expected, clocks_per_bit):
+    """The driver-on samples must be: J, then `expected`, one level per bit time, then SE0 for 2 bits, then J for 1."""
+    first = next(i for i, (level, _) in enumerate(packet) if level == 0)          # SYNC starts with K
+    end = first + len(expected) * clocks_per_bit
+    assert all(sample == (1, 0) for sample in packet[:first]), "J before SYNC"
+    for i, level in enumerate(expected):
+        window = packet[first + i * clocks_per_bit:first + (i + 1) * clocks_per_bit]
+        assert window == [(level, 0)] * clocks_per_bit, f"bit {i} of {len(expected)}: want level {level}"
+    assert packet[end:] == [(0, 1)] * (2 * clocks_per_bit) + [(1, 0)] * clocks_per_bit, "end of packet: SE0 SE0 J"
+
+
+async def usb_tx_setup(dut, program):
+    host = await start(dut)
+    await host.load_program(1, program)
+    await host.write(SEL, 1)
+    await host.write(PIN_LINE, 11)
+    await host.write(PIN_SCK, 12)
+    await host.write(PIN_CS, 13)
+    await host.write(PER_LO, 5)                     # 40 clocks per bit: 1.5 Mbit/s with the 60 MHz chip clock
+    return host
+
+
+@cocotb.test()
+async def test_usb_token_tx_eop(dut):
+    """Engine 1 sends tokens with CRC-5 and a real end of packet; every level matches the model."""
+    host = await usb_tx_setup(dut, "usb_ls_token_tx_eop")
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI)
+    for token in (("IN", 0x7F, 0xF), ("SETUP", 0x00, 0x0), ("OUT", 0x15, 0xE)):
+        host_bytes, expected = usb_token.token(*token)
+        capture = cocotb.start_soon(usb_capture(dut, 1))
+        for byte in host_bytes:
+            await host.write(TX, byte)
+        check_usb_packet((await capture)[0], expected, 40)
+
+
+@cocotb.test()
+async def test_usb_packet_tx(dut):
+    """Engine 1 sends handshakes and data packets (CRC-16, stuffing) with end of packet; every level matches the model.
+    The host writes while the packet is already on the wire."""
+    host = await usb_tx_setup(dut, "usb_ls_packet_tx")
+    await host.write(CRC_WIDTH, 16)
+    await host.write(CRC_POLY, 0x05)
+    await host.write(CRC_POLY + 1, 0x80)
+    await host.write(CRC_INIT, 0xFF)
+    await host.write(CRC_INIT + 1, 0xFF)
+    await host.write(CRC_INVERT, 1)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI)
+
+    packets = [(usb_packet.ACK, None), (usb_packet.NAK, None), (usb_packet.STALL, None),
+               (usb_packet.DATA1, []),
+               (usb_packet.DATA0, [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x40, 0x00]),
+               (usb_packet.DATA1, [0xFF] * 8),      # as many stuff bits as possible
+               (usb_packet.DATA0, [0x7E]),
+               (usb_packet.ACK, None)]
+    for pid, data in packets:
+        host_bytes = [0 if data is None else len(data) + 1]
+        host_bytes += [usb_packet.reverse(b) for b in [usb_packet.SYNC, pid] + (data or [])]
+        capture = cocotb.start_soon(usb_capture(dut, 1))
+        for byte in host_bytes:
+            await host.write(TX, byte)
+        check_usb_packet((await capture)[0], usb_packet.levels(pid, data), 40)
+
+
+@cocotb.test()
+async def test_can_error_frame(dut):
+    """Engine 1 watches a CAN bus: a normal frame full of stuff bits is not reported, an error frame is; then the host
+    makes it send an error flag of exactly 6 dominant bits."""
+    host = await start(dut)
+    await host.load_program(1, "can_error_frame")
+    await host.write(SEL, 1)
+    await host.write(PIN_LINE, 11)
+    await host.write(PIN_IN, 11)                    # the same pin: the bus
+    await host.write(PER_LO, 2)                     # 16 clocks per bit
+    await host.write(CTRL, CTRL_ENABLE | CTRL_OPEN_DRAIN)
+
+    _, wire = can_frame.frame(0x000, [0x00, 0x00])  # long dominant runs, never more than 5
+    await drive_bits(dut, wire + [1, 0, 1] + [1] * 7, pin=0)          # CRC delimiter, ACK, ACK delimiter, EOF
+    await read_all(host, 0)
+    await drive_bits(dut, [0] * 5 + [1] * 12, pin=0)
+    await read_all(host, 0)
+    for flag_bits in (6, 12):                       # one flag, or flags of several nodes overlapping
+        await drive_bits(dut, [0, 0, 1, 0] + [1] * 3 + [0] * flag_bits + [1] * 8, pin=0)
+        assert await read_all(host, 1) == [1], f"error frame with {flag_bits} dominant bits"
+
+    for other in (None, [1, 1, 1] + [0] * 6):       # alone, then with another node's flag overlapping ours
+        dut.uio_in.value = 0xFF
+        bus = cocotb.start_soon(can_bus(dut, other, 16 * 30))
+        await host.write(TX, 0)
+        start_cycle, log = await bus
+        dominant = 6 if other is None else 9
+        assert log.count(0) == 16 * dominant and log[start_cycle:start_cycle + 16 * dominant] == [0] * (16 * dominant), \
+            f"expected one dominant run of {dominant} bits, saw {log.count(0)} dominant clocks"
+        assert await read_all(host, 1) == [2], "our own error frame"
+
+
+@cocotb.test()
+async def test_ws2812_tx(dut):
+    """Engine 0 drives a WS2812 strip: the length of every high and low pulse, for two LEDs' worth of bytes."""
+    host = await start(dut)
+    await host.load_program(0, "ws2812_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)
+    data = [0x00, 0xFF, 0xA5, 0x5A, 0x80, 0x01]
+    for byte in data:
+        await host.write(TX, byte)
+
+    async def pulses(count):
+        result, length, last = [], 0, 0
+        for _ in range(8000):
+            await RisingEdge(dut.clk)
+            level = int(dut.uio_out.value) & 1
+            if level != last:
+                result.append(length)
+                length, last = 0, level
+                if len(result) == 2 * count:
+                    return result[1:]               # drop the idle time before the first pulse
+            length += 1
+        raise AssertionError(f"only {len(result)} edges")
+
+    capture = cocotb.start_soon(pulses(8 * len(data)))
+    await host.write(CTRL, CTRL_ENABLE)             # tick period 1 (reset value): a phase is 24 clocks
+    got = await capture
+    expected = []
+    for i, bit in enumerate((byte >> (7 - k)) & 1 for byte in data for k in range(8)):
+        low = 24 if bit else 48
+        expected += [48 if bit else 24, low + (2 if i % 8 == 7 else 0)]
+    assert got == expected[:-1], f"pulse lengths differ at {[i for i, (a, b) in enumerate(zip(got, expected)) if a != b][:4]}"
+    await ClockCycles(dut.clk, 500)
+    assert int(dut.uio_oe.value) & 1 and not int(dut.uio_out.value) & 1, "the line idles low"

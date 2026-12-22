@@ -1,0 +1,18 @@
+# WS2812 ("NeoPixel") LED strip transmitter: one wire, each bit a high pulse whose length is the value.
+# A bit has three equal phases: high, the data bit, low. So a 0 is high for one phase and a 1 for two.
+# With a phase of 24 clocks at 60 MHz (tick period 1): 0 = 0.4 us high, 1 = 0.8 us high, a bit is 1.2 us.
+# The host sends the bytes in the strip's order (green, red, blue per LED), MSB first, nothing reversed. Bytes follow each
+# other while the FIFO has data (the low phase before a new byte is 2 ticks longer, which the LEDs tolerate).
+# The line then stays low; the LEDs take over the colours after it has been low long enough (check the strip's data
+# sheet: 50 us for older parts, about 300 us for newer ones), so the host must not pause that long inside one update.
+program ws2812_tx
+  state IDLE  { dwell 0; pins line=0;
+                on tx_nonempty -> LOAD;  else -> IDLE }
+  state LOAD  { dwell 0; pull; c0 = 8;
+                else -> HIGH }
+  state HIGH  { dwell 23; pins line=1;
+                else -> DATA }
+  state DATA  { dwell 23; shift_out_msb; c0--;
+                else -> LOW }
+  state LOW   { dwell 23; pins line=0;
+                on c0_zero -> IDLE;  else -> HIGH }

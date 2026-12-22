@@ -1,0 +1,47 @@
+# CAN ERROR FRAMES: watches the bus for an error flag and sends one when the host asks. Bit time = 8 ticks.
+# An active error flag is 6 dominant bits, which stuffing forbids in a normal frame; it is followed by a delimiter of
+# 8 recessive bits. (An overload frame looks the same and is reported the same way.)
+# Wiring: `line` open drain on the bus, input pin 1 on the same bus. It can share the bus with a frame receiver or
+# transmitter running on the other engine.
+# Send: any byte written by the host drives 6 dominant bits as soon as no dominant run is being timed. The byte's value
+# is ignored.
+# Result bytes pushed to the host, once the 8-bit delimiter has been seen: 1 = another node's error frame,
+# 2 = the one we sent.
+# Not done: flags are not raised automatically on a stuff, CRC, form or bit error (no program condition sees those),
+# and there are no error counters and no error-passive (recessive) flag.
+program can_error_frame
+  state IDLE  { dwell 0; pins line=1;
+                on tx_nonempty -> SEND;  on in_low -> HALF;  else -> IDLE }
+
+  # time a dominant run: check the middle of the first bit, then of five more
+  state HALF  { dwell 3; c0 = 5;
+                on in_high -> IDLE;  else -> COUNT }
+  state COUNT { dwell 7; c0--;
+                on in_high -> IDLE;  on c0_zero -> WREL;  else -> COUNT }
+
+  # the flag is on the bus (other nodes may stretch it): wait for recessive, then check 8 recessive bits
+  state WREL  { dwell 0;
+                on in_high -> DH;  else -> WREL }
+  state DH    { dwell 3; c0 = 7;
+                on in_low -> HALF;  else -> DEL }
+  state DEL   { dwell 7; c0--;
+                on in_low -> HALF;  on c0_zero -> REP;  else -> DEL }
+  state REP   { dwell 0;
+                on c1_zero -> R1;  else -> R2 }
+  state R1    { dwell 0; c0 = 1;
+                else -> PUSH }
+  state R2    { dwell 0; c0 = 2; c1--;
+                else -> PUSH }
+  state PUSH  { dwell 0; push_c0;
+                else -> IDLE }
+
+  # send our own flag; c1 = 1 remembers that the delimiter that follows is ours
+  state SEND  { dwell 0; pull; c1 = 1;
+                else -> F1 }
+  state F1    { dwell 23; pins line=0;
+                else -> F2 }
+  state F2    { dwell 23;
+                else -> RELS }
+  # release, and give our own input synchronizer time to see it
+  state RELS  { dwell 1; pins line=1;
+                else -> WREL }
