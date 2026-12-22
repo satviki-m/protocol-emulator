@@ -53,5 +53,11 @@ module frame_proof #(
     end
     if (done) assert (crc_ok);                               // the CRC of the whole frame checks out
   end
+  // progress: with reset released the frame is finished within BOUND cycles, whatever the data is, so the asserts on
+  // `done` and on the received bits are reached (BOUND: data + CRC + the most stuff bits + start and finish)
+  localparam integer BOUND = M + CW + (M + CW) / (LIMIT - 1) + 3;
+  reg [7:0] age = 8'd0;
+  always @(posedge clk) age <= !rst_n ? 8'd0 : (age == 8'd255) ? age : age + 8'd1;
+  always @* if (!first && rst_n && age >= BOUND) assert (done);
   always @* if (!first) cover (done);
 endmodule

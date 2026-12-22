@@ -13,7 +13,10 @@ module can_rx_proof (
     input wire rst_n,
     input wire tick,
     input wire miso,
-    input wire resync_en
+    input wire resync_en,
+    output wire       mon_push,     // the mon_* outputs are for can_rx_cover.v
+    output wire [7:0] mon_data,
+    output wire [3:0] mon_state
 );
   // state numbers, in the order the program lists them
   localparam IDLE = 0, HALF = 1, B1 = 2, P1 = 3, B2 = 4, P2 = 5, B3 = 6, P3 = 7, D = 8, DP = 9, CR = 10, C = 11, ST = 12;
@@ -32,6 +35,10 @@ module can_rx_proof (
       .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0),
       .rx_push(rx_push), .rx_data(rx_data), .state(state), .c0(c0), .c1(c1), .dwell_o(dwell_o), .rx_o(rx_o),
       .rx_state_o(rx_state_o));
+
+  assign mon_push = rx_push;
+  assign mon_data = rx_data;
+  assign mon_state = state;
 
   // ---- monitor ----
   reg f_past = 1'b0;

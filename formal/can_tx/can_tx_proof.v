@@ -16,7 +16,12 @@ module can_tx_proof (
     input wire       tick,
     input wire       tx_valid,
     input wire [7:0] tx_data,
-    input wire       miso
+    input wire       miso,
+    output wire       mon_pop,      // the mon_* outputs are for can_tx_cover.v
+    output wire       mon_push,
+    output wire [7:0] mon_data,
+    output wire       mon_line,
+    output wire [4:0] mon_state
 );
   // state numbers, in the order the program lists them
   localparam IDLE = 0, LEN = 1, PULL = 2, A_S = 3, A_M = 4, A_ML = 5, A_ST = 6, A_STM = 7, H_S1 = 8, H_S = 9, H_ST = 10,
@@ -37,6 +42,12 @@ module can_tx_proof (
       .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0),
       .pop(pop), .rx_push(rx_push), .rx_data(rx_data), .line(line), .state(state), .c0(c0), .c1(c1), .dwell_o(dwell_o),
       .sh_o(sh_o), .rx_o(rx_o), .tx_state_o(tx_state_o));
+
+  assign mon_pop = pop;
+  assign mon_push = rx_push;
+  assign mon_data = rx_data;
+  assign mon_line = line;
+  assign mon_state = state;
 
   // ---- monitor ----
   reg f_past = 1'b0;

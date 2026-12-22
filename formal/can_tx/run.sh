@@ -5,6 +5,9 @@ SBY=${1:-yowasp-sby}
 PROG=../../programs/can_frame_tx.sm
 python ../../sw/compiler/smc.py $PROG table.vh || exit 1
 $SBY -f can_tx.sby || exit 1
+# progress: a whole frame must go through (the assertions alone hold for a program that does nothing)
+python ../can_vector.py vector.vh || exit 1
+$SBY -f can_tx_cover.sby || exit 1
 
 # The proof must not go through for a broken program. Two mutants: a header field that forgets one stuff bit, and a
 # data byte that is one bit short.

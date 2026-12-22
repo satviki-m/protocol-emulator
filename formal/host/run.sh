@@ -34,7 +34,15 @@ check() { kind=$1; name=$2; src=$3
 set -f
 for k in fifo spi regs pins; do check $k $k ../../src; rc=$?; show $k; [ $rc = 0 ] || exit 1; done
 job fifo_cover cover 16 byte_fifo ../../src fifo_proof.v fifo_proof $FIFO; rc=$?; show fifo_cover; [ $rc = 0 ] || exit 1
-job spi_cover cover 240 host_spi_slave ../../src spi_cover.v spi_cover; rc=$?; show spi_cover; [ $rc = 0 ] || exit 1
+# the cover goes through the proof harness: same RTL, assumptions and probe connections, under the instance `chk`
+SPIC=$(for c in $SPI; do printf 'chk.%s=chk.%s ' "${c%=*}" "${c#*=}"; done)
+{ printf '[options]\nmode cover\ndepth 240\n\n[engines]\nsmtbmc z3\n\n[script]\n'
+  printf 'read_verilog -formal host_spi_slave.v\nread_verilog -formal spi_slave_proof.v\nread_verilog -formal spi_cover.v\n'
+  printf 'hierarchy -top spi_cover\nproc\nflatten\ncd spi_cover\n'
+  for c in $SPIC; do printf 'connect -set %s\n' "$c" | tr = ' '; done
+  printf 'cd ..\nprep -top spi_cover\n\n[files]\n../../src/host_spi_slave.v\nspi_slave_proof.v\nspi_cover.v\n'
+} > spi_cover.sby
+$SBY -f spi_cover.sby > spi_cover.log 2>&1; rc=$?; show spi_cover; [ $rc = 0 ] || exit 1
 
 mutant() {  # kind module sed-expression
   mkdir -p mutant

@@ -6,6 +6,9 @@ SBY=${1:-yowasp-sby}
 PROG=../../programs/can_frame_rx_var.sm
 python ../../sw/compiler/smc.py $PROG table.vh
 $SBY -f can_rx.sby
+# progress: a whole frame must go through (the assertions alone hold for a program that does nothing)
+python ../can_vector.py vector.vh
+$SBY -f can_rx_cover.sby
 
 # The proof must fail for a broken program (otherwise it proves nothing). Two mutants: a third field one bit too long,
 # and a data byte counter that is not decremented.

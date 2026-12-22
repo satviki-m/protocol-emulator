@@ -17,8 +17,9 @@ module spi_cover (input wire clk);
   wire miso, wr_pulse, rd_pulse;
   wire [6:0] addr;
   wire [7:0] wdata;
-  host_spi_slave dut (.clk(clk), .rst_n(rst_n), .sck_i(sck), .csn_i(csn), .mosi_i(mosi), .miso_o(miso),
-                      .addr(addr), .wdata(wdata), .wr_pulse(wr_pulse), .rd_pulse(rd_pulse), .rdata(8'hA5));
+  // through the proof's harness, so that its host-timing assumptions and claims hold on this very trace
+  spi_slave_proof chk (.clk(clk), .rst_n(rst_n), .sck(sck), .csn(csn), .mosi(mosi), .rdata(8'hA5),
+                       .mon_miso(miso), .mon_wr(wr_pulse), .mon_rd(rd_pulse), .mon_addr(addr), .mon_wdata(wdata));
 
   reg       wrote = 1'b0, sck_q = 1'b0;
   reg [15:0] got = 16'd0;                               // what the host samples at its rising edges

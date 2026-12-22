@@ -29,6 +29,9 @@ module crc_vectors (input wire clk);
     assert ((rev5(usb5_crc[4:0]) ^ 5'h1F) == 5'h19);
     assert ((rev16(usb16_crc) ^ 16'hFFFF) == 16'hB4C8);
   end
-  // the harness has to actually get there
+  // the harness has to actually get there: a deadline (checked in the bounded run) as well as the cover
+  reg [6:0] cyc = 7'd0;
+  always @(posedge clk) if (cyc != 7'd127) cyc <= cyc + 7'd1;
+  always @* if (cyc == 7'd74) assert (n == 7'd72);
   always @* if (!first) cover (n == 7'd72);
 endmodule

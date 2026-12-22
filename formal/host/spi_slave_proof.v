@@ -15,11 +15,21 @@ module spi_slave_proof #(parameter HALF = 3) (
     input wire       sck,
     input wire       csn,
     input wire       mosi,
-    input wire [7:0] rdata
+    input wire [7:0] rdata,
+    output wire       mon_miso,     // the mon_* outputs are for spi_cover.v
+    output wire       mon_wr,
+    output wire       mon_rd,
+    output wire [6:0] mon_addr,
+    output wire [7:0] mon_wdata
 );
   wire miso, wr_pulse, rd_pulse;
   wire [6:0] addr;
   wire [7:0] wdata;
+  assign mon_miso = miso;
+  assign mon_wr = wr_pulse;
+  assign mon_rd = rd_pulse;
+  assign mon_addr = addr;
+  assign mon_wdata = wdata;
   host_spi_slave dut (.clk(clk), .rst_n(rst_n), .sck_i(sck), .csn_i(csn), .mosi_i(mosi), .miso_o(miso),
                       .addr(addr), .wdata(wdata), .wr_pulse(wr_pulse), .rd_pulse(rd_pulse), .rdata(rdata));
   (* keep *) wire [3:0] p_count;                        // connected in the script: induction needs the engine room
