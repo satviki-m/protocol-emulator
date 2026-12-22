@@ -84,7 +84,7 @@ def make_files(program, settings, source=None, out=OUT):
     wiring = [[label, "P%d" % image["settings"][key], pin_name(image["settings"][key])]
               for key, label in labels.items() if image["settings"].get(key, smimage.NO_PIN) != smimage.NO_PIN]
     return {"folder": folder, "wiring": wiring, "bit_rate": image["bit_rate"], "engine": image["engine"],
-            "states": len(image["states"]), "main": main,
+            "states": len(image["states"]), "main": main, "warnings": image["warnings"],
             "command": "mpremote cp protoemu.py board.py image.json : + run main.py"}
 
 

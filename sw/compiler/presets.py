@@ -36,6 +36,9 @@ def _preset(about, pins, demo, ticks=8, rate=None, settings=None, same=None, mas
             "same": same or {}, "master": master, "engine": engine}
 
 
+_USB_OUTPUTS = {"pin_line": "D-", "pin_sck": "SE0", "pin_cs": "driver enable (active low)"}
+USB_DATA = dict(USB, crc_width=16, crc_poly=0x8005, crc_init=0xFFFF, crc_residue=0x800D)     # data packets use CRC-16
+
 _I2C_DEMO = """engine.start()
 engine.send(bytes([0x50 << 1]))          # one byte: here, "write to device 0x50"
 result = engine.read(1)
@@ -85,6 +88,51 @@ engine.send(bytes([0x01, 0xB4, 0x00, 0x00]))        # queue the whole packet BEF
 engine.start()
 print("sent")
 """, rate=1500000, settings=dict(USB, stuffing=1, nrzi=1), engine=1),
+    "usb_ls_token_tx_eop": _preset(
+        "Send a USB low-speed token with its end of packet (needs a transceiver or gates for D+).", _USB_OUTPUTS,
+        """# SETUP to address 0, endpoint 0: SYNC, PID and the address bits, each byte bit-reversed.
+engine.send(bytes([0x01, 0xB4, 0x00, 0x00]))        # queue the whole packet BEFORE starting
+engine.start()
+print("sent")
+""", rate=1500000, settings=dict(USB, stuffing=1, nrzi=1), engine=1),
+    "usb_ls_packet_tx": _preset(
+        "Send a USB low-speed handshake or data packet (needs a transceiver or gates for D+).", _USB_OUTPUTS,
+        """# an ACK: 0 (a handshake), SYNC, PID, each byte bit-reversed. A data packet starts with 1 + the number of data
+# bytes, for example DATA0 with the one byte 0x7E: [2, 0x01, 0xC3, 0x7E]
+engine.send(bytes([0x00, 0x01, 0x4B]))              # queue it BEFORE starting (8 bytes fit: up to 5 data bytes)
+engine.start()
+print("sent")
+""", rate=1500000, settings=dict(USB_DATA, stuffing=1, nrzi=1), engine=1),
+    "can_error_frame": _preset(
+        "Watch a CAN bus for error frames (and send one on request).", {"pin_line": "CAN bus"},
+        "# engine.send(b\"\\x00\") makes it send an error flag. Received: 1 = another node's, 2 = ours.\n" + _LISTEN,
+        rate=500000, settings={"open_drain": 1}, same={"pin_in": "pin_line"}, engine=1),
+    "uart_rx": _preset(
+        "Receive serial data (UART, 8N1).", {"pin_in": "RX"},
+        """engine.start()
+print("listening for 10 seconds...")
+start = time.ticks_ms()
+while time.ticks_diff(time.ticks_ms(), start) < 10000:
+    data = engine.read_available()
+    if data:                                        # each byte arrives bit-reversed
+        print("received", bytes(int("{:08b}".format(b)[::-1], 2) for b in data))
+if engine.status()["rx_overflow"]:
+    print("some bytes were lost: the 8-byte receive FIFO filled up")
+""", rate=115200),
+    # the other side makes the clock: a period of 2 allows SCK up to clock/16 (a half period of 4 ticks)
+    "spi_peripheral_mode0": _preset(
+        "Be an SPI peripheral, mode 0, without chip select. SCK up to 3.75 MHz.",
+        {"pin_in": "MOSI", "pin_in2": "SCK", "pin_line": "MISO"},
+        "engine.send(b\"\\xa5\")          # the reply to the first byte; SCK must be low and quiet now\n" + _LISTEN,
+        ticks=None, settings={"period": 2}),
+    # no bit rate: a phase of the program is 24 ticks, so one tick per clock gives the LEDs' timing at 60 MHz
+    "ws2812_tx": _preset(
+        "Drive WS2812 (NeoPixel) LEDs. Needs a 60 MHz chip clock.", {"pin_line": "LED data in"},
+        """# two LEDs, three bytes each in the order green, red, blue: the first red, the second green
+engine.send(bytes([0, 32, 0,  32, 0, 0]))       # queue BEFORE starting: a slow host would leave gaps that latch
+engine.start()
+print("sent")
+""", ticks=None, settings={"period": 1}),
     "flag_watch": _preset(
         "Report every time a signal falls from high to low.", {"pin_in": "watched signal"},
         _LISTEN, ticks=None, settings={"period": 2}),

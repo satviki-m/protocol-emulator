@@ -160,7 +160,7 @@ def build(text, overrides=(), presets=True):
     _, words = smc.encode(order, states, ABITS)
     table = [[(word >> (8 * i)) & 0xFF for i in range(WORD_BYTES)] for word in words]
     return {"name": name, "states": order, "table": table, "settings": settings,
-            "engine": engine, "clock": clock, "bit_rate": rate}
+            "engine": engine, "clock": clock, "bit_rate": rate, "warnings": smc.reset_warnings(order, states)}
 
 
 def main(argv):
@@ -173,6 +173,8 @@ def main(argv):
     except smc.CompileError as e:
         print("error: %s" % e, file=sys.stderr)
         return 1
+    for warning in image["warnings"]:
+        print("warning: " + warning, file=sys.stderr)
     with open(argv[2], "w", encoding="utf-8") as f:
         json.dump(image, f)
     rate = ", %d bit/s" % image["bit_rate"] if image["bit_rate"] else ""

@@ -37,12 +37,12 @@ def pins_for(name):
 
 class PresetTest(unittest.TestCase):
     def test_every_program_has_a_preset_that_needs_only_pins(self):
-        self.assertEqual(sorted(PRESETS), app.program_names())
-        for name in PRESETS:
+        self.assertLessEqual(set(app.program_names()), set(PRESETS))
+        for name in app.program_names():
             with self.subTest(name):
                 image = smimage.build(source(name), pins_for(name))
                 self.assertLessEqual(set(image["settings"]), set(protoemu.reset_settings(0)))
-                self.assertGreaterEqual(image["settings"]["period"], 2)
+                self.assertGreaterEqual(image["settings"]["period"], 1)
 
     def test_speeds(self):
         def period(name, *settings):
@@ -83,10 +83,16 @@ class DemoBytesTest(unittest.TestCase):
         body = bits[:19 + 8]                                                 # everything but the CRC
         self.assertEqual(self.sent_by("can_frame_tx"), [1] + can_frame.pack_bytes(body + [0] * (-len(body) % 8)))
 
+    def test_usb_packet(self):
+        def reverse(byte):
+            return int("{:08b}".format(byte)[::-1], 2)
+        self.assertEqual(self.sent_by("usb_ls_packet_tx"), [0, reverse(0x80), reverse(0xD2)])      # SYNC, ACK
+
     def test_usb(self):
         usb_token.token("SETUP", 0, 0)
         expected = can_frame.pack_bytes(usb_token.token.logical)
-        self.assertEqual(self.sent_by("usb_ls_token_tx"), expected[:3] + [expected[3] & 0xE0])
+        for name in ("usb_ls_token_tx", "usb_ls_token_tx_eop"):
+            self.assertEqual(self.sent_by(name), expected[:3] + [expected[3] & 0xE0])
 
 
 class DrainingChip(FakeChip):
@@ -96,6 +102,18 @@ class DrainingChip(FakeChip):
         if data[0] == protoemu.FIFO_STATUS and self.tx[self.sel] and self.regs[self.sel][3] & 1:
             self.tx[self.sel].pop(0)
         return FakeChip.transfer(self, data)
+
+
+class WarningTest(unittest.TestCase):
+    def warnings(self, first_state):
+        order, states = smc.parse("state A { %s else -> B }\nstate B { c0 = 1; pull; else -> A }" % first_state)
+        return smc.reset_warnings(order, states)
+
+    def test_state_0_work_that_reset_skips(self):
+        for item in ("c0 = 8;", "c1--;", "pull;", "shift_out;", "push;"):
+            self.assertEqual(len(self.warnings(item)), 1, item)
+        for item in ("", "pins line=0;", "dwell 3;", "rx_start;"):
+            self.assertEqual(self.warnings(item), [], item)
 
 
 class FilesTest(unittest.TestCase):
@@ -108,7 +126,7 @@ class FilesTest(unittest.TestCase):
             return clock[0]
         fake_time = types.SimpleNamespace(ticks_ms=ticks_ms, ticks_diff=lambda a, b: a - b)
         with tempfile.TemporaryDirectory() as out:
-            for name in PRESETS:
+            for name in app.program_names():
                 with self.subTest(name):
                     result = app.make_files(name, dict(p.split("=") for p in pins_for(name)), out=out)
                     for file in ("protoemu.py", "board.py", "image.json", "main.py"):

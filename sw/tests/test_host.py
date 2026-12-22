@@ -14,7 +14,8 @@ import warnings
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..", "..")
-for folder in (HERE, os.path.join(ROOT, "sw", "host"), os.path.join(ROOT, "sw", "compiler")):
+# test/ holds the helper modules that test.py imports
+for folder in (HERE, os.path.join(ROOT, "sw", "host"), os.path.join(ROOT, "sw", "compiler"), os.path.join(ROOT, "test")):
     sys.path.insert(0, folder)
 
 import protoemu  # noqa: E402

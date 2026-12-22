@@ -61,6 +61,7 @@
 
   <section id="result" hidden>
     <h2>3. Wire it up and run</h2>
+    <p class="error" id="warnings"></p>
     <table id="wiring"></table>
     <p class="soft" id="summary"></p>
     <p><button class="primary" id="run">Run on the board</button></p>
@@ -137,6 +138,7 @@ async function make() {
     $("error").textContent = e.message;
     return;
   }
+  $("warnings").textContent = built.warnings.map(w => "Warning: " + w).join(" ");
   $("wiring").replaceChildren();
   for (const [i, row] of [["Signal", "Pin", "On the chip"], ...built.wiring].entries()) {
     const tr = $("wiring").insertRow();
