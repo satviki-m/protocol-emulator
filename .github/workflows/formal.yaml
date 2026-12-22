@@ -115,3 +115,5 @@ jobs:
         run: sh formal/onewire/run.sh sby
       - name: PS/2 receiver program proof, parity and lost clock (and three mutants)
         run: sh formal/ps2_rx/run.sh sby
+      - name: LIN transmitter program proof (and five mutants)
+        run: sh formal/lin_tx/run.sh sby

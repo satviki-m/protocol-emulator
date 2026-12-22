@@ -54,5 +54,6 @@ check hc595          hc595_tx             's/on tx_nonempty -> LEN/on never -> L
 check ws2812         ws2812_tx            's/on tx_nonempty -> LOAD/on never -> LOAD/'
 check ws2812         sk6812_tx            's/on tx_nonempty -> LOAD/on never -> LOAD/'
 check servo          servo_tx             's/on tx_nonempty -> LOAD/on never -> LOAD/'
+check lin_tx         lin_tx               's/on tx_nonempty -> CMD/on never -> CMD/'
 rm -rf "$work"
 exit $status
