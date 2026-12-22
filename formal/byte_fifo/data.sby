@@ -1,0 +1,14 @@
+[options]
+mode bmc
+depth 20
+[engines]
+smtbmc z3
+[script]
+read -formal byte_fifo.v
+read -formal -DDATA fifo_proof.v
+prep -top fifo_proof
+memory_map
+opt -fast
+[files]
+../../src/byte_fifo.v
+fifo_proof.v

@@ -1,0 +1,12 @@
+[options]
+mode prove
+depth 4
+[engines]
+smtbmc z3
+[script]
+read -formal byte_fifo.v
+read -formal fifo_proof.v
+prep -top fifo_proof
+[files]
+../../src/byte_fifo.v
+fifo_proof.v
