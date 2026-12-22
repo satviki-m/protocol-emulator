@@ -291,7 +291,7 @@ module detect_measure (
   // ---- frame trials: for each length, how many frames in a row end with the line idle? ----
   // No timers: the bit-time counter restarts on every edge and gives one mid-bit strobe per bit time, shared by all
   // six trials, so each resynchronizes the way a UART receiver does.
-  wire strobe   = counting && step && sub2 == {1'b0, unit_r[19:1]};
+  wire strobe   = counting && step && sub_inc == {1'b0, unit_r[19:1]};   // not sub2: that waits for unit_done too
   wire flip     = measure && pause && level[0] != line_idle;   // the trials so far assumed the other polarity
   wire idle_now = flip ? level[0] : line_idle;
   wire forget   = clear || restart || flip || watch_start;
