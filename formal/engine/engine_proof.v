@@ -28,6 +28,8 @@ module engine_proof #(
   (* anyconst *) wire [3:0]  limit;
   (* anyconst *) wire [4:0]  width;
   (* anyconst *) wire [15:0] poly, init, residue;
+  (* anyconst *) wire [7:0]  pulse_long, pulse_timeout;
+  (* anyconst *) wire        pulse_rx;
 
   wire             pop, bit_sent, rx_push, line, sck, cs_n;
   wire [7:0]       rx_data, sh_o, rx_o;
@@ -41,13 +43,16 @@ module engine_proof #(
       .clk(clk), .rst_n(rst_n), .tick(tick), .tbl(tbl), .tx_valid(tx_valid), .tx_data(tx_data), .miso(miso), .miso2(miso2),
       .stuff_en(stuff_en), .nrzi_en(nrzi_en), .stuff_limit(limit), .stuff_only_ones(only_ones), .resync_en(resync_en),
       .crc_width(width), .crc_poly(poly), .crc_init(init), .crc_residue(residue), .crc_invert(crc_invert),
+      .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx),
       .pop(pop), .bit_sent(bit_sent), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .cs_n(cs_n),
       .state(state), .c0(c0), .c1(c1), .dwell_o(dwell_o), .sh_o(sh_o), .rx_o(rx_o), .rx_state_o(rx_state_o),
       .tx_state_o(tx_state_o));
 
-  // The one engine register with no port: the transmit NRZI level. engine.sby connects this wire to it, because
-  // induction needs to know that it matches the model's.
+  // Engine registers with no port: the transmit NRZI level and the pulse timer. run.sh connects these wires to them,
+  // because induction needs to know that they match the model's.
   (* keep *) wire probe_tx_prev;
+  (* keep *) wire probe_seen;
+  (* keep *) wire [7:0] probe_timer, probe_width;
 
   // ============================================ golden model ============================================
   reg [ABITS-1:0] m_state;
@@ -59,6 +64,14 @@ module engine_proof #(
   reg [15:0]      t_crc;  reg [3:0] t_run;  reg t_last, t_prev;            // transmit: CRC, stuffing run, NRZI level
   reg [15:0]      x_crc;  reg [3:0] x_run;  reg x_last, x_prev, x_err;     // receive: the same, plus the stuffing error
   reg             m_miso_q;
+  reg             m_seen;                       // pulse timer: an input edge since the state was entered,
+  reg [7:0]       m_timer, m_width;             // ticks since the last edge, and between the last two
+
+  wire       m_edge  = (miso != m_miso_q);
+  wire [8:0] m_sum   = m_timer + (tick ? 9'd1 : 9'd0);
+  wire [7:0] m_ticks = m_sum[8] ? 8'hFF : m_sum[7:0];                   // stops at 255
+  wire       m_long  = (m_width >= pulse_long);
+  wire       m_level = pulse_rx ? m_long : miso;                        // what `sample` and the receive ops take
 
   wire [15:0] mask = 16'hFFFF >> (5'd16 - width);
 
@@ -80,7 +93,10 @@ module engine_proof #(
       4'd10:   holds = !miso && !miso2;         // se0
       4'd11:   holds = !miso2;                  // in2_low
       4'd12:   holds = miso2;                   // in2_high
-      default: holds = 1'b0;                    // never, and the unused codes
+      4'd13:   holds = m_seen;                  // edge
+      4'd14:   holds = m_long;                  // long_pulse
+      4'd15:   holds = (m_timer >= pulse_timeout);
+      default: holds = 1'b0;                    // never
     endcase
   endfunction
 
@@ -116,7 +132,7 @@ module engine_proof #(
 
   // ---- receive: input level -> NRZI decode -> drop stuff bits -> CRC ----
   wire x_due  = stuff_en && (x_run >= limit);
-  wire x_bit  = nrzi_en ? (miso == x_prev) : miso;
+  wire x_bit  = nrzi_en ? (m_level == x_prev) : m_level;
   wire x_data = is_recv && !x_due;              // this wire bit is a data bit, not a stuff bit
   wire x_bad  = is_recv && x_due && (x_bit != (only_ones ? 1'b0 : !x_last));
   wire x_fb   = x_crc[width - 5'd1] ^ x_bit;
@@ -131,6 +147,7 @@ module engine_proof #(
   always @(posedge clk) begin
     m_miso_q <= miso;
     if (!rst_n) begin
+      m_seen <= 0; m_timer <= 0; m_width <= 0;
       m_state <= 0;
       m_dwell <= zero[3*AW+12 +: 5];
       m_line  <= (zero[3*AW+2 +: 2] != 2'd1);
@@ -140,6 +157,9 @@ module engine_proof #(
       t_crc <= init & mask; t_run <= 0; t_last <= 0; t_prev <= 1;
       x_crc <= init & mask; x_run <= 0; x_last <= 0; x_prev <= 1; x_err <= 0;
     end else begin
+      m_seen  <= m_edge || (m_seen && !enter);
+      m_timer <= m_edge ? 8'd0 : m_ticks;
+      if (m_edge) m_width <= m_ticks;
       if (tick && m_dwell != 5'd0) m_dwell <= m_dwell - 5'd1;
       if (enter) begin
         m_state <= go;
@@ -160,7 +180,7 @@ module engine_proof #(
         end
         if (e_op == 4'd2) begin m_line <= m_sh[0]; m_sh <= m_sh >> 1; end       // shift_out, LSB first
         if (e_op == 4'd3) begin m_line <= m_sh[7]; m_sh <= m_sh << 1; end       // shift_out_msb
-        if (e_op == 4'd4) m_rx <= {m_rx[6:0], miso};                            // sample
+        if (e_op == 4'd4) m_rx <= {m_rx[6:0], m_level};                         // sample
         if (is_send) begin
           m_line <= level;
           t_prev <= nrz;               // advances on every bit sent, also with NRZI off
@@ -176,7 +196,7 @@ module engine_proof #(
           m_left <= refill ? 4'd7 : m_left - 4'd1;
         end
         if (is_recv) begin
-          x_prev <= miso;
+          x_prev <= m_level;
           if (stuff_en) begin
             x_last <= x_bit;
             x_run  <= only_ones ? (x_bit ? x_run + 4'd1 : 4'd0) : (x_bit == x_last ? x_run + 4'd1 : 4'd1);
@@ -219,14 +239,16 @@ module engine_proof #(
     assert (rx_o == m_rx);
     assert (tx_state_o == {m_left, t_crc, t_run, t_last});
     assert (probe_tx_prev == t_prev);
+    assert (probe_seen == m_seen && probe_timer == m_timer && probe_width == m_width);
     assert (rx_state_o == {x_err, x_crc, x_run, x_last, x_prev});
 
     // host handshakes
     assert (pop == (rst_n && enter && (e_op == 4'd1 || refill)));
     assert (bit_sent == (enter && is_send));
-    assert (rx_push == (rst_n && enter && (e_op == 4'd5 || e_op == 4'd6 || e_op == 4'd15)));
+    assert (rx_push == (rst_n && enter && (e_op == 4'd5 || e_op == 4'd6 || e_op == 4'd7 || e_op == 4'd15)));
     if (rx_push) assert (rx_data == ((e_op == 4'd15) ? {6'd0, x_err, x_crc == (residue & mask)} :
-                                     (e_op == 4'd6)  ? {4'd0, m_c0} : m_rx));
+                                     (e_op == 4'd6)  ? {4'd0, m_c0} :
+                                     (e_op == 4'd7)  ? m_width : m_rx));
   end
 
 `ifdef COVER

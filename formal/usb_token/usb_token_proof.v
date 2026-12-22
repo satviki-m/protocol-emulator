@@ -19,6 +19,7 @@ module usb_token_proof (input wire clk);
   wire [ABITS-1:0] state;  wire [3:0] c0;  wire [4:0] dw;
 
   engine_slice #(.ABITS(ABITS)) dut (
+      .pulse_long(8'hFF), .pulse_timeout(8'hFF), .pulse_rx(1'b0),
       .clk(clk), .rst_n(rst_n), .tick(1'b1), .tbl(TABLE), .stuff_en(1'b1), .nrzi_en(1'b1), .resync_en(1'b0), .stuff_limit(4'd6), .stuff_only_ones(1'b1), .crc_width(5'd5), .crc_poly(16'h0005), .crc_init(16'h001F), .crc_residue(16'h000C), .crc_invert(1'b1), .tx_valid(npop < 3'd4), .tx_data(tx_data), .miso(1'b1), .miso2(1'b1),
       .pop(pop), .bit_sent(bit_sent), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .cs_n(cs_n),
       .state(state), .c0(c0), .dwell_o(dw), .sh_o(sh_o), .rx_o(rx_o));

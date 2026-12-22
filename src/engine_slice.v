@@ -27,6 +27,9 @@ module engine_slice #(
     input  wire [15:0]     crc_init,
     input  wire [15:0]     crc_residue,
     input  wire            crc_invert,
+    input  wire [7:0]      pulse_long,    // the last input pulse counts as long from this many ticks
+    input  wire [7:0]      pulse_timeout, // ticks without an input edge after which `timeout` holds
+    input  wire            pulse_rx,      // receive ops and `sample` take "was the last pulse long?" instead of the input pin
     output wire            pop,        // engine consumes tx_data this cycle
     output wire            bit_sent,   // a send_* op runs this cycle (observation point for the checks)
     output wire            rx_push,    // engine hands rx_data to the host this cycle
@@ -58,9 +61,22 @@ module engine_slice #(
   reg [W-1:0] cur;
   /* verilator lint_on UNUSEDSIGNAL */
   // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4 rx_lsb (last sampled input bit), 5 arb_lost (last sampled bit != driven line),
-  // 6 stuff_due (stuffer wants a stuff bit next), 7 in_low (input pin is 0), 8 in_high (input pin is 1), 9 c1_zero, 10 se0 (both inputs low), 11 in2_low, 12 in2_high, 13..15 unused (0)
+  // 6 stuff_due (stuffer wants a stuff bit next), 7 in_low (input pin is 0), 8 in_high (input pin is 1), 9 c1_zero, 10 se0 (both inputs low), 11 in2_low, 12 in2_high,
+  // 13 edge (input edge since this state was entered), 14 long_pulse, 15 timeout
   wire pipe_stuff_due;
-  wire [15:0] cv = {3'd0, miso2, !miso2, (!miso && !miso2), (c1 == 4'd0), miso, !miso, pipe_stuff_due, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
+
+  // ---- pulse timer: ticks between input edges, for protocols that carry data in pulse widths ----
+  // `timer` counts ticks since the last edge (and stops at 255); at an edge it is saved in `width`.
+  reg       miso_q;
+  reg       edge_seen;                  // an edge since the current state was entered
+  reg [7:0] timer, width;
+  wire      edge_now   = (miso != miso_q);
+  wire [7:0] timer_next = (tick && timer != 8'hFF) ? timer + 8'd1 : timer;
+  wire      long_pulse = (width >= pulse_long);
+  wire      timed_out  = (timer >= pulse_timeout);
+  wire      rx_level   = pulse_rx ? long_pulse : miso;
+
+  wire [15:0] cv = {timed_out, long_pulse, edge_seen, miso2, !miso2, (!miso && !miso2), (c1 == 4'd0), miso, !miso, pipe_stuff_due, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
 
   wire [AW-1:0] a0 = cur[0*AW +: AW];
   wire [AW-1:0] a1 = cur[1*AW +: AW];
@@ -128,7 +144,7 @@ module engine_slice #(
       .crc_width(crc_width), .crc_poly(crc_poly), .crc_init(crc_init), .crc_invert(crc_invert),
       .level(pipe_level), .stuff_due(pipe_stuff_due), .state_o(tx_pipe_state));
   assign pop     = rst_n && (pull_now || refill);
-  assign rx_push = rst_n && evaluate && (nw_blk == 4'd5 || nw_blk == 4'd6 || nw_blk == 4'd15);
+  assign rx_push = rst_n && evaluate && (nw_blk == 4'd5 || nw_blk == 4'd6 || nw_blk == 4'd7 || nw_blk == 4'd15);
 
   // ---- recv_* block ops: the input pin goes through NRZI decode -> stuff-bit removal -> CRC check ----
   //   recv_raw (12)     take a bit (not part of the CRC);  recv_data (13)  take a bit that is part of the CRC
@@ -141,7 +157,7 @@ module engine_slice #(
   wire rx_valid, rx_bit, rx_err, rx_crc_ok;
   wire [21:0] rx_pipe_state;
   rx_pipeline rx_pipe (
-      .clk(clk), .rst_n(rst_n), .restart(rx_start_now), .step(recv_now), .level(miso),
+      .clk(clk), .rst_n(rst_n), .restart(rx_start_now), .step(recv_now), .level(rx_level),
       .stuff_en(stuff_en), .stuff_limit(stuff_limit), .stuff_only_ones(stuff_only_ones), .nrzi_en(nrzi_en), .crc_en(nw_blk == 4'd13),
       .crc_width(crc_width), .crc_poly(crc_poly), .crc_init(crc_init), .crc_residue(crc_residue),
       .data_valid(rx_valid), .data_bit(rx_bit), .stuff_error(rx_err), .crc_ok(rx_crc_ok), .state_o(rx_pipe_state));
@@ -151,20 +167,20 @@ module engine_slice #(
     else if (recv_now && rx_err) stuff_error_seen <= 1'b1;
   assign rx_state_o = {stuff_error_seen, rx_pipe_state};
   assign rx_data = (nw_blk == 4'd15) ? {6'd0, stuff_error_seen, rx_crc_ok} :
+                   (nw_blk == 4'd7)  ? width :                                  // push_time
                    (nw_blk == 4'd6)  ? {4'd0, c0} : rx;            // push_status / push_c0 / push
 
   // ---- resync: an input edge inside a receive state restarts the wait for the next sample at the middle of the bit ----
   // (a state of dwell D samples every D+1 ticks; edges come at bit boundaries, half a bit after the sample. The wait is
   // shortened for a fast sender and lengthened for a slow one: either way the next sample is half a bit after the edge.)
-  reg  miso_q;
   always @(posedge clk) miso_q <= miso;
   wire [4:0] cur_dwell = cur[3*AW+12 +: 5];
   wire [4:0] cur_half  = cur_dwell >> 1;
   wire cur_is_recv     = (cur[3*AW+8 +: 4] == 4'd12) || (cur[3*AW+8 +: 4] == 4'd13);
-  wire resync_now      = resync_en && (miso != miso_q) && cur_is_recv && !evaluate;
+  wire resync_now      = resync_en && edge_now && cur_is_recv && !evaluate;
 
   initial begin
-    state = 0; line = 1; sck = 0; cs_n = 1; c0 = 0; c1 = 0; dwell_cnt = 0; sh = 0; sh_count = 0; rx = 0;
+    state = 0; line = 1; sck = 0; cs_n = 1; c0 = 0; c1 = 0; dwell_cnt = 0; sh = 0; sh_count = 0; rx = 0; edge_seen = 0; timer = 0; width = 0;
   end
 
   always @(posedge clk) begin
@@ -194,7 +210,7 @@ module engine_slice #(
           4'd1: begin sh <= tx_data; sh_count <= 4'd8; end
           4'd2: begin line <= sh[0]; sh <= {1'b0, sh[7:1]}; end        // LSB first
           4'd3: begin line <= sh[7]; sh <= {sh[6:0], 1'b0}; end        // MSB first
-          4'd4: rx <= {rx[6:0], miso};                                  // sample MISO
+          4'd4: rx <= {rx[6:0], rx_level};                              // sample MISO
           4'd12, 4'd13: if (rx_valid) rx <= {rx[6:0], rx_bit};          // recv_raw / recv_data
           4'd8, 4'd9: begin                                                    // send_raw / send_data: consume a data bit
             line <= pipe_level;
@@ -221,6 +237,21 @@ module engine_slice #(
       end
     end
     if (rst_n && resync_now) dwell_cnt <= cur_half;       // overrides the countdown above
+  end
+
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      edge_seen <= 1'b0;
+      timer     <= 8'd0;
+      width     <= 8'd0;
+    end else begin
+      edge_seen <= edge_now || (edge_seen && !evaluate);  // an edge in the clock a state is entered is kept for it
+      if (edge_now) begin
+        width <= timer_next;
+        timer <= 8'd0;
+      end else
+        timer <= timer_next;
+    end
   end
 
 `ifdef FORMAL

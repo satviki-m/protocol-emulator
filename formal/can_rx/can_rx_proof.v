@@ -26,6 +26,7 @@ module can_rx_proof (
   wire [22:0]     rx_state_o;
 
   engine_slice #(.ABITS(ABITS)) dut (
+      .pulse_long(8'hFF), .pulse_timeout(8'hFF), .pulse_rx(1'b0),
       .clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE), .tx_valid(1'b0), .tx_data(8'd0), .miso(miso), .miso2(1'b1),
       .stuff_en(1'b1), .nrzi_en(1'b0), .stuff_limit(4'd5), .stuff_only_ones(1'b0), .resync_en(resync_en),
       .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0),

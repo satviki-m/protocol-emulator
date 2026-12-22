@@ -79,3 +79,8 @@ formal/host/*/
 test/coverage*.dat
 test/coverage.txt
 test/results_random.xml
+formal/byte_fifo/flags/
+formal/byte_fifo/data/
+formal/byte_fifo/cover/
+formal/byte_fifo/mutant/
+formal/byte_fifo/mutant*

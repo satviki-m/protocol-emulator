@@ -39,6 +39,7 @@ module rx_engine_proof #(
       .clk(clk), .rst_n(rst_n), .tick(tick), .tbl(tbl), .tx_valid(tx_valid), .tx_data(tx_data), .miso(miso), .miso2(miso2),
       .stuff_en(stuff_en), .nrzi_en(nrzi_en), .stuff_limit(limit), .stuff_only_ones(only_ones), .resync_en(resync_en),
       .crc_width(width), .crc_poly(poly), .crc_init(init), .crc_residue(residue), .crc_invert(crc_invert),
+      .pulse_long(8'hFF), .pulse_timeout(8'hFF), .pulse_rx(1'b0),
       .pop(pop), .bit_sent(bit_sent), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .cs_n(cs_n),
       .state(state), .c0(c0), .c1(c1), .dwell_o(dwell_o), .sh_o(sh_o), .rx_o(rx_o), .rx_state_o(rx_state_o));
 
@@ -98,7 +99,7 @@ module rx_engine_proof #(
       assert (rx_o == n_byte);
       assert (rx_state_o == {n_err, n_crc, n_run, n_last, n_prev});
       // exactly the push operations deliver a byte, and it is the right one
-      assert ($past(rx_push) == (op == 4'd5 || op == 4'd6 || op == 4'd15));
+      assert ($past(rx_push) == (op == 4'd5 || op == 4'd6 || op == 4'd7 || op == 4'd15));
       if (op == 4'd5)  assert ($past(rx_data) == n_byte);
       if (op == 4'd6)  assert ($past(rx_data) == {4'd0, $past(c0)});
       if (op == 4'd15) assert ($past(rx_data) == {6'd0, n_err, n_crc == (residue & mask)});

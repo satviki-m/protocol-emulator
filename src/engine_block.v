@@ -16,6 +16,9 @@ module engine_block #(
     input  wire [4:0]    stuff_cfg,                    // {only_ones, limit[3:0]}
     input  wire [53:0]   crc_cfg,                      // {invert, residue[15:0], init[15:0], poly[15:0], width[4:0]}
     input  wire [15:0]   period,
+    input  wire [7:0]    pulse_long,
+    input  wire [7:0]    pulse_timeout,
+    input  wire          pulse_rx,
     input  wire          tbl_we,
     input  wire [AB-1:0] tbl_waddr,
     input  wire [W-1:0]  tbl_wdata,
@@ -76,6 +79,7 @@ module engine_block #(
       .clk(clk), .rst_n(engine_rst_n), .tick(tick), .tbl(tbl),
       .tx_valid(!tx_empty), .tx_data(tx_data), .miso(pin_sync), .miso2(pin2_sync), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .resync_en(resync_en), .stuff_limit(stuff_cfg[3:0]), .stuff_only_ones(stuff_cfg[4]),
       .crc_width(crc_cfg[4:0]), .crc_poly(crc_cfg[20:5]), .crc_init(crc_cfg[36:21]), .crc_residue(crc_cfg[52:37]), .crc_invert(crc_cfg[53]),
+      .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx),
       .pop(pop), .bit_sent(), .rx_push(rx_push), .rx_data(rx_data),
       .line(line), .sck(sck), .cs_n(cs_n),
       .state(state), .c0(), .c1(), .dwell_o(), .sh_o(), .rx_o(), .rx_state_o(), .tx_state_o());
