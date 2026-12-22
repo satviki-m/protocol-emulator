@@ -1,0 +1,10 @@
+# python explore/features.py  (approximate areas, see explore/measure.py)
+pin_matrix today                                     cells   543  area  4539 um2
+virtual pins 19..24 = engine outputs (no pad used)   +59 cells   +524 um2
+engine_slice today                                   cells  2403  area 27443 um2
+table readback B: reuse engine read mux (per engine) +155 cells  +2241 um2
+table readback B: host byte mux over 2 saved words   161 cells   1544 um2
+table readback A: separate host read mux, 2 tables   5579 cells 52126 um2
+upload XOR checksum over committed words             42 cells    724 um2
+FIFO link engine A rx -> engine B tx (both ways)     24 cells    356 um2
+state + c0 + c1 readback, 2 engines                  21 cells    354 um2

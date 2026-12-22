@@ -1,0 +1,5 @@
+# explore/capture/run.sh (yosys sat, 44 clocks, all input waveforms, engine_slice from src/)
+capture.sm: 10 states, no hardware change
+asserts (8 samples per byte, 2 clocks apart, pushes 16 clocks apart): SUCCESS
+"rx_push is always 0": refuted (the check is not vacuous)
+mutant (S8 dwell 1, uneven spacing): refuted

@@ -1,0 +1,19 @@
+/* Area-only stand-in for sg13g2_stdcell. Areas are APPROXIMATE (recalled, not read from the PDK). */
+library(approx_sg13g2) {
+  cell(inv)   { area: 5.44;  pin(A){direction:input;} pin(Y){direction:output; function:"!A";} }
+  cell(buf)   { area: 7.26;  pin(A){direction:input;} pin(Y){direction:output; function:"A";} }
+  cell(nand2) { area: 7.26;  pin(A){direction:input;} pin(B){direction:input;} pin(Y){direction:output; function:"!(A*B)";} }
+  cell(nor2)  { area: 7.26;  pin(A){direction:input;} pin(B){direction:input;} pin(Y){direction:output; function:"!(A+B)";} }
+  cell(and2)  { area: 9.07;  pin(A){direction:input;} pin(B){direction:input;} pin(Y){direction:output; function:"A*B";} }
+  cell(or2)   { area: 9.07;  pin(A){direction:input;} pin(B){direction:input;} pin(Y){direction:output; function:"A+B";} }
+  cell(nand3) { area: 9.07;  pin(A){direction:input;} pin(B){direction:input;} pin(C){direction:input;} pin(Y){direction:output; function:"!(A*B*C)";} }
+  cell(nor3)  { area: 9.07;  pin(A){direction:input;} pin(B){direction:input;} pin(C){direction:input;} pin(Y){direction:output; function:"!(A+B+C)";} }
+  cell(a21oi) { area: 9.07;  pin(A){direction:input;} pin(B){direction:input;} pin(C){direction:input;} pin(Y){direction:output; function:"!((A*B)+C)";} }
+  cell(o21ai) { area: 9.07;  pin(A){direction:input;} pin(B){direction:input;} pin(C){direction:input;} pin(Y){direction:output; function:"!((A+B)*C)";} }
+  cell(a22oi) { area: 10.89; pin(A){direction:input;} pin(B){direction:input;} pin(C){direction:input;} pin(D){direction:input;} pin(Y){direction:output; function:"!((A*B)+(C*D))";} }
+  cell(xor2)  { area: 14.52; pin(A){direction:input;} pin(B){direction:input;} pin(Y){direction:output; function:"A^B";} }
+  cell(xnor2) { area: 14.52; pin(A){direction:input;} pin(B){direction:input;} pin(Y){direction:output; function:"!(A^B)";} }
+  cell(mux2)  { area: 18.14; pin(A){direction:input;} pin(B){direction:input;} pin(S){direction:input;} pin(Y){direction:output; function:"(A*!S)+(B*S)";} }
+  cell(dff)   { area: 48.99; ff(IQ,IQN){clocked_on:"CLK"; next_state:"D";} pin(CLK){direction:input; clock:true;} pin(D){direction:input;} pin(Q){direction:output; function:"IQ";} }
+  cell(latch) { area: 27.22; latch(IQ,IQN){enable:"G"; data_in:"D";} pin(G){direction:input;} pin(D){direction:input;} pin(Q){direction:output; function:"IQ";} }
+}

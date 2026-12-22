@@ -1,0 +1,12 @@
+3 engines, 32 states, flip-flop          cells  26103  ff  5929  latch     0  area    475569 um2  path 10.37 ns (23 cells)
+3 engines, 32 states, latch              cells  17866  ff  1513  latch  4512  area    307034 um2  path  9.98 ns (25 cells)
+3 engines, 16 states, flip-flop          cells  17825  ff  3516  latch     0  area    297814 um2  path  9.88 ns (23 cells)
+3 engines, 16 states, latch              cells  13575  ff  1452  latch  2112  area    218927 um2  path 10.22 ns (22 cells)
+4 engines, 32 states, flip-flop          cells  33503  ff  7721  latch     0  area    621832 um2  path 10.32 ns (24 cells)
+4 engines, 32 states, latch              cells  23326  ff  1833  latch  6016  area    396849 um2  path 10.08 ns (23 cells)
+4 engines, 16 states, flip-flop          cells  22771  ff  4504  latch     0  area    383585 um2  path 10.26 ns (23 cells)
+4 engines, 16 states, latch              cells  17127  ff  1752  latch  2816  area    278088 um2  path 10.42 ns (22 cells)
+2 engines, 16 states, flip-flop          cells  11763  ff  2309  latch     0  area    196074 um2  path  8.93 ns (23 cells)
+2 engines, 16 states, latch              cells   8855  ff   933  latch  1408  area    143191 um2  path  9.96 ns (22 cells)
+
+[exited with code 0]
