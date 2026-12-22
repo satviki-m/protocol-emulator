@@ -17,6 +17,9 @@ class FakeChip:
         self.rx = [[], []]
         self.overflow = [False, False]
         self.busy = 0
+        self.has_detector = True
+        self.auto = [0] * 8                    # registers 0x28..0x2F
+        self.loading_reads = 0                 # this many reads return junk, as while the detector loads an engine
 
     @staticmethod
     def _reset_regs(engine):
@@ -45,7 +48,10 @@ class FakeChip:
 
     def _write(self, addr, value):
         e = self.sel
-        if addr == 0x02:
+        if addr == 0x28:
+            if self.has_detector:
+                self.auto[0] = value & 1
+        elif addr == 0x02:
             self.sel = value
         elif addr == 0x06:
             self.tbl_state = value & 31
@@ -69,6 +75,11 @@ class FakeChip:
 
     def _read(self, addr):
         e = self.sel
+        if 0x28 <= addr <= 0x2F:
+            if self.loading_reads:
+                self.loading_reads -= 1
+                return self.loading_reads & 0xFF
+            return self.auto[addr - 0x28] if self.has_detector else 0
         if addr == 0x00:
             return 0x5E
         if addr == 0x01:

@@ -35,11 +35,14 @@ def connect(project=PROJECT, clock_hz=60000000, baudrate=1000000):
     spi = SoftSPI(baudrate=baudrate, polarity=0, phase=0,
                   sck=tt.pins.pin_ui_in0, mosi=tt.pins.pin_ui_in2, miso=tt.pins.pin_uo_out0)
 
+    start_pin = tt.pins.pin_ui_in7            # P4 high at the end of reset would start the protocol detector by itself
+    start_pin.init(Pin.OUT, value=0)
     tt.clock_project_PWM(clock_hz)
     tt.reset_project(True)
     time.sleep_ms(10)
     tt.reset_project(False)
     time.sleep_ms(10)
+    start_pin.init(Pin.IN)
 
     chip = protoemu.Chip(protoemu.SPITransport(spi, cs))
     chip.check_id()

@@ -18,6 +18,7 @@ for folder in (HERE, os.path.join(HERE, "..", "host"), os.path.join(HERE, "..", 
     sys.path.insert(0, folder)
 
 import app  # noqa: E402
+import autodetect  # noqa: E402
 import can_frame  # noqa: E402
 import protoemu  # noqa: E402
 import smc  # noqa: E402
@@ -161,6 +162,78 @@ class FilesTest(unittest.TestCase):
             self.assertIn("pip install mpremote", text)
 
 
+# AUTO, entry, features low and high, bit time (20 bits), frame length
+def auto(flags, entry=0, features=0, unit=0, frame=0):
+    return [flags, entry, features & 0xFF, features >> 8, unit & 0xFF, unit >> 8 & 0xFF, unit >> 16, frame]
+
+
+class DetectionTest(unittest.TestCase):
+    """Reading the detector's report. The chip side is a fake: the detector is not in this chip's RTL yet."""
+
+    def setUp(self):
+        self.fake = FakeChip()
+        self.chip = protoemu.Chip(self.fake)
+
+    def report(self, *args, **kwargs):
+        self.fake.auto = auto(*args, **kwargs)
+        return self.chip.detection()
+
+    def test_names_match_the_model(self):
+        self.assertEqual(protoemu.SIGNATURE_NAMES, tuple(s["name"] for s in autodetect.SIGNATURES))
+        self.assertEqual(len(protoemu.FEATURE_NAMES), 16)
+        for bit, name in ((autodetect.CLOCKED, "clocked"), (autodetect.FRAME10, "10-bit frames"),
+                          (autodetect.LINE_CODED, "line coded"), (autodetect.NINE_BITS, "9 clocks per byte")):
+            self.assertEqual(protoemu.FEATURE_NAMES[bit.bit_length() - 1], name)
+
+    def test_confidence(self):
+        uart = self.report(0b00111, 8, autodetect.IDLE_DATA | autodetect.FRAME10, unit=521, frame=10)
+        self.assertEqual((uart["confidence"], uart["protocol"], uart["bit_rate"], uart["frame_bits"]),
+                         ("known", "UART", 115163, 10))
+        guess = self.report(0b00011, 8, autodetect.IDLE_DATA, unit=70000, frame=8)
+        self.assertEqual((guess["confidence"], guess["protocol"], guess["bit_clocks"]), ("inferred", "asynchronous", 70000))
+        self.assertEqual(self.report(0b00011, 0, autodetect.CLOCKED, unit=99)["protocol"], "clocked")
+        self.assertIsNone(self.report(0b00011, 0, autodetect.CLOCKED, unit=99)["bit_rate"])
+        named = self.report(0b00101, 1, autodetect.LEAD_1WIRE)
+        self.assertEqual((named["confidence"], named["protocol"], named["loaded"]), ("named", "1-Wire", False))
+        nothing = self.report(0b00001)
+        self.assertEqual((nothing["confidence"], nothing["protocol"]), (None, None))
+        for report, start in ((uart, "KNOWN"), (guess, "GUESS"), (named, "RECOGNIZED"), (nothing, "Nothing")):
+            self.assertTrue(protoemu.describe(report).startswith(start))
+        self.assertIn("lost", protoemu.describe(self.report(0b01111, 8, unit=521)))
+
+    def test_reads_while_the_chip_is_loading_are_not_believed(self):
+        self.fake.auto = auto(0b00111, 8, unit=521, frame=10)
+        self.fake.loading_reads = 11
+        self.assertEqual(self.chip.detection()["protocol"], "UART")
+
+    def test_a_chip_without_the_detector_says_so(self):
+        self.fake.has_detector = False
+        with self.assertRaises(OSError):
+            self.chip.start_detection()
+
+    def test_detect_and_stop(self):
+        self.fake.auto = auto(0, 8, unit=521, frame=10)
+        self.fake.auto[0] = 0
+        report = self.chip.detect(timeout_ms=20)
+        self.assertEqual((report["on"], report["loaded"]), (True, False))
+        self.chip.stop_detection()
+        self.assertEqual(self.fake.auto[0], 0)
+
+    def test_generated_main(self):
+        with tempfile.TemporaryDirectory() as out:
+            result = app.make_detector_files(5, out=out)
+            self.assertFalse(os.path.exists(os.path.join(result["folder"], "image.json")))
+            printed = []
+            self.fake.has_detector = False
+            board = types.SimpleNamespace(connect=lambda: self.chip)
+            with mock.patch.dict(sys.modules, {"board": board}), \
+                    mock.patch("builtins.print", lambda *a: printed.append(" ".join(map(str, a)))):
+                exec(result["main"], {})
+            self.assertIn("no protocol detector", printed[-1])
+        with self.assertRaises(ValueError):
+            app.make_detector_files(600)
+
+
 class MicroPythonTest(unittest.TestCase):
     """Static checks of the code that runs on the board; no MicroPython is needed (or was used)."""
 
@@ -180,6 +253,7 @@ class MicroPythonTest(unittest.TestCase):
             with open(os.path.join(app.SW, "host", name), encoding="utf-8") as f:
                 self.check(f.read())
         self.check(app.MAIN % (1, 0, ""))
+        self.check(app.DETECT % (1, 1000))
 
     def test_demos(self):
         for name, preset in PRESETS.items():
