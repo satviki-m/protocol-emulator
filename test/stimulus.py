@@ -304,17 +304,30 @@ def detector_session(s, kind, cycles):
     if not pin_start:
         s.write(0x28, 1)
     start = len(s.cycles)
-    armed = False
+    raised = armed = taken = False
     while len(s.cycles) < start + cycles:
         done = len(s.cycles) - start
-        if not armed and done > cycles * 0.6:
+        if not taken and done > cycles * 0.5:
+            taken = True                                    # a table write (refused: the engine runs) is enough to
+            s.select(1)                                     # take over: both engines go on, but no byte may move
+            s.write(0x0D, 0)
+            s.write(0x15, 0)                                # and empty the report queue: it must stay empty
+            s.idle(6000)
+            s.select(0)
+        if armed and rng.random() < 0.15:                   # release P2 for a moment, perhaps while a pad is pulled
+            s.pins &= ~(1 << 2)
+            s.idle(rng.randrange(3, 40))
+            s.pins |= 1 << 2
+        if not raised and done > cycles * 0.6:
+            raised = True
+            s.pins |= 1 << 2                                # P2: transmit enable, while no engine pulls yet
+        if not armed and done > cycles * 0.75:
             armed = True
-            s.pins |= 1 << 2                                # P2: transmit enable
             for engine, pad in enumerate(rng.choice([(11, 12), (12, 11)])):       # one engine on each pad
                 s.select(engine)
                 s.control(0)
                 s.load(engine, puller_words())
-                s.write(0x04, rng.choice([1, 3, 8]))
+                s.write(0x04, rng.choice([40, 60]))         # slow: the bus is quiet long enough in between
                 s.write(0x05, 0)
                 s.write(0x0E, pad)
                 s.control(1 | 8)                            # open drain
@@ -331,6 +344,10 @@ def detector_session(s, kind, cycles):
             s.reset(rng.randrange(1, 6))
         else:
             s.idle(rng.randrange(100, 900))
+    s.write(0x28, 0)                                        # stop it, and start it again
+    s.read(0x28)
+    s.write(0x28, 1)
+    s.idle(200)
     return s.cycles
 
 
