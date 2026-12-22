@@ -1162,9 +1162,9 @@ async def test_ps2_rx(dut):
     def lines(data, clock):
         dut.uio_in.value = 0xF5 | data << 1 | clock << 3
 
-    async def frame(byte, half, stop=1, bits=11):
+    async def frame(byte, half, stop=1, bits=11, parity_error=0):
         data = [(byte >> i) & 1 for i in range(8)]
-        for bit in ([0] + data + [1 - sum(data) % 2, stop])[:bits]:
+        for bit in ([0] + data + [1 - sum(data) % 2 ^ parity_error, stop])[:bits]:
             lines(bit, 1)
             await ClockCycles(dut.clk, half)
             lines(bit, 0)
@@ -1180,6 +1180,10 @@ async def test_ps2_rx(dut):
         assert await read_all(host, 4) == [bit_reversed(b) for b in (0x1C, 0xF0, 0x00, 0xFF)], f"half period {half}"
     await frame(0x5A, 40, stop=0)
     await read_all(host, 0)
+    for byte in (0x00, 0x01, 0x5A, 0xFF, 0x80):    # odd and even numbers of ones: a wrong parity bit drops the frame
+        await frame(byte, 40, parity_error=1)
+        await frame(0x33, 40)
+        assert await read_all(host, 1) == [bit_reversed(0x33)], f"bad parity on {byte:#x}"
     await frame(0x5A, 40, bits=5)                   # the clock stops in mid-frame
     await ClockCycles(dut.clk, 300)
     await frame(0x29, 40)

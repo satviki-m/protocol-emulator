@@ -756,9 +756,9 @@ The details of the wiring and of the host bytes are in each file's header.
 * Not supported: overdrive speed, strong pull-up for parasite power, CRC-8. Read bytes arrive bit-reversed.
 
 **PS/2 receive** (`ps2_rx.sm`)
-* Supported: frames from a keyboard or mouse at 10 to 16.7 kHz; a frame with a bad stop bit or a stopped clock is
-  dropped and the receiver stays aligned.
-* Not supported: parity check, commands to the device, clock inhibit. Bytes arrive bit-reversed.
+* Supported: frames from a keyboard or mouse at 10 to 16.7 kHz; a frame with wrong parity, a bad stop bit or a stopped
+  clock is dropped and the receiver stays aligned.
+* Not supported: commands to the device (so no resend request), clock inhibit. Bytes arrive bit-reversed.
 
 **DALI transmit, Manchester code** (`dali_tx.sm`)
 * Supported: 16-bit forward frames at 1200 bit/s with stop condition and settling time. Uses a second pin as a

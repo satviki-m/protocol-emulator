@@ -1,9 +1,11 @@
 # PS/2 RECEIVER (keyboard or mouse to host). Input 1 = DATA, input 2 = CLOCK; the device makes the clock (10..16.7 kHz)
 # and DATA is valid when it falls. One tick = 10 us (period 600 at 60 MHz).
 # A frame is: start 0, 8 data bits LSB first, odd parity, stop 1. The host gets one byte per frame, BIT-REVERSED
-# (the first bit received is in the top). A frame with a low stop bit is dropped. If the clock stops in the middle of a
-# frame for about 150 us, the frame is dropped and the receiver waits for the next start bit, so it cannot stay
-# misaligned. Parity is NOT checked. Nothing is ever driven: no commands to the device and no inhibit.
+# (the first bit received is in the top). A frame with wrong parity or a low stop bit is dropped. If the clock stops in
+# the middle of a frame for about 150 us, the frame is dropped and the receiver waits for the next start bit, so it
+# cannot stay misaligned. Nothing is ever driven: no commands to the device (so no resend request for a bad frame) and
+# no clock inhibit.
+# Parity is kept in the state: the data bits are taken by one of two copies of the same loop, "even" or "odd" ones so far.
 program ps2_rx
   state IDLE  { dwell 0;
                 on in2_low -> START;  else -> IDLE }
@@ -12,19 +14,41 @@ program ps2_rx
                 on in_high -> IDLE;  else -> ARM }
   # c1 is the clock-lost timeout, reloaded after every bit
   state ARM   { dwell 0; c1 = 15;
-                else -> HIGH }
-  state HIGH  { dwell 0; c1--;
-                on in2_high -> FALL;  on c1_zero -> IDLE;  else -> HIGH }
-  state FALL  { dwell 0; c1--;
-                on in2_low -> BIT;  on c1_zero -> IDLE;  else -> FALL }
-  state BIT   { dwell 0; sample; c0--; c1 = 15;
-                on c0_zero -> PHI;  else -> HIGH }
+                else -> HIGHE }
 
-  # parity bit: wait for its clock pulse, do not look at it
-  state PHI   { dwell 0; c1--;
-                on in2_high -> PLO;  on c1_zero -> IDLE;  else -> PHI }
-  state PLO   { dwell 0; c1--;
-                on in2_low -> PARM;  on c1_zero -> IDLE;  else -> PLO }
+  # data bits, with an even number of ones so far
+  state HIGHE  { dwell 0; c1--;
+                 on in2_high -> FALLE;  on c1_zero -> IDLE;  else -> HIGHE }
+  state FALLE  { dwell 0; c1--;
+                 on in2_low -> BITE;  on c1_zero -> IDLE;  else -> FALLE }
+  state BITE   { dwell 0; sample; c0--; c1 = 15;
+                 on rx_lsb -> NEXTO;  else -> NEXTE }
+  state NEXTE  { dwell 0;
+                 on c0_zero -> PHIE;  else -> HIGHE }
+  # data bits, with an odd number of ones so far
+  state HIGHO  { dwell 0; c1--;
+                 on in2_high -> FALLO;  on c1_zero -> IDLE;  else -> HIGHO }
+  state FALLO  { dwell 0; c1--;
+                 on in2_low -> BITO;  on c1_zero -> IDLE;  else -> FALLO }
+  state BITO   { dwell 0; sample; c0--; c1 = 15;
+                 on rx_lsb -> NEXTE;  else -> NEXTO }
+  state NEXTO  { dwell 0;
+                 on c0_zero -> PHIO;  else -> HIGHO }
+
+  # parity bit: it must make the number of ones odd
+  state PHIE   { dwell 0; c1--;
+                 on in2_high -> PLOE;  on c1_zero -> IDLE;  else -> PHIE }
+  state PLOE   { dwell 0; c1--;
+                 on in2_low -> PARE;  on c1_zero -> IDLE;  else -> PLOE }
+  state PARE   { dwell 0;
+                 on in_high -> PARM;  else -> SKIP }
+  state PHIO   { dwell 0; c1--;
+                 on in2_high -> PLOO;  on c1_zero -> IDLE;  else -> PHIO }
+  state PLOO   { dwell 0; c1--;
+                 on in2_low -> PARO;  on c1_zero -> IDLE;  else -> PLOO }
+  state PARO   { dwell 0;
+                 on in_low -> PARM;  else -> SKIP }
+
   state PARM  { dwell 0; c1 = 15;
                 else -> SHI }
   # stop bit
@@ -39,3 +63,10 @@ program ps2_rx
   # the clock is still low: wait until it is released
   state END   { dwell 0;
                 on in2_high -> IDLE;  else -> END }
+  # wrong parity: let the stop bit's clock pulse go by, so that it cannot be taken for a start bit
+  state SKIP  { dwell 0; c1 = 15;
+                else -> SKIPH }
+  state SKIPH { dwell 0; c1--;
+                on in2_high -> SKIPL;  on c1_zero -> IDLE;  else -> SKIPH }
+  state SKIPL { dwell 0; c1--;
+                on in2_low -> END;  on c1_zero -> IDLE;  else -> SKIPL }

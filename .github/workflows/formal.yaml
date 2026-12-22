@@ -113,3 +113,5 @@ jobs:
         run: sh formal/i2s_tx/run.sh sby
       - name: 1-Wire master program proof, any bus (and four mutants)
         run: sh formal/onewire/run.sh sby
+      - name: PS/2 receiver program proof, parity and lost clock (and three mutants)
+        run: sh formal/ps2_rx/run.sh sby
