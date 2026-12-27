@@ -413,6 +413,7 @@ class Chip:
         self.auto = detector_model.Detector()
         self.gate = detector_model.Gate()
         self.auto_report = [0] * 8
+        self.rst_sync = [0, 0]      # src/project.v: the two flip-flops the board's rst_n passes through
 
     def read_register(self, a):
         ok = self.sel < N
@@ -446,8 +447,11 @@ class Chip:
             return (getattr(self.cfg[self.sel], name) >> shift) & ((1 << bits) - 1)
         return 0
 
-    def cycle(self, rst_n, ui_in, uio_in):
+    def cycle(self, rst_n_pin, ui_in, uio_in):
         cov = self.cov
+        # The chip sees the board's reset two clocks late (src/project.v, rst_n_sync); only the pad enables use it directly.
+        rst_n = self.rst_sync[1]
+        self.rst_sync = [rst_n_pin, self.rst_sync[0]]
         sck_i, csn_i, mosi_i = ui_in & 1, ui_in >> 1 & 1, ui_in >> 2 & 1
 
         # ---- pins (combinational) ----
@@ -495,7 +499,7 @@ class Chip:
         uo_mid = mid
         if active:
             uo_mid = mid & ~0b1110 | (det.lost << 3 | int(bool(det.known and det.loaded)) << 2 | det.loaded << 1)
-        out = (uo_mid << 2 | irq << 1 | self.miso, uio_out, uio_oe if rst_n else 0)     # no pad driven in reset
+        out = (uo_mid << 2 | irq << 1 | self.miso, uio_out, uio_oe if rst_n_pin else 0)     # no pad driven while the button is held
 
         # ---- host SPI and register bus, values during this cycle ----
         spi_wr, spi_rd, spi_a, spi_d = self.wr, self.rd, self.addr, self.wdata
