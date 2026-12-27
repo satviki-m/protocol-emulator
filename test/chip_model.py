@@ -18,7 +18,7 @@ AW = 4 + AB
 W = 3 * AW + 24
 
 CONDITIONS = ["always", "c0_zero", "tx_nonempty", "never", "rx_lsb", "arb_lost", "stuff_due", "in_low", "in_high",
-              "c1_zero", "se0", "in2_low", "in2_high", "edge", "long_pulse", "timeout"]
+              "c1_zero", "se0", "in2_low", "in2_high", "edge", "long_pulse", "timeout", "crc_ok", "stuff_error"]
 BLOCK_OPS = ["none", "pull", "shift_out", "shift_out_msb", "sample", "push", "push_c0", "push_time", "send_raw",
              "send_data", "send_crc", "send_stuff", "recv_raw", "recv_data", "rx_start", "push_status"]
 C1_OPS = ["none", "load", "dec", "inc", "from_rx", "from_sh", "unused6", "unused7"]
@@ -178,7 +178,8 @@ class Engine:
         t_due = stuff_en and due
         cv = [1, self.c0 == 0, not self.tx.empty, 0, self.rxr & 1, (self.rxr & 1) != self.line, t_due,
               not miso, miso, self.c1 == 0, not miso and not miso2, not miso2, miso2,
-              self.seen, self.pulse >= cfg.long, self.timer >= cfg.timeout]
+              self.seen, self.pulse >= cfg.long, self.timer >= cfg.timeout,
+              self.x_crc == (residue & mask), self.x_err]
         cv += [0] * (32 - len(cv))                                          # codes with no condition: never true
         edge = miso != self.miso_q
         level_in = int(self.pulse >= cfg.long) if cfg.mode else miso        # what `sample` and recv_* take

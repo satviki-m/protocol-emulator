@@ -75,6 +75,10 @@ print({b"\\x00": "acknowledged", b"\\x01": "not acknowledged", b"\\x02": "lost a
     "can_frame_rx_var": _preset(
         "Receive CAN frames with 0 to 8 data bytes. Does not acknowledge them.", {"pin_in": "CAN bus"},
         _LISTEN, rate=500000, settings=dict(CAN, stuffing=1, resync=1)),
+    "can_frame_rx_ack": _preset(
+        "Receive CAN frames with 0 to 8 data bytes and acknowledge the good ones. Needs a shared bus or a CAN transceiver.",
+        {"pin_line": "CAN bus"},
+        _LISTEN, rate=500000, settings=dict(CAN, stuffing=1, resync=1, open_drain=1), same={"pin_in": "pin_line"}),
     "usb_ls_token_rx": _preset(
         "Receive USB low-speed token packets.", {"pin_in": "D-"},
         _LISTEN, rate=1500000, settings=dict(USB, stuffing=1, nrzi=1, resync=1), engine=1),

@@ -98,6 +98,8 @@ module engine_proof #(
       5'd13:   holds = m_seen;                  // edge
       5'd14:   holds = m_long;                  // long_pulse
       5'd15:   holds = (m_timer >= pulse_timeout);
+      5'd16:   holds = (x_crc == (residue & mask));   // crc_ok
+      5'd17:   holds = x_err;                   // stuff_error
       default: holds = 1'b0;                    // never, and codes with no condition
     endcase
   endfunction
@@ -268,6 +270,8 @@ module engine_proof #(
     cover (enter && c0f == 5'd13 && m_seen);                   // an edge since entry
     cover (enter && c0f == 5'd14 && m_long && m_width != 0);   // a long pulse
     cover (enter && c0f == 5'd15 && m_timer >= pulse_timeout && m_timer != 0);   // a timeout
+    cover (enter && c0f == 5'd16 && x_crc == (residue & mask) && x_crc != 0);    // crc_ok on a CRC that moved
+    cover (enter && c0f == 5'd17 && x_err);                    // a stuffing error
     cover (rx_push && e_op == 4'd7 && m_width > 8'd1);                      // push_time
     cover (enter && e_op == 4'd4 && pulse_rx && m_long != miso);            // sample takes the pulse, not the pin
     cover (enter && is_recv && pulse_rx && m_long != miso);                 // and so do the receive ops

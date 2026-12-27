@@ -64,8 +64,11 @@ module engine_slice #(
   // field (bit ABITS of it for arc 0, bit ABITS+1 for arc 1). Codes without a condition below are never true.
   // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4 rx_lsb (last sampled input bit), 5 arb_lost (last sampled bit != driven line),
   // 6 stuff_due (stuffer wants a stuff bit next), 7 in_low (input pin is 0), 8 in_high (input pin is 1), 9 c1_zero, 10 se0 (both inputs low), 11 in2_low, 12 in2_high,
-  // 13 edge (input edge since this state was entered), 14 long_pulse, 15 timeout
+  // 13 edge (input edge since this state was entered), 14 long_pulse, 15 timeout,
+  // 16 crc_ok (the receive CRC equals the residue), 17 stuff_error (a stuffing error since the last rx_start)
   wire pipe_stuff_due;
+  wire rx_crc_ok;
+  reg  stuff_error_seen;                                  // sticky until the next rx_start
 
   // ---- pulse timer: ticks between input edges, for protocols that carry data in pulse widths ----
   // `timer` counts ticks since the last edge (and stops at 255); at an edge it is saved in `width`.
@@ -79,7 +82,7 @@ module engine_slice #(
   wire      rx_level   = pulse_rx ? long_pulse : miso;
 
   wire [15:0] cv_lo = {timed_out, long_pulse, edge_seen, miso2, !miso2, (!miso && !miso2), (c1 == 4'd0), miso, !miso, pipe_stuff_due, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
-  wire [15:0] cv_hi = 16'd0;                                    // codes 16..31
+  wire [15:0] cv_hi = {14'd0, stuff_error_seen, rx_crc_ok};                                    // codes 16..31
   wire [31:0] cv    = {cv_hi, cv_lo};
 
   wire [AW-1:0] a0 = cur[0*AW +: AW];
@@ -160,14 +163,13 @@ module engine_slice #(
   wire is_recv_op   = (nw_blk == 4'd12) || (nw_blk == 4'd13);
   wire recv_now     = evaluate && is_recv_op;
   wire rx_start_now = evaluate && (nw_blk == 4'd14);
-  wire rx_valid, rx_bit, rx_err, rx_crc_ok;
+  wire rx_valid, rx_bit, rx_err;
   wire [21:0] rx_pipe_state;
   rx_pipeline rx_pipe (
       .clk(clk), .rst_n(rst_n), .restart(rx_start_now), .step(recv_now), .level(rx_level),
       .stuff_en(stuff_en), .stuff_limit(stuff_limit), .stuff_only_ones(stuff_only_ones), .nrzi_en(nrzi_en), .crc_en(nw_blk == 4'd13),
       .crc_width(crc_width), .crc_poly(crc_poly), .crc_init(crc_init), .crc_residue(crc_residue),
       .data_valid(rx_valid), .data_bit(rx_bit), .stuff_error(rx_err), .crc_ok(rx_crc_ok), .state_o(rx_pipe_state));
-  reg stuff_error_seen;                                   // sticky until the next rx_start
   always @(posedge clk)
     if (!rst_n || rx_start_now) stuff_error_seen <= 1'b0;
     else if (recv_now && rx_err) stuff_error_seen <= 1'b1;

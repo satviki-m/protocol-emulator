@@ -74,10 +74,12 @@ and at most **one** data action per state:
 | `edge` | the first input has changed since this state was entered |
 | `long_pulse` | the last pulse on the first input lasted at least `PULSE_LONG` ticks |
 | `timeout` | no edge on it for `PULSE_TIMEOUT` ticks |
+| `crc_ok` | the receive CRC equals the residue: what `push_status` gives as bit 0 |
+| `stuff_error` | a stuffing error was seen since the last `rx_start`: `push_status` bit 1 |
 
 Conditions are 5-bit codes. Codes 0 to 15 are the ones above, in the order `always`, `c0_zero`, `tx_nonempty`, `never`,
 `rx_lsb`, `arb_lost`, `stuff_due`, `in_low`, `in_high`, `c1_zero`, `se0`, `in2_low`, `in2_high`, `edge`, `long_pulse`,
-`timeout`; a code with no condition is never true. An unused `on` arc is compiled as `always` to the `else` target.
+`timeout`; 16 is `crc_ok` and 17 `stuff_error`. A code with no condition is never true. An unused `on` arc is compiled as `always` to the `else` target.
 
 ## Settings outside the table
 

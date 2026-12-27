@@ -421,6 +421,119 @@ async def test_can_tx_variable_length(dut):
         assert await host.read(RX) == 0, "result: acknowledged"
 
 
+async def can_rx_ack_setup(host, engine, pin_line, pin_in):
+    """Engine `engine` runs can_frame_rx_ack: CAN CRC-15, stuffing after 5 equal bits, resync, open drain, 16 clocks a bit.
+    The engine is left off."""
+    await host.load_program(engine, "can_frame_rx_ack")
+    await host.write(SEL, engine)
+    await host.write(PIN_LINE, pin_line)
+    await host.write(PIN_IN, pin_in)
+    await host.write(PER_LO, 2)
+    await host.write(CRC_WIDTH, 15)                 # odd engines start with the USB settings: set CAN's
+    await host.write(CRC_POLY, 0x99)
+    await host.write(CRC_POLY + 1, 0x45)
+    for reg in (CRC_INIT, CRC_INIT + 1, CRC_RESIDUE, CRC_RESIDUE + 1, CRC_INVERT):
+        await host.write(reg, 0)
+    await host.write(STUFF, 5)
+
+
+def pulled(dut, bit):
+    """True while the chip pulls uio[bit] low (open drain: output enabled and 0)."""
+    return bool(int(dut.uio_oe.value) >> bit & 1) and not int(dut.uio_out.value) >> bit & 1
+
+
+async def two_node_can_bus(dut, cycles):
+    """A wired-AND CAN bus: engine 0 pulls it through P11 (uio[0]), engine 1 through P12 (uio[1]); the bus is fed back to
+    both pins. Returns the bus per clock and, per clock, whether engine 1 pulls it."""
+    log, pulls = [], []
+    for _ in range(cycles):
+        await RisingEdge(dut.clk)
+        e1 = pulled(dut, 1)
+        bus = 0 if (pulled(dut, 0) or e1) else 1
+        dut.uio_in.value = 0xFC | bus << 1 | bus
+        log.append(bus)
+        pulls.append(e1)
+    return log, pulls
+
+
+def pull_span(pulls):
+    where = [i for i, p in enumerate(pulls) if p]
+    return (where[0], where[-1] + 1) if where else None
+
+
+@cocotb.test()
+async def test_can_rx_acknowledges_sender(dut):
+    """Two nodes on one bus: engine 0 sends a CAN frame with can_frame_tx, engine 1 receives it with can_frame_rx_ack.
+    The receiver pulls the ACK slot, so the sender reports "acknowledged" (0); the receiver delivers the frame."""
+    host = await start(dut)
+    dut.uio_in.value = 0xFF                         # the bus is idle (recessive) before the receiver is turned on
+    await can_rx_ack_setup(host, 1, 12, 12)
+    await host.load_program(0, "can_frame_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)
+    await host.write(PIN_IN, 11)
+    await host.write(PER_LO, 2)
+    bits, wire = await can_send(dut, host, 0x123, [0xA5])
+    n = len(wire)
+    bus = cocotb.start_soon(two_node_can_bus(dut, 16 * (n + 20) + 2000))
+    await host.write(SEL, 1)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC | CTRL_OPEN_DRAIN)
+    await host.write(SEL, 0)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_OPEN_DRAIN)
+    log, pulls = await bus
+    sof = log.index(0)
+    assert [bit_at(sof, log, i) for i in range(n)] == wire, "the sender's frame is on the bus"
+    assert bit_at(sof, log, n) == 1, "CRC delimiter"
+    assert bit_at(sof, log, n + 1) == 0, "ACK slot pulled"
+    assert [bit_at(sof, log, n + 2 + i) for i in range(8)] == [1] * 8, "ACK delimiter + EOF"
+    slot = (sof + 16 * (n + 1), sof + 16 * (n + 2))
+    span = pull_span(pulls)
+    assert span is not None and abs(span[0] - slot[0]) <= 4 and abs(span[1] - slot[1]) <= 4, \
+        f"the receiver must pull exactly the ACK slot {slot}, pulled {span}"
+    assert all(pulls[span[0]:span[1]]), "one pull, not several"
+    assert await host.read(RX) == 0, "sender: acknowledged"
+    await host.write(SEL, 1)
+    expected = can_frame.pack_bytes(bits[:16]) + [can_frame.pack_bytes(bits[11:19])[0], 0xA5]
+    got = [await host.read(RX) for _ in range(5)]
+    assert got[:4] == expected, f"receiver got {[hex(v) for v in got]}, expected {[hex(v) for v in expected]}"
+    assert got[4] == 0x01, f"receiver status {got[4]:#x}: CRC ok, no stuff error"
+
+
+@cocotb.test()
+async def test_can_rx_ack_only_good_frames(dut):
+    """can_frame_rx_ack (input P12, bus driver P13) pulls the ACK slot for a good frame from the model and leaves it
+    recessive for the same frame with one CRC bit flipped (stuffed correctly, so it is a CRC error, not a stuff error)."""
+    host = await start(dut)
+    await can_rx_ack_setup(host, 0, 13, 12)
+    dut.uio_in.value = 0xFF
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC | CTRL_OPEN_DRAIN)
+    good, _ = can_frame.frame(0x2A3, [0x11, 0x5A])
+    bad = list(good)
+    bad[-3] ^= 1                                    # a CRC bit
+    for bits, ok in ((good, True), (bad, False), (good, True)):
+        wire = can_frame.stuff(bits)
+        sent = wire + [1] * 11                      # CRC delimiter, ACK slot (left recessive), ACK delimiter, EOF
+        pulls = []
+
+        async def watch(cycles):
+            for _ in range(cycles):
+                await RisingEdge(dut.clk)
+                pulls.append(pulled(dut, 2))
+        watcher = cocotb.start_soon(watch(60 + 16 * len(sent) + 96))
+        await drive_bits(dut, sent, pin=1)
+        await watcher
+        span = pull_span(pulls)
+        if ok:
+            slot = (60 + 16 * (len(wire) + 1), 60 + 16 * (len(wire) + 2))
+            assert span is not None and abs(span[0] - slot[0]) <= 6 and abs(span[1] - slot[1]) <= 6, \
+                f"good frame: the ACK slot {slot} must be pulled, pulled {span}"
+            assert all(pulls[span[0]:span[1]]), "one pull, not several"
+        else:
+            assert span is None, f"bad CRC: the ACK slot must stay recessive, pulled {span}"
+        got = [await host.read(RX) for _ in range(6)]
+        assert got[5] == (0x01 if ok else 0x00), f"status {got[5]:#x}"
+
+
 @cocotb.test()
 async def test_usb_token_rx_waits_for_eop(dut):
     """With both data lines wired (P12 = D-, P13 = D+) the receiver pushes the status byte only after SE0 (end of packet)."""

@@ -43,19 +43,25 @@ The details of the wiring and of the host bytes are in each file's header.
 * Not supported: automatic replies to the host's packets, retries, data toggle, keep-alive, suspend. Loading another
   program means disabling the engine, so tokens and data packets are not available at the same time on one engine.
 
-**CAN transmit and receive** (`can_frame_tx.sm`, `can_frame_rx_var.sm`): limits found by the tests
+**CAN transmit and receive** (`can_frame_tx.sm`, `can_frame_rx_var.sm`, `can_frame_rx_ack.sm`): limits found by the tests
 * The host queues a frame while the transmitter is disabled. The transmitter does not wait for an idle bus or keep the
   intermission, and it does not retry by itself after losing arbitration.
 * The receiver flags a stuffing error in its status byte but does not abort the frame, so after such an error the bytes
   delivered can be wrong in content and number.
 * The receiver handles remote frames and DLC 9 to 15, and waits for 6 recessive bit times after each frame. It takes
   standard (11-bit identifier) frames only and does not drive the ACK slot.
+* `can_frame_rx_ack` is the same receiver, 28 states, and it acknowledges: after the CRC delimiter it pulls the ACK slot
+  dominant for one bit time when the CRC is good (`crc_ok`) and no stuffing error was seen (`stuff_error`), and leaves it
+  recessive otherwise. Once a stuffing error has been seen it stops at the CRC field and sends its status byte at once.
+  `line` drives the bus: open drain with the input on the same pin, or a transceiver's TXD with the input on RXD. **Tested**: two engines on one
+  wired-AND bus, where `can_frame_tx` reports the frame acknowledged, and model frames where a flipped CRC bit gets no
+  ACK. It sends no error frame and does not check the end of frame.
 
 **CAN error frames** (`can_error_frame.sm`)
 * Supported (**tested**): reports a 6-bit dominant flag followed by an 8-bit recessive delimiter; sends an active error flag when
   the host writes a byte. Can share the bus with a receiver or transmitter on the other engine.
-* Not supported: raising a flag on a stuff, CRC, form or bit error (the programs have no condition for those, and the
-  host is too slow to do it in time), error counters, error-passive and bus-off states. Overload frames look like error
+* Not supported: raising a flag on a stuff, CRC, form or bit error (the `crc_ok` and `stuff_error` conditions exist,
+  but no program raises a flag with them yet, and the host is too slow to do it in time), error counters, error-passive and bus-off states. Overload frames look like error
   frames.
 
 **WS2812 LED strip** (`ws2812_tx.sm`)

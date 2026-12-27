@@ -26,6 +26,7 @@ stop it with Ctrl+C.
 | `i2c_master_write1`, `i2c_master_arb` | I2C master writing one byte; `_arb` backs off if another master wins |
 | `can_frame_tx` | Send a CAN frame |
 | `can_frame_rx`, `can_frame_rx_var` | Receive CAN frames with one data byte, or with 0 to 8 |
+| `can_frame_rx_ack` | Receive CAN frames with 0 to 8 data bytes and acknowledge the good ones |
 | `can_error_frame` | Watch for CAN error frames, or send one |
 | `usb_ls_token_tx`, `usb_ls_token_tx_eop` | Send a USB low-speed token; `_eop` adds the end of packet |
 | `usb_ls_packet_tx` | Send a USB low-speed handshake or data packet |
