@@ -534,6 +534,126 @@ async def test_can_rx_ack_only_good_frames(dut):
         assert got[5] == (0x01 if ok else 0x00), f"status {got[5]:#x}"
 
 
+MATCH, MASK = 0x25, 0x26
+
+
+class I2CBus:
+    """SDA on P11 (uio[0]) and SCL on P12 (uio[1]). The test is the master: it drives SCL, and SDA open drain together
+    with the chip (wired AND). Records every clock in which the chip pulls SDA, with the SCL level at that moment."""
+    def __init__(self, dut):
+        self.dut, self.sda, self.scl, self.bus, self.pulls, self.running = dut, 1, 1, 1, [], True
+
+    async def run(self):
+        while self.running:
+            await RisingEdge(self.dut.clk)
+            pull = pulled(self.dut, 0)
+            if pull:
+                self.pulls.append(self.scl)
+            self.bus = 0 if (pull or not self.sda) else 1
+            self.dut.uio_in.value = 0xFC | self.scl << 1 | self.bus
+
+
+async def i2c_transfer(dut, bus, data, repeated=False, stop=True, half=40):
+    """Master: START (or a repeated START, from SCL low), the bytes in `data`, each followed by an ACK clock, then STOP.
+    Stops at the first byte that is not acknowledged. Returns the ACK bits seen (True = acknowledged)."""
+    async def wait(n):
+        await ClockCycles(dut.clk, n)
+    if repeated:                                    # SCL is low: SDA high, SCL high, then START
+        bus.sda = 1
+        await wait(half // 2)
+        bus.scl = 1
+        await wait(half)
+    else:
+        bus.sda, bus.scl = 1, 1
+        await wait(half)
+    bus.sda = 0
+    await wait(half)
+    bus.scl = 0
+    await wait(half // 2)
+    acks = []
+    for byte in data:
+        for i in range(7, -1, -1):
+            bus.sda = byte >> i & 1
+            await wait(half // 2)
+            bus.scl = 1
+            await wait(half)
+            bus.scl = 0
+            await wait(half // 2)
+        bus.sda = 1                                 # let go of SDA for the ACK clock
+        await wait(half // 2)
+        bus.scl = 1
+        await wait(half // 2)
+        acks.append(bus.bus == 0)
+        await wait(half // 2)
+        bus.scl = 0
+        await wait(half // 2)
+        if not acks[-1]:
+            break
+    if stop:
+        bus.sda = 0
+        await wait(half // 2)
+        bus.scl = 1
+        await wait(half)
+        bus.sda = 1
+        await wait(half)
+    return acks
+
+
+async def i2c_target_setup(dut, address):
+    host = await start(dut)
+    bus = I2CBus(dut)
+    cocotb.start_soon(bus.run())
+    await host.load_program(0, "i2c_target")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)                  # SDA: driven open drain and read on the same pin
+    await host.write(PIN_IN, 11)
+    await host.write(PIN_IN2, 12)                   # SCL
+    await host.write(PER_LO, 2)
+    await host.write(MATCH, address << 1)
+    await host.write(MASK, 0xFE)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_OPEN_DRAIN)
+    return host, bus
+
+
+async def rx_bytes(host):
+    got = []
+    while not int(await host.read(FIFO_STATUS)) & 4:
+        got.append(await host.read(RX))
+    return got
+
+
+@cocotb.test()
+async def test_i2c_target_receives_writes(dut):
+    """i2c_target at address 0x42 (MATCH 0x84, MASK 0xFE): a write to 0x42 is acknowledged byte by byte and the data
+    bytes reach the host; a repeated START begins a new address byte."""
+    host, bus = await i2c_target_setup(dut, 0x42)
+    acks = await i2c_transfer(dut, bus, [0x42 << 1, 0x5A, 0x00, 0xFF])
+    assert acks == [True] * 4, f"ACKs {acks}"
+    assert await rx_bytes(host) == [0x5A, 0x00, 0xFF]
+    # a repeated START in the middle: START 0x42 W 0x11, repeated START 0x42 W 0x22 0x80, STOP
+    acks = await i2c_transfer(dut, bus, [0x42 << 1, 0x11], stop=False)
+    acks += await i2c_transfer(dut, bus, [0x42 << 1, 0x22, 0x80], repeated=True)
+    assert acks == [True] * 5, f"ACKs with a repeated START {acks}"
+    assert await rx_bytes(host) == [0x11, 0x22, 0x80]
+    assert bus.pulls, "the target pulled SDA"
+    bus.running = False
+
+
+@cocotb.test()
+async def test_i2c_target_ignores_other_addresses(dut):
+    """i2c_target at address 0x42: a write to 0x43, a write to 0x02 (differs only in the top bit) and a READ from 0x42
+    are not acknowledged, nothing is pushed, and the target never touches SDA. A write to 0x42 afterwards still works."""
+    host, bus = await i2c_target_setup(dut, 0x42)
+    for first in (0x43 << 1, 0x02 << 1, 0x42 << 1 | 1):
+        acks = await i2c_transfer(dut, bus, [first, 0x5A])
+        assert acks == [False], f"address byte {first:#04x}: ACKs {acks}"
+    assert not bus.pulls, f"the target pulled SDA for another address ({len(bus.pulls)} clocks)"
+    assert int(await host.read(FIFO_STATUS)) & 4, "nothing was pushed"
+    acks = await i2c_transfer(dut, bus, [0x42 << 1, 0x99])
+    assert acks == [True, True] and await rx_bytes(host) == [0x99]
+    bus.running = False
+
+
 @cocotb.test()
 async def test_usb_token_rx_waits_for_eop(dut):
     """With both data lines wired (P12 = D-, P13 = D+) the receiver pushes the status byte only after SE0 (end of packet)."""

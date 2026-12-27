@@ -39,7 +39,7 @@ module rx_engine_proof #(
       .clk(clk), .rst_n(rst_n), .tick(tick), .tbl(tbl), .tx_valid(tx_valid), .tx_data(tx_data), .miso(miso), .miso2(miso2),
       .stuff_en(stuff_en), .nrzi_en(nrzi_en), .stuff_limit(limit), .stuff_only_ones(only_ones), .resync_en(resync_en),
       .crc_width(width), .crc_poly(poly), .crc_init(init), .crc_residue(residue), .crc_invert(crc_invert),
-      .pulse_long(8'hFF), .pulse_timeout(8'hFF), .pulse_rx(1'b0),
+      .pulse_long(8'hFF), .pulse_timeout(8'hFF), .pulse_rx(1'b0), .match_byte(8'h00), .match_mask(8'hFF),
       .pop(pop), .bit_sent(bit_sent), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .cs_n(cs_n),
       .state(state), .c0(c0), .c1(c1), .dwell_o(dwell_o), .sh_o(sh_o), .rx_o(rx_o), .rx_state_o(rx_state_o));
 

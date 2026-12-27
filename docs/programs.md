@@ -77,6 +77,16 @@ The details of the wiring and of the host bytes are in each file's header.
   `i2c_master_arb` also have proofs. After losing arbitration, `i2c_master_arb` starts the next queued byte at once: it
   does not wait for the winner's STOP and it has no clock synchronisation, so the host must wait for a free bus.
 
+**I2C target, writes only** (`i2c_target.sm`, 18 states)
+* Supported (**tested** against a master in the testbench): START, the address byte sampled on SCL rising edges, an
+  ACK when the received byte matches MATCH under MASK (the `rx_match` condition; MATCH = address << 1, MASK = 0xFE) and
+  R/W is 0, then each data byte pushed to the host and acknowledged, until STOP; a repeated START begins a new address
+  byte. Another address, or a read from this one, gets no ACK and the target stays off the bus.
+* SDA is the first input and `line` on the same pin (open drain, P11..P18); SCL is the second input. Every state is
+  dwell 0, so a tick must be well under the shortest SCL phase (the preset uses 0.1 us).
+* Not supported: reads (answering them needs the host to queue bytes in time), clock stretching, 10-bit addresses,
+  general call, a repeated START or STOP inside the address byte.
+
 **1-Wire master** (`onewire_master.sm`)
 * Supported: standard-speed reset with presence detect, byte exchange, single time slots (for a ROM search).
 * A reset reports no device if the bus is still low 480 us after release (stuck or shorted bus).

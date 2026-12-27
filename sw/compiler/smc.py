@@ -23,7 +23,7 @@ import sys
 
 CONDS = {"always": 0, "c0_zero": 1, "tx_nonempty": 2, "never": 3, "rx_lsb": 4, "arb_lost": 5, "stuff_due": 6, "in_low": 7, "in_high": 8, "c1_zero": 9, "se0": 10, "in2_low": 11, "in2_high": 12,
          "edge": 13, "long_pulse": 14, "timeout": 15,
-         "crc_ok": 16, "stuff_error": 17}
+         "crc_ok": 16, "stuff_error": 17, "rx_match": 18}
 BLK = {"pull": 1, "shift_out": 2, "shift_out_msb": 3, "sample": 4, "push": 5, "push_c0": 6, "push_time": 7,
        "send_raw": 8, "send_data": 9, "send_crc": 10, "send_stuff": 11,
        "recv_raw": 12, "recv_data": 13, "rx_start": 14, "push_status": 15}

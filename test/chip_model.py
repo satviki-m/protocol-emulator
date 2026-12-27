@@ -18,7 +18,8 @@ AW = 4 + AB
 W = 3 * AW + 24
 
 CONDITIONS = ["always", "c0_zero", "tx_nonempty", "never", "rx_lsb", "arb_lost", "stuff_due", "in_low", "in_high",
-              "c1_zero", "se0", "in2_low", "in2_high", "edge", "long_pulse", "timeout", "crc_ok", "stuff_error"]
+              "c1_zero", "se0", "in2_low", "in2_high", "edge", "long_pulse", "timeout", "crc_ok", "stuff_error",
+              "rx_match"]
 BLOCK_OPS = ["none", "pull", "shift_out", "shift_out_msb", "sample", "push", "push_c0", "push_time", "send_raw",
              "send_data", "send_crc", "send_stuff", "recv_raw", "recv_data", "rx_start", "push_status"]
 C1_OPS = ["none", "load", "dec", "inc", "from_rx", "from_sh", "unused6", "unused7"]
@@ -35,6 +36,7 @@ REGISTERS = {
     0x1C: ("CRC_INIT_HI", "rw"), 0x1D: ("CRC_RES_LO", "rw"), 0x1E: ("CRC_RES_HI", "rw"),
     0x1F: ("CRC_INVERT", "rw"), 0x20: ("STUFF", "rw"), 0x21: ("IRQ_LEVEL", "rw"),
     0x22: ("PULSE_LONG", "rw"), 0x23: ("PULSE_TIMEOUT", "rw"), 0x24: ("MODE", "rw"),
+    0x25: ("MATCH", "rw"), 0x26: ("MASK", "rw"),
     0x28: ("AUTO", "rw"), 0x29: ("AUTO_ENTRY", "r"), 0x2A: ("AUTO_FEAT_LO", "r"), 0x2B: ("AUTO_FEAT_HI", "r"),
     0x2C: ("AUTO_UNIT0", "r"), 0x2D: ("AUTO_UNIT1", "r"), 0x2E: ("AUTO_UNIT2", "r"), 0x2F: ("AUTO_FRAME", "r"),
 }
@@ -179,7 +181,7 @@ class Engine:
         cv = [1, self.c0 == 0, not self.tx.empty, 0, self.rxr & 1, (self.rxr & 1) != self.line, t_due,
               not miso, miso, self.c1 == 0, not miso and not miso2, not miso2, miso2,
               self.seen, self.pulse >= cfg.long, self.timer >= cfg.timeout,
-              self.x_crc == (residue & mask), self.x_err]
+              self.x_crc == (residue & mask), self.x_err, ((self.rxr ^ cfg.match) & cfg.mask) == 0]
         cv += [0] * (32 - len(cv))                                          # codes with no condition: never true
         edge = miso != self.miso_q
         level_in = int(self.pulse >= cfg.long) if cfg.mode else miso        # what `sample` and recv_* take
@@ -387,6 +389,7 @@ class Config:
         usb = self.index & 1
         self.ctrl, self.period, self.irq = 0, 1, 1
         self.long, self.timeout, self.mode = 255, 255, 0
+        self.match, self.mask = 0x00, 0xFF
         self.stuff = 0x16 if usb else 0x05
         self.width, self.poly, self.init, self.residue, self.invert = \
             (5, 0x0005, 0x001F, 0x000C, 1) if usb else (15, 0x4599, 0, 0, 0)
@@ -399,7 +402,8 @@ PER_ENGINE = {0x03: ("ctrl", 0, 5), 0x04: ("period", 0, 8), 0x05: ("period", 8, 
               0x18: ("width", 0, 5), 0x19: ("poly", 0, 8), 0x1A: ("poly", 8, 8), 0x1B: ("init", 0, 8),
               0x1C: ("init", 8, 8), 0x1D: ("residue", 0, 8), 0x1E: ("residue", 8, 8), 0x1F: ("invert", 0, 1),
               0x20: ("stuff", 0, 5), 0x21: ("irq", 0, 4),
-              0x22: ("long", 0, 8), 0x23: ("timeout", 0, 8), 0x24: ("mode", 0, 1)}
+              0x22: ("long", 0, 8), 0x23: ("timeout", 0, 8), 0x24: ("mode", 0, 1),
+              0x25: ("match", 0, 8), 0x26: ("mask", 0, 8)}
 PIN_REGS = (0x0E, 0x0F, 0x10, 0x11, 0x17)
 
 

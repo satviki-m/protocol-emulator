@@ -62,6 +62,7 @@ module tt_um_protocol_emulator (
   wire [N*4-1:0]    irq_level;
   wire [N*8-1:0]    pulse_long, pulse_timeout;
   wire [N-1:0]      pulse_rx;
+  wire [N*16-1:0]   match_cfg;
   wire [N-1:0]      rx_irq;
   wire [N*3*5-1:0]  out_pin;
   wire [N*10-1:0]   in_pin;
@@ -73,7 +74,7 @@ module tt_um_protocol_emulator (
   host_regs #(.N(N), .AB(AB), .W(W)) regs (
       .clk(clk), .rst_n(rst_n_sync), .addr(bus_addr), .wdata(bus_wdata), .wr_pulse(bus_wr), .rd_pulse(bus_rd), .rdata(bus_rdata),
       .enable(enable), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .open_drain(open_drain), .resync_en(resync_en), .period(period), .crc_cfg(crc_cfg), .stuff_cfg(stuff_cfg), .irq_level(irq_level),
-      .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx),
+      .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx), .match_cfg(match_cfg),
       .out_pin(out_pin), .in_pin(in_pin), .tbl_we(tbl_we), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
       .tx_push(tx_push), .rx_pop(rx_pop), .fifo_clear(fifo_clear), .tx_byte(tx_byte),
       .busy(busy), .rx_head(rx_head), .fifo_flags(fifo_flags),
@@ -121,7 +122,7 @@ module tt_um_protocol_emulator (
           .clk(clk), .rst_n(rst_n_sync), .enable(enable[e]), .stuff_en(stuff_en[e]), .nrzi_en(nrzi_en[e]), .resync_en(resync_en[e]),
           .stuff_cfg(stuff_cfg[e*5 +: 5]), .crc_cfg(crc_cfg[e*54 +: 54]),
           .period(period[e*16 +: 16]),
-          .pulse_long(pulse_long[e*8 +: 8]), .pulse_timeout(pulse_timeout[e*8 +: 8]), .pulse_rx(pulse_rx[e]),
+          .pulse_long(pulse_long[e*8 +: 8]), .pulse_timeout(pulse_timeout[e*8 +: 8]), .pulse_rx(pulse_rx[e]), .match_cfg(match_cfg[e*16 +: 16]),
           .tbl_we(tbl_we[e]), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
           .tx_push(tx_push[e] || (e == 1 && auto_move)), .tx_byte((e == 1 && auto_move) ? auto_byte : tx_byte),
           .rx_pop((rx_pop[e] && rx_had[e]) || (e == 0 && (auto_move || auto_take))), .fifo_clear(fifo_clear[e]), .irq_level(irq_level[e*4 +: 4]), .rx_irq(rx_irq[e]),

@@ -30,6 +30,8 @@ module engine_slice #(
     input  wire [7:0]      pulse_long,    // the last input pulse counts as long from this many ticks
     input  wire [7:0]      pulse_timeout, // ticks without an input edge after which `timeout` holds
     input  wire            pulse_rx,      // receive ops and `sample` take "was the last pulse long?" instead of the input pin
+    input  wire [7:0]      match_byte,    // `rx_match` holds when rx equals match_byte in the bits set in match_mask
+    input  wire [7:0]      match_mask,
     output wire            pop,        // engine consumes tx_data this cycle
     output wire            bit_sent,   // a send_* op runs this cycle (observation point for the checks)
     output wire            rx_push,    // engine hands rx_data to the host this cycle
@@ -65,7 +67,8 @@ module engine_slice #(
   // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4 rx_lsb (last sampled input bit), 5 arb_lost (last sampled bit != driven line),
   // 6 stuff_due (stuffer wants a stuff bit next), 7 in_low (input pin is 0), 8 in_high (input pin is 1), 9 c1_zero, 10 se0 (both inputs low), 11 in2_low, 12 in2_high,
   // 13 edge (input edge since this state was entered), 14 long_pulse, 15 timeout,
-  // 16 crc_ok (the receive CRC equals the residue), 17 stuff_error (a stuffing error since the last rx_start)
+  // 16 crc_ok (the receive CRC equals the residue), 17 stuff_error (a stuffing error since the last rx_start),
+  // 18 rx_match (rx equals MATCH in the bits set in MASK)
   wire pipe_stuff_due;
   wire rx_crc_ok;
   reg  stuff_error_seen;                                  // sticky until the next rx_start
@@ -82,7 +85,7 @@ module engine_slice #(
   wire      rx_level   = pulse_rx ? long_pulse : miso;
 
   wire [15:0] cv_lo = {timed_out, long_pulse, edge_seen, miso2, !miso2, (!miso && !miso2), (c1 == 4'd0), miso, !miso, pipe_stuff_due, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
-  wire [15:0] cv_hi = {14'd0, stuff_error_seen, rx_crc_ok};                                    // codes 16..31
+  wire [15:0] cv_hi = {13'd0, (((rx ^ match_byte) & match_mask) == 8'd0), stuff_error_seen, rx_crc_ok};                                    // codes 16..31
   wire [31:0] cv    = {cv_hi, cv_lo};
 
   wire [AW-1:0] a0 = cur[0*AW +: AW];

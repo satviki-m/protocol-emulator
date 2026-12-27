@@ -24,6 +24,7 @@ stop it with Ctrl+C.
 | `spi_master_mode0` | SPI master: send a byte and read the answer |
 | `spi_peripheral_mode0` | SPI peripheral, without chip select |
 | `i2c_master_write1`, `i2c_master_arb` | I2C master writing one byte; `_arb` backs off if another master wins |
+| `i2c_target` | I2C target (slave): receives the bytes a master writes to its address |
 | `can_frame_tx` | Send a CAN frame |
 | `can_frame_rx`, `can_frame_rx_var` | Receive CAN frames with one data byte, or with 0 to 8 |
 | `can_frame_rx_ack` | Receive CAN frames with 0 to 8 data bytes and acknowledge the good ones |

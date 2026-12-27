@@ -61,6 +61,10 @@ PRESETS = {
     "i2c_master_arb": _preset(
         "I2C master: write one byte, backing off if another master wins the bus.", _I2C_PINS, _I2C_DEMO,
         rate=100000, settings={"open_drain": 1}, same={"pin_in": "pin_line"}, master=True),
+    "i2c_target": _preset(
+        "I2C target at address 0x42: receives the bytes a master writes and acknowledges them. Needs pull-up resistors.",
+        {"pin_line": "SDA", "pin_in2": "SCL"}, _LISTEN, ticks=None,
+        settings={"period": 6, "open_drain": 1, "match": 0x42 << 1, "mask": 0xFE}, same={"pin_in": "pin_line"}),
     "can_frame_tx": _preset(
         "Send a CAN frame. Needs a shared bus or a CAN transceiver.", {"pin_line": "CAN bus"},
         """# identifier 0x123 with the one data byte 0xA5: first the number of data bytes, then the frame bits packed MSB first.

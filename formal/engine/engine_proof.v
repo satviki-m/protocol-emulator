@@ -31,6 +31,7 @@ module engine_proof #(
   // the pulse-timer settings are free in every cycle: the host may write them while the engine runs
   (* anyseq *) wire [7:0]    pulse_long, pulse_timeout;
   (* anyseq *) wire          pulse_rx;
+  (* anyseq *) wire [7:0]    match_byte, match_mask;      // MATCH and MASK: also writable at any time
 
   wire             pop, bit_sent, rx_push, line, sck, cs_n;
   wire [7:0]       rx_data, sh_o, rx_o;
@@ -45,6 +46,7 @@ module engine_proof #(
       .stuff_en(stuff_en), .nrzi_en(nrzi_en), .stuff_limit(limit), .stuff_only_ones(only_ones), .resync_en(resync_en),
       .crc_width(width), .crc_poly(poly), .crc_init(init), .crc_residue(residue), .crc_invert(crc_invert),
       .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx),
+      .match_byte(match_byte), .match_mask(match_mask),
       .pop(pop), .bit_sent(bit_sent), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .cs_n(cs_n),
       .state(state), .c0(c0), .c1(c1), .dwell_o(dwell_o), .sh_o(sh_o), .rx_o(rx_o), .rx_state_o(rx_state_o),
       .tx_state_o(tx_state_o));
@@ -100,6 +102,7 @@ module engine_proof #(
       5'd15:   holds = (m_timer >= pulse_timeout);
       5'd16:   holds = (x_crc == (residue & mask));   // crc_ok
       5'd17:   holds = x_err;                   // stuff_error
+      5'd18:   holds = (((m_rx ^ match_byte) & match_mask) == 8'd0);   // rx_match
       default: holds = 1'b0;                    // never, and codes with no condition
     endcase
   endfunction
@@ -272,6 +275,8 @@ module engine_proof #(
     cover (enter && c0f == 5'd15 && m_timer >= pulse_timeout && m_timer != 0);   // a timeout
     cover (enter && c0f == 5'd16 && x_crc == (residue & mask) && x_crc != 0);    // crc_ok on a CRC that moved
     cover (enter && c0f == 5'd17 && x_err);                    // a stuffing error
+    cover (enter && c0f == 5'd18 && m_rx != 8'd0 && match_mask[0] && match_mask[7]);   // rx_match on a received byte
+    cover (enter && c0f == 5'd18 && holds(5'd18) && m_rx != match_byte);              // a match only thanks to the mask
     cover (rx_push && e_op == 4'd7 && m_width > 8'd1);                      // push_time
     cover (enter && e_op == 4'd4 && pulse_rx && m_long != miso);            // sample takes the pulse, not the pin
     cover (enter && is_recv && pulse_rx && m_long != miso);                 // and so do the receive ops

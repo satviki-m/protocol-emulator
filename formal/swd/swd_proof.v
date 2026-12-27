@@ -32,7 +32,7 @@ module swd_proof (
       .clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE), .tx_valid(tx_valid), .tx_data(tx_data), .miso(miso), .miso2(s2),
       .stuff_en(1'b0), .nrzi_en(1'b0), .resync_en(1'b0), .stuff_limit(4'd5), .stuff_only_ones(1'b0),
       .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0),
-      .pulse_long(8'd255), .pulse_timeout(8'd255), .pulse_rx(1'b0),
+      .pulse_long(8'd255), .pulse_timeout(8'd255), .pulse_rx(1'b0), .match_byte(8'h00), .match_mask(8'hFF),
       .pop(pop), .line(line), .sck(sck), .rx_push(rx_push), .rx_data(rx_data), .state(state), .c1(c1), .sh_o(sh), .rx_o(rx),
       .dwell_o(dwell));
 

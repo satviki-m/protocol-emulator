@@ -76,17 +76,21 @@ and at most **one** data action per state:
 | `timeout` | no edge on it for `PULSE_TIMEOUT` ticks |
 | `crc_ok` | the receive CRC equals the residue: what `push_status` gives as bit 0 |
 | `stuff_error` | a stuffing error was seen since the last `rx_start`: `push_status` bit 1 |
+| `rx_match` | the received byte equals MATCH in the bits set in MASK: `((rx ^ MATCH) & MASK) == 0` |
 
 Conditions are 5-bit codes. Codes 0 to 15 are the ones above, in the order `always`, `c0_zero`, `tx_nonempty`, `never`,
 `rx_lsb`, `arb_lost`, `stuff_due`, `in_low`, `in_high`, `c1_zero`, `se0`, `in2_low`, `in2_high`, `edge`, `long_pulse`,
-`timeout`; 16 is `crc_ok` and 17 `stuff_error`. A code with no condition is never true. An unused `on` arc is compiled as `always` to the `else` target.
+`timeout`; 16 is `crc_ok`, 17 `stuff_error` and 18 `rx_match`. A code with no condition is never true. An unused `on` arc is compiled as `always` to the `else` target.
 
 ## Settings outside the table
 
 Set per engine by the host: tick period; bit stuffing (run length, ones only or either value), NRZI, CRC width,
 polynomial, start value, residue and inversion; open drain; receive resynchronisation (an input edge during a `recv_*`
 state moves the next sample to mid-bit); pulse thresholds, and a mode in which `sample` and `recv_*` take "was the last
-pulse long?" instead of the input level.
+pulse long?" instead of the input level; MATCH (0x25) and MASK (0x26) for `rx_match`, an address match without
+spending states on it. At reset MATCH is 0x00 and MASK 0xFF, so `rx_match` holds when the received byte is 0x00. The
+host may change them while the engine runs. An I2C target with 7-bit address A uses MATCH = A << 1, MASK = 0xFE (the
+R/W bit is not compared).
 
 ## Pins
 

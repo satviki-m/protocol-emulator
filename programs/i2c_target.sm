@@ -1,0 +1,49 @@
+# I2C TARGET (slave), WRITE transfers only. SDA is the first input and `line` (open drain, the same pin), SCL the second
+# input. The host sets MATCH = address << 1 and MASK = 0xFE (the R/W bit is not compared).
+# START (SDA falls while SCL is high), then 8 address bits sampled at SCL rising edges. If the address matches and R/W is
+# 0 (write), the target pulls SDA low for the ACK clock; otherwise it goes back to idle and stays off the bus. Then each
+# data byte is received, pushed to the host and acknowledged, until STOP (SDA rises while SCL is high) or a repeated
+# START (SDA falls while SCL is high), which begins a new address byte.
+# Every state is dwell 0: the engine polls the pins once per tick, so a tick must be well under the shortest SCL high
+# or low time (e.g. 0.1 us for 400 kHz). Not handled: reads (it never ACKs R/W = 1), clock stretching, 10-bit addresses,
+# general call, a repeated START or STOP inside the address byte.
+program i2c_target
+  state IDLE  { dwell 0; pins line=1;
+                on in_high -> IH;  else -> IDLE }               # wait for SDA high
+  state IH    { dwell 0;
+                on in_low -> SF;  else -> IH }                  # SDA falls...
+  state SF    { dwell 0;
+                on in2_high -> S0;  else -> IDLE }              # ... while SCL is high: START
+  # address byte
+  state S0    { dwell 0; c0 = 8;
+                on in2_low -> AL;  else -> S0 }                 # wait for SCL low (end of the START)
+  state AL    { dwell 0;
+                on in2_high -> AS;  else -> AL }                # wait for SCL high
+  state AS    { dwell 0; sample; c0--;
+                on c0_zero -> AD;  else -> AW }
+  state AW    { dwell 0;
+                on in2_low -> AL;  else -> AW }
+  state AD    { dwell 0;
+                on in2_low -> AM;  else -> AD }                 # the 8th bit was R/W: wait for SCL low
+  state AM    { dwell 0;
+                on rx_lsb -> IDLE;  on rx_match -> ACK;  else -> IDLE }   # a read, or not this target: stay off the bus
+  # ACK: SDA low from now (SCL low) through the 9th clock, released when SCL falls again
+  state ACK   { dwell 0; pins line=0;
+                on in2_high -> AK2;  else -> ACK }
+  state AK2   { dwell 0;
+                on in2_low -> REL;  else -> AK2 }
+  state REL   { dwell 0; pins line=1; c0 = 8;
+                else -> DL }
+  # data byte: while SCL is high, SDA must not change; if it does, that was a STOP or a repeated START
+  state DL    { dwell 0;
+                on in2_high -> DS;  else -> DL }
+  state DS    { dwell 0; sample; c0--;
+                on rx_lsb -> DH1;  else -> DH0 }
+  state DH1   { dwell 0;
+                on in2_low -> DF;  on in_low -> S0;  else -> DH1 }     # SDA falls while SCL is high: repeated START
+  state DH0   { dwell 0;
+                on in2_low -> DF;  on in_high -> IDLE;  else -> DH0 }  # SDA rises while SCL is high: STOP
+  state DF    { dwell 0;
+                on c0_zero -> DP;  else -> DL }
+  state DP    { dwell 0; push;
+                else -> ACK }

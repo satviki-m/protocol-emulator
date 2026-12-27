@@ -22,7 +22,7 @@ module servo_rx_proof (
       .clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE), .tx_valid(1'b0), .tx_data(8'd0), .miso(miso), .miso2(1'b1),
       .stuff_en(1'b0), .nrzi_en(1'b0), .resync_en(1'b0), .stuff_limit(4'd5), .stuff_only_ones(1'b0),
       .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0),
-      .pulse_long(8'd255), .pulse_timeout(8'd255), .pulse_rx(1'b0),
+      .pulse_long(8'd255), .pulse_timeout(8'd255), .pulse_rx(1'b0), .match_byte(8'h00), .match_mask(8'hFF),
       .rx_push(rx_push), .rx_data(rx_data), .state(state), .c0(c0), .rx_o(rx), .dwell_o(dwell));
 
   initial assume (!rst_n);

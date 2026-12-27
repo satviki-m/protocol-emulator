@@ -19,6 +19,7 @@ everything except the pins. A setting that neither gives keeps the chip's reset 
     pin_in, pin_in2                                           P0..P18 or none
     irq_level         received bytes that raise IRQ, 0..8 (0: never)
     pulse_long, pulse_timeout  0..255 ticks (pulse timer)     pulse_rx  0 or 1 (sample pulse widths)
+    match, mask       0..255: condition rx_match = received byte equals match in the bits set in mask (reset 0, 0xFF)
     stuff_limit       0..15          stuff_only_ones          0 or 1
     crc_width         1..16          crc_poly, crc_init, crc_residue  0..0xFFFF          crc_invert  0 or 1
 """
@@ -40,6 +41,7 @@ RANGES = {
     "stuffing": (0, 1), "nrzi": (0, 1), "open_drain": (0, 1), "resync": (0, 1),
     "irq_level": (0, 8),
     "pulse_long": (0, 255), "pulse_timeout": (0, 255), "pulse_rx": (0, 1),
+    "match": (0, 255), "mask": (0, 255),
     "stuff_limit": (0, 15), "stuff_only_ones": (0, 1),
     "crc_width": (1, 16), "crc_poly": (0, 0xFFFF), "crc_init": (0, 0xFFFF), "crc_residue": (0, 0xFFFF),
     "crc_invert": (0, 1),
