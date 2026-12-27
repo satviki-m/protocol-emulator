@@ -34,9 +34,14 @@ def compile_program(name):
 def random_word(rng, k):
     """A table word for a program of k states: arcs stay inside the program, short dwells, every code possible."""
     word = 0
-    for i in range(3):
-        cond = rng.choice([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] * 3 + [13, 14, 15])
-        word |= (cond << AB | rng.randrange(k)) << (i * AW)
+    # conditions are 5 bits: the low 4 in the arc, bit 4 of arcs 0 and 1 in the default arc's condition field (whose
+    # other two bits are unused and get random values, to show they are ignored)
+    hi = 0
+    for i in range(2):
+        cond = rng.choice([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] * 3 + [13, 14, 15] + [rng.randrange(16, 32)])
+        word |= ((cond & 15) << AB | rng.randrange(k)) << (i * AW)
+        hi |= (cond >> 4) << i
+    word |= ((rng.randrange(4) << 2 | hi) << AB | rng.randrange(k)) << (2 * AW)
     ctr = rng.randrange(4)
     pins = 0
     for i in range(3):

@@ -75,6 +75,10 @@ and at most **one** data action per state:
 | `long_pulse` | the last pulse on the first input lasted at least `PULSE_LONG` ticks |
 | `timeout` | no edge on it for `PULSE_TIMEOUT` ticks |
 
+Conditions are 5-bit codes. Codes 0 to 15 are the ones above, in the order `always`, `c0_zero`, `tx_nonempty`, `never`,
+`rx_lsb`, `arb_lost`, `stuff_due`, `in_low`, `in_high`, `c1_zero`, `se0`, `in2_low`, `in2_high`, `edge`, `long_pulse`,
+`timeout`; a code with no condition is never true. An unused `on` arc is compiled as `always` to the `else` target.
+
 ## Settings outside the table
 
 Set per engine by the host: tick period; bit stuffing (run length, ones only or either value), NRZI, CRC width,
@@ -99,8 +103,10 @@ Least significant bit first:
 
 | Bits | Field |
 |------|-------|
-| 0 to 8, 9 to 17 | the two `on` arcs: condition (4 bits, high) and next state (5 bits, low) |
-| 18 to 26 | the `else` arc; its condition bits are ignored |
+| 0 to 8, 9 to 17 | the two `on` arcs: low 4 bits of the condition (high) and next state (5 bits, low) |
+| 18 to 22 | the `else` arc's next state |
+| 23, 24 | bit 4 of the first and of the second `on` arc's condition (conditions are 5 bits: codes 0 to 31) |
+| 25, 26 | unused (0) |
 | 27 to 28 | `c0`: none, load, count down, count up |
 | 29 to 34 | `line`, `sck`, `cs`, 2 bits each: hold, low, high |
 | 35 to 38 | data action |

@@ -179,9 +179,12 @@ class Engine:
         cv = [1, self.c0 == 0, not self.tx.empty, 0, self.rxr & 1, (self.rxr & 1) != self.line, t_due,
               not miso, miso, self.c1 == 0, not miso and not miso2, not miso2, miso2,
               self.seen, self.pulse >= cfg.long, self.timer >= cfg.timeout]
+        cv += [0] * (32 - len(cv))                                          # codes with no condition: never true
         edge = miso != self.miso_q
         level_in = int(self.pulse >= cfg.long) if cfg.mode else miso        # what `sample` and recv_* take
-        arcs = [(field(self.cur, i * AW + AB, 4), field(self.cur, i * AW, AB)) for i in range(3)]
+        # 5-bit conditions: bit 4 of arc 0's and arc 1's is in the default arc's spare condition bits
+        arcs = [(field(self.cur, i * AW + AB, 4) | (field(self.cur, 2 * AW + AB + i, 1) << 4 if i < 2 else 0),
+                 field(self.cur, i * AW, AB)) for i in range(3)]
         taken = 0 if cv[arcs[0][0]] else 1 if cv[arcs[1][0]] else 2
         nxt = arcs[taken][1]
         nw = self.table[nxt]
@@ -223,7 +226,8 @@ class Engine:
 
         if erst and evaluate:
             for i in range(taken + 1 if taken < 2 else 2):
-                cov.hit("condition seen true" if cv[arcs[i][0]] else "condition seen false", CONDITIONS[arcs[i][0]])
+                name = CONDITIONS[arcs[i][0]] if arcs[i][0] < len(CONDITIONS) else f"code {arcs[i][0]}"
+                cov.hit("condition seen true" if cv[arcs[i][0]] else "condition seen false", name)
             cov.hit("arc taken", ("arc0", "arc1", "default")[taken])
             cov.arcs.add((self.index, self.state, taken))
             cov.hit("block op executed", BLOCK_OPS[op])

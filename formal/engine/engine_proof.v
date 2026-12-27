@@ -80,30 +80,33 @@ module engine_proof #(
   wire [W-1:0] m_word = tbl[m_state*W +: W];
   wire t_due = stuff_en && (t_run >= limit);
 
-  function holds(input [3:0] cond);
+  // conditions are 5 bits: the top bit of arc 0's and arc 1's sits in the default arc's condition field
+  function holds(input [4:0] cond);
     case (cond)
-      4'd0:    holds = 1'b1;                    // always
-      4'd1:    holds = (m_c0 == 4'd0);          // c0_zero
-      4'd2:    holds = tx_valid;                // tx_nonempty
-      4'd4:    holds = m_rx[0];                 // rx_lsb
-      4'd5:    holds = (m_rx[0] != m_line);     // arb_lost
-      4'd6:    holds = t_due;                   // stuff_due
-      4'd7:    holds = !miso;                   // in_low
-      4'd8:    holds = miso;                    // in_high
-      4'd9:    holds = (m_c1 == 4'd0);          // c1_zero
-      4'd10:   holds = !miso && !miso2;         // se0
-      4'd11:   holds = !miso2;                  // in2_low
-      4'd12:   holds = miso2;                   // in2_high
-      4'd13:   holds = m_seen;                  // edge
-      4'd14:   holds = m_long;                  // long_pulse
-      4'd15:   holds = (m_timer >= pulse_timeout);
-      default: holds = 1'b0;                    // never
+      5'd0:    holds = 1'b1;                    // always
+      5'd1:    holds = (m_c0 == 4'd0);          // c0_zero
+      5'd2:    holds = tx_valid;                // tx_nonempty
+      5'd4:    holds = m_rx[0];                 // rx_lsb
+      5'd5:    holds = (m_rx[0] != m_line);     // arb_lost
+      5'd6:    holds = t_due;                   // stuff_due
+      5'd7:    holds = !miso;                   // in_low
+      5'd8:    holds = miso;                    // in_high
+      5'd9:    holds = (m_c1 == 4'd0);          // c1_zero
+      5'd10:   holds = !miso && !miso2;         // se0
+      5'd11:   holds = !miso2;                  // in2_low
+      5'd12:   holds = miso2;                   // in2_high
+      5'd13:   holds = m_seen;                  // edge
+      5'd14:   holds = m_long;                  // long_pulse
+      5'd15:   holds = (m_timer >= pulse_timeout);
+      default: holds = 1'b0;                    // never, and codes with no condition
     endcase
   endfunction
 
   wire [AW-1:0]    arc0 = m_word[0 +: AW], arc1 = m_word[AW +: AW], arc2 = m_word[2*AW +: AW];
-  wire [ABITS-1:0] go   = holds(arc0[ABITS +: 4]) ? arc0[ABITS-1:0] :
-                          holds(arc1[ABITS +: 4]) ? arc1[ABITS-1:0] : arc2[ABITS-1:0];
+  wire [4:0]       c0f  = {arc2[ABITS],     arc0[ABITS +: 4]};
+  wire [4:0]       c1f  = {arc2[ABITS + 1], arc1[ABITS +: 4]};
+  wire [ABITS-1:0] go   = holds(c0f) ? arc0[ABITS-1:0] :
+                          holds(c1f) ? arc1[ABITS-1:0] : arc2[ABITS-1:0];
 
   // ---- fields of the state being entered ----
   wire [W-1:0] e_word  = tbl[go*W +: W];
@@ -262,9 +265,9 @@ module engine_proof #(
     cover (resync && m_dwell > 5'd4);                       // an edge pulls the sample point in
     cover (state != 0 && c1 == 4'd5);
     // the pulse timer: each condition takes an arc, each path that uses a pulse width is taken
-    cover (enter && arc0[ABITS +: 4] == 4'd13 && m_seen);                   // an edge since entry
-    cover (enter && arc0[ABITS +: 4] == 4'd14 && m_long && m_width != 0);   // a long pulse
-    cover (enter && arc0[ABITS +: 4] == 4'd15 && m_timer >= pulse_timeout && m_timer != 0);   // a timeout
+    cover (enter && c0f == 5'd13 && m_seen);                   // an edge since entry
+    cover (enter && c0f == 5'd14 && m_long && m_width != 0);   // a long pulse
+    cover (enter && c0f == 5'd15 && m_timer >= pulse_timeout && m_timer != 0);   // a timeout
     cover (rx_push && e_op == 4'd7 && m_width > 8'd1);                      // push_time
     cover (enter && e_op == 4'd4 && pulse_rx && m_long != miso);            // sample takes the pulse, not the pin
     cover (enter && is_recv && pulse_rx && m_long != miso);                 // and so do the receive ops

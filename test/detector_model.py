@@ -418,7 +418,10 @@ class Detector:
         for i in (0, 1):
             lo = i * 9 + 5
             c = new = word >> lo & 15
-            if not self.which and self.falling and c in (11, 12):
+            hi = word >> (2 * 9 + 5 + i) & 1          # condition bit 4: codes 16..31 are never swapped
+            if hi:
+                pass
+            elif not self.which and self.falling and c in (11, 12):
                 new = c ^ 7
             elif not self.which and self.inverted and c in (7, 8):
                 new = c ^ 15

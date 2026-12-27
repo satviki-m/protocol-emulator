@@ -60,6 +60,8 @@ module engine_slice #(
   /* verilator lint_off UNUSEDSIGNAL */
   reg [W-1:0] cur;
   /* verilator lint_on UNUSEDSIGNAL */
+  // Conditions are 5 bits (codes 0..31): the low 4 bits sit in the arc, the top bit in the default arc's unused condition
+  // field (bit ABITS of it for arc 0, bit ABITS+1 for arc 1). Codes without a condition below are never true.
   // 0 always, 1 c0==0, 2 tx_nonempty, 3 never, 4 rx_lsb (last sampled input bit), 5 arb_lost (last sampled bit != driven line),
   // 6 stuff_due (stuffer wants a stuff bit next), 7 in_low (input pin is 0), 8 in_high (input pin is 1), 9 c1_zero, 10 se0 (both inputs low), 11 in2_low, 12 in2_high,
   // 13 edge (input edge since this state was entered), 14 long_pulse, 15 timeout
@@ -76,15 +78,19 @@ module engine_slice #(
   wire      timed_out  = (timer >= pulse_timeout);
   wire      rx_level   = pulse_rx ? long_pulse : miso;
 
-  wire [15:0] cv = {timed_out, long_pulse, edge_seen, miso2, !miso2, (!miso && !miso2), (c1 == 4'd0), miso, !miso, pipe_stuff_due, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
+  wire [15:0] cv_lo = {timed_out, long_pulse, edge_seen, miso2, !miso2, (!miso && !miso2), (c1 == 4'd0), miso, !miso, pipe_stuff_due, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
+  wire [15:0] cv_hi = 16'd0;                                    // codes 16..31
+  wire [31:0] cv    = {cv_hi, cv_lo};
 
   wire [AW-1:0] a0 = cur[0*AW +: AW];
   wire [AW-1:0] a1 = cur[1*AW +: AW];
   /* verilator lint_off UNUSEDSIGNAL */
-  wire [AW-1:0] a2 = cur[2*AW +: AW];
+  wire [AW-1:0] a2 = cur[2*AW +: AW];                           // its top two condition bits are unused
   /* verilator lint_on UNUSEDSIGNAL */
-  wire [ABITS-1:0] next = cv[a0[ABITS +: 4]] ? a0[ABITS-1:0] :
-                          cv[a1[ABITS +: 4]] ? a1[ABITS-1:0] : a2[ABITS-1:0];
+  wire [4:0] cond0 = {a2[ABITS],     a0[ABITS +: 4]};
+  wire [4:0] cond1 = {a2[ABITS + 1], a1[ABITS +: 4]};
+  wire [ABITS-1:0] next = cv[cond0] ? a0[ABITS-1:0] :
+                          cv[cond1] ? a1[ABITS-1:0] : a2[ABITS-1:0];
 
   // Read the next state's word: one select line per state, then an AND-OR per bit. Written out by hand because
   // `tbl[next*W +: W]` synthesizes to a multiplier and a barrel shifter, far too slow for 60 MHz in this process.

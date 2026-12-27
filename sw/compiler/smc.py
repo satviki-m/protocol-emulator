@@ -6,7 +6,9 @@ file. Also runs the graph-level program checks (docs/history.md section 9.3, lay
 every arc target exists, every state has a default arc, no unreachable states.
 
 Word layout (LSB first), AW = 4 + ABITS. Must match formal/uart_tx/engine_slice.v:
-  arc0, arc1, arc2        each AW bits = {cond[3:0], next[ABITS-1:0]}; arc2's cond is ignored
+  arc0, arc1, arc2        each AW bits = {cond[3:0], next[ABITS-1:0]}
+                          conditions are 5 bits: arc0's bit 4 is arc2's cond bit 0, arc1's bit 4 is arc2's cond bit 1;
+                          arc2 is the default, so it has no condition of its own (its cond bits 2, 3 are unused)
   ctr_op  [2]  0 none, 1 load 8, 2 dec, 3 inc
   pin_act [6]  line[1:0], sck[3:2], cs[5:4]; each 0 hold, 1 low, 2 high
   blk_op  [4]  0 none, 1 pull, 2 shift_out (LSB first), 3 shift_out_msb, 4 sample (MISO into rx), 5 push (rx to host), 6 push_c0 (the counter value, as a result code), 7 push_time (last pulse width),
@@ -139,11 +141,14 @@ def encode(order, states, abits):
     words = []
     for n in order:
         st = states[n]
-        arcs = list(st["arcs"]) + [(CONDS["never"], st["default"])] * (2 - len(st["arcs"]))
+        # an unused arc is "always -> the default target": it changes nothing, and leaves no unused code in the table
+        arcs = list(st["arcs"]) + [(CONDS["always"], st["default"])] * (2 - len(st["arcs"]))
         arcs.append((0, st["default"]))
         w = 0
         for k, (c, t) in enumerate(arcs):
-            w |= ((c << abits) | idx[t]) << (k * aw)
+            w |= (((c & 15) << abits) | idx[t]) << (k * aw)
+            if k < 2:
+                w |= (c >> 4) << (2 * aw + abits + k)          # condition bit 4, in the default arc's spare bits
         w |= st["ctr"] << base
         w |= st["pin"] << (base + 2)
         w |= st["blk"] << (base + 8)
