@@ -162,6 +162,8 @@ class Engine:
         self.t_prev = self.x_prev = 1
         self.x_err = 0
         self.timer = self.pulse = self.seen = 0     # pulse timer: ticks since an edge, last width, edge since entry
+        self.p_long = self.p_timeout = 255          # PULSE_LONG and PULSE_TIMEOUT one clock ago (the RTL registers
+                                                    # the two comparisons, so it sees a change one clock later)
 
     def step(self, rst_n, cfg, pin1, pin2, tbl_we, waddr, wdata, tx_push, tx_byte, rx_pop, clear):
         """One clock. `cfg` is the register set of this engine; pin1/pin2 are the raw inputs from the pin matrix."""
@@ -181,11 +183,11 @@ class Engine:
         t_due = stuff_en and due
         cv = [1, self.c0 == 0, not self.tx.empty, 0, self.rxr & 1, (self.rxr & 1) != self.line, t_due,
               not miso, miso, self.c1 == 0, not miso and not miso2, not miso2, miso2,
-              self.seen, self.pulse >= cfg.long, self.timer >= cfg.timeout,
+              self.seen, self.pulse >= self.p_long, self.timer >= self.p_timeout,
               self.x_crc == (residue & mask), self.x_err, ((self.rxr ^ cfg.match) & cfg.mask) == 0]
         cv += [0] * (32 - len(cv))                                          # codes with no condition: never true
         edge = miso != self.miso_q
-        level_in = int(self.pulse >= cfg.long) if cfg.mode else miso        # what `sample` and recv_* take
+        level_in = int(self.pulse >= self.p_long) if cfg.mode else miso     # what `sample` and recv_* take
         # 5-bit conditions: bit 4 of arc 0's and arc 1's is in the default arc's spare condition bits
         arcs = [(field(self.cur, i * AW + AB, 4) | (field(self.cur, 2 * AW + AB + i, 1) << 4 if i < 2 else 0),
                  field(self.cur, i * AW, AB)) for i in range(3)]
@@ -319,6 +321,7 @@ class Engine:
                 self.pulse, self.timer = ticks, 0
             else:
                 self.timer = ticks
+        self.p_long, self.p_timeout = cfg.long, cfg.timeout
 
         # engine registers
         if not erst:

@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 SBY=${1:-yowasp-sby}
 [ $# -gt 0 ] && shift
 
-job() {  # name mode depth abits engine_slice.v extra_read_flags
+job() {  # name mode depth abits engine_slice.v extra_read_flags [flags_for_engine_slice]
   cat > $1.sby <<EOT
 [options]
 mode $2
@@ -22,7 +22,7 @@ read_verilog -formal tx_pipeline.v
 read_verilog -formal bit_destuffer.v
 read_verilog -formal nrzi_decoder.v
 read_verilog -formal rx_pipeline.v
-read_verilog -formal engine_slice.v
+read_verilog -formal $7 engine_slice.v
 read_verilog -formal $6 engine_proof.v
 chparam -set ABITS $4 engine_proof
 hierarchy -top engine_proof
@@ -87,24 +87,29 @@ while IFS= read -r edit; do
   n=$((n+1))
   sed "$edit" ../../src/engine_slice.v > mutant/engine_slice.v
   if cmp -s mutant/engine_slice.v ../../src/engine_slice.v; then echo "mutation did not apply: $edit"; exit 1; fi
-  if job mutant_$n bmc 8 2 mutant/engine_slice.v > /dev/null; then echo "mutant passes: $edit"; exit 1; fi
+  if job mutant_$n bmc 8 2 mutant/engine_slice.v "" -DNO_PULSE_CHECK > /dev/null; then echo "mutant passes: $edit"; exit 1; fi
   grep -q "Assert failed" mutant_$n.log || { echo "mutant run did not finish: $edit"; exit 1; }
   echo "mutant rejected, with a counterexample: $edit"
 done <<'MUTANTS'
 s/edge_now || (edge_seen \&\& !evaluate)/edge_seen \&\& !evaluate/
-s/width <= timer_next;/width <= timer;/
-s/(width >= pulse_long)/(width > pulse_long)/
-s/(timer >= pulse_timeout)/(timer > pulse_timeout)/
+s/width      <= timer_next;/width      <= timer;/
+s/long_pulse <= (width >= pulse_long);/long_pulse <= (width > pulse_long);/
+s/long_pulse <= (timer_next >= pulse_long);/long_pulse <= (timer_next > pulse_long);/
+s/timed_out  <= (timer_next >= pulse_timeout);/timed_out  <= (timer_next > pulse_timeout);/
+s/timed_out  <= (timer_next >= pulse_timeout);/timed_out  <= (timer >= pulse_timeout);/
+s/timed_out  <= (pulse_timeout == 8'd0);              /timed_out  <= 1'b0;/
+s/long_pulse <= (pulse_long == 8'd0);  /long_pulse <= 1'b0;/
+s/^        timed_out  <= (pulse_timeout == 8'd0);/        timed_out  <= timed_out;/
 s/{timed_out, long_pulse, edge_seen,/{long_pulse, timed_out, edge_seen,/
 s/pulse_rx ? long_pulse : miso;/miso;/
 s/4'd4: rx <= {rx\[6:0\], rx_level};/4'd4: rx <= {rx[6:0], miso};/
 s/\.level(rx_level)/.level(miso)/
 s/(nw_blk == 4'd7)  ? width /(nw_blk == 4'd7)  ? timer /
 s/|| nw_blk == 4'd7 ||/||/
-s/^        timer <= 8'd0;/        timer <= timer_next;/
-s/^      edge_seen <= 1'b0;//
-s/^      timer     <= 8'd0;//
-s/^      width     <= 8'd0;//
+s/^        timer      <= 8'd0;/        timer      <= timer_next;/
+s/^      edge_seen  <= 1'b0;//
+s/^      timer      <= 8'd0;//
+s/^      width      <= 8'd0;//
 MUTANTS
 # the count stops at 255: from an arbitrary state the induction step must break
 n=$((n+1))

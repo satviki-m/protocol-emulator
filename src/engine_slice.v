@@ -29,6 +29,7 @@ module engine_slice #(
     input  wire            crc_invert,
     input  wire [7:0]      pulse_long,    // the last input pulse counts as long from this many ticks
     input  wire [7:0]      pulse_timeout, // ticks without an input edge after which `timeout` holds
+                                          // (a change to either is seen one clock later: the comparisons are registered)
     input  wire            pulse_rx,      // receive ops and `sample` take "was the last pulse long?" instead of the input pin
     input  wire [7:0]      match_byte,    // `rx_match` holds when rx equals match_byte in the bits set in match_mask
     input  wire [7:0]      match_mask,
@@ -81,8 +82,11 @@ module engine_slice #(
   reg [7:0] timer, width;
   wire      edge_now   = (miso != miso_q);
   wire [7:0] timer_next = (tick && timer != 8'hFF) ? timer + 8'd1 : timer;
-  wire      long_pulse = (width >= pulse_long);
-  wire      timed_out  = (timer >= pulse_timeout);
+  // The two comparisons are made one clock early, on the values timer and width are about to take, and kept in
+  // flip-flops: they are on the path into the arc choice, which has to settle within one clock (timing).
+  // long_pulse: width is at least pulse_long; timed_out: timer is at least pulse_timeout; both with the settings of one
+  // clock ago.
+  reg       long_pulse, timed_out;
   wire      rx_level   = pulse_rx ? long_pulse : miso;
 
   wire [15:0] cv_lo = {timed_out, long_pulse, edge_seen, miso2, !miso2, (!miso && !miso2), (c1 == 4'd0), miso, !miso, pipe_stuff_due, (rx[0] ^ line), rx[0], 1'b0, tx_valid, (c0 == 4'd0), 1'b1};
@@ -260,16 +264,23 @@ module engine_slice #(
 
   always @(posedge clk) begin
     if (!rst_n) begin
-      edge_seen <= 1'b0;
-      timer     <= 8'd0;
-      width     <= 8'd0;
+      edge_seen  <= 1'b0;
+      timer      <= 8'd0;
+      width      <= 8'd0;
+      timed_out  <= (pulse_timeout == 8'd0);              // timer becomes 0
+      long_pulse <= (pulse_long == 8'd0);                 // width becomes 0
     end else begin
       edge_seen <= edge_now || (edge_seen && !evaluate);  // an edge in the clock a state is entered is kept for it
       if (edge_now) begin
-        width <= timer_next;
-        timer <= 8'd0;
-      end else
-        timer <= timer_next;
+        width      <= timer_next;
+        timer      <= 8'd0;
+        long_pulse <= (timer_next >= pulse_long);
+        timed_out  <= (pulse_timeout == 8'd0);
+      end else begin
+        timer      <= timer_next;
+        long_pulse <= (width >= pulse_long);
+        timed_out  <= (timer_next >= pulse_timeout);
+      end
     end
   end
 
@@ -277,5 +288,15 @@ module engine_slice #(
   // Every proof that contains an engine also checks that the saved word is the table word of the current state.
   always @(posedge clk)
     if (rst_n) assert (cur == tbl[state*W +: W]);
+
+  // The registered comparisons equal the comparisons with the settings of one clock ago (after the first clock).
+  // (Left out with NO_PULSE_CHECK, so that the engine proof's mutants have to be caught by its model.)
+`ifndef NO_PULSE_CHECK
+  reg [7:0] f_long, f_timeout;
+  reg       f_past = 1'b0;
+  always @(posedge clk) begin f_long <= pulse_long; f_timeout <= pulse_timeout; f_past <= 1'b1; end
+  always @(posedge clk)
+    if (f_past) assert (long_pulse == (width >= f_long) && timed_out == (timer >= f_timeout));
+`endif
 `endif
 endmodule

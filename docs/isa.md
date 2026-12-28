@@ -82,6 +82,9 @@ and at most **one** data action per state:
 | `stuff_error` | a stuffing error was seen since the last `rx_start`: `push_status` bit 1 |
 | `rx_match` | the received byte equals MATCH in the bits set in MASK: `((rx ^ MATCH) & MASK) == 0` |
 
+A write to `PULSE_LONG` or `PULSE_TIMEOUT` reaches `long_pulse` and `timeout` one clock later: the engine compares one
+clock early and keeps the result in a flip-flop, which takes the comparison out of the path that picks the next state.
+
 Conditions are 5-bit codes. Codes 0 to 15 are the ones above, in the order `always`, `c0_zero`, `tx_nonempty`, `never`,
 `rx_lsb`, `arb_lost`, `stuff_due`, `in_low`, `in_high`, `c1_zero`, `se0`, `in2_low`, `in2_high`, `edge`, `long_pulse`,
 `timeout`; 16 is `crc_ok`, 17 `stuff_error` and 18 `rx_match`. A code with no condition is never true. An unused `on` arc is compiled as `always` to the `else` target.
