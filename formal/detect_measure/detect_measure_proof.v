@@ -100,6 +100,7 @@ module detect_measure_proof (input wire clk);
   always @* if (f_past2) begin
     assert (unit == SAT || unit >= 20'd4);                     // a bit time the engines can run at
     assert (unit == SAT || p_sub < unit);                      // the bit-time counter cannot run past it
+    if (unit == SAT) assert (p_sub <= 20'd1);                  // and does not run while the unit is unknown
     if (p_strobe) assert (p_sub + 20'd1 == {1'b0, unit[19:1]});       // sampling is in mid-bit, never at an edge
     assert (frame_length == 0 || (frame_length >= 4'd7 && frame_length <= 4'd12));
     if (p_best < 4'd12) assert (frame_length == 0);            // no length without 12 good frames in a row

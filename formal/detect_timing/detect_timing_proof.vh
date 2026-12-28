@@ -42,6 +42,7 @@
   always @(posedge clk)
     if (started) begin
       assert (unit_r >= 20'd4);
+      if (unit_r == SAT) assert (sub <= 20'd1);                  // nothing is counted while the unit is unknown
       assert (held_in0 >= 3'd1 && held_in0 <= 3'd4);
       assert (ones_total >= {18'd0, ones, 2'b00});
       assert (ones_total <= {ones, 20'd0} - {20'd0, ones});       // so that the average cannot wrap
