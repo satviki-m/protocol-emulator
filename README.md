@@ -48,7 +48,7 @@ The full language, the word layout and the timing rules are in [docs/isa.md](doc
 
 ## Protocols
 
-38 programs are in [`programs/`](programs/). Many cover only part of their protocol: [docs/programs.md](docs/programs.md)
+40 programs are in [`programs/`](programs/). Many cover only part of their protocol: [docs/programs.md](docs/programs.md)
 says what each does not do.
 
 | Family | Programs |
@@ -60,7 +60,7 @@ says what each does not do.
 | Audio and expansion | I2S in and out, 74HC595 and 74HC165 shift registers |
 
 Required by the competition: UART, SPI and I2C. Not covered: SPI modes 1 to 3, SPI with chip select as a peripheral, an
-I2C target, a complete USB exchange, Ethernet.
+I2C target that can be read (writes only so far), a complete USB exchange, Ethernet.
 
 ## Three demos
 
@@ -82,7 +82,7 @@ Details, assumptions and gaps: [docs/verification.md](docs/verification.md).
 | The engine does what a second, simpler description of it does | **any program table**, including ones nobody has written |
 | The receive path delivers what a reference receiver does | any program table, 4-state engine |
 | The host side works: SPI slave, registers, byte FIFOs, pin matrix | block by block |
-| Programs behave as their protocol requires on the wire, in the parts stated | **28 of the 38** (two because their tables are identical to the UART ones); one more has a bounded check; 9 have neither |
+| Programs behave as their protocol requires on the wire, in the parts stated | **28 of the 40** (two because their tables are identical to the UART ones); one more has a bounded check; 11 have neither |
 | The detector cannot drive the observed bus unless every safeguard holds | the transmit gate |
 | The detector's controller behaves, and its measurements stay in range | not that recognition is correct |
 

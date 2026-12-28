@@ -43,19 +43,25 @@ The details of the wiring and of the host bytes are in each file's header.
 * Not supported: automatic replies to the host's packets, retries, data toggle, keep-alive, suspend. Loading another
   program means disabling the engine, so tokens and data packets are not available at the same time on one engine.
 
-**CAN transmit and receive** (`can_frame_tx.sm`, `can_frame_rx_var.sm`): limits found by the tests
+**CAN transmit and receive** (`can_frame_tx.sm`, `can_frame_rx_var.sm`, `can_frame_rx_ack.sm`): limits found by the tests
 * The host queues a frame while the transmitter is disabled. The transmitter does not wait for an idle bus or keep the
   intermission, and it does not retry by itself after losing arbitration.
 * The receiver flags a stuffing error in its status byte but does not abort the frame, so after such an error the bytes
   delivered can be wrong in content and number.
 * The receiver handles remote frames and DLC 9 to 15, and waits for 6 recessive bit times after each frame. It takes
   standard (11-bit identifier) frames only and does not drive the ACK slot.
+* `can_frame_rx_ack` is the same receiver, 28 states, and it acknowledges: after the CRC delimiter it pulls the ACK slot
+  dominant for one bit time when the CRC is good (`crc_ok`) and no stuffing error was seen (`stuff_error`), and leaves it
+  recessive otherwise. Once a stuffing error has been seen it stops at the CRC field and sends its status byte at once.
+  `line` drives the bus: open drain with the input on the same pin, or a transceiver's TXD with the input on RXD. **Tested**: two engines on one
+  wired-AND bus, where `can_frame_tx` reports the frame acknowledged, and model frames where a flipped CRC bit gets no
+  ACK. It sends no error frame and does not check the end of frame.
 
 **CAN error frames** (`can_error_frame.sm`)
 * Supported (**tested**): reports a 6-bit dominant flag followed by an 8-bit recessive delimiter; sends an active error flag when
   the host writes a byte. Can share the bus with a receiver or transmitter on the other engine.
-* Not supported: raising a flag on a stuff, CRC, form or bit error (the programs have no condition for those, and the
-  host is too slow to do it in time), error counters, error-passive and bus-off states. Overload frames look like error
+* Not supported: raising a flag on a stuff, CRC, form or bit error (the `crc_ok` and `stuff_error` conditions exist,
+  but no program raises a flag with them yet, and the host is too slow to do it in time), error counters, error-passive and bus-off states. Overload frames look like error
   frames.
 
 **WS2812 LED strip** (`ws2812_tx.sm`)
@@ -70,6 +76,16 @@ The details of the wiring and of the host bytes are in each file's header.
 * Not supported: arbitration, stopping by itself on a NACK. It uses all 32 states. `i2c_master_write1` and
   `i2c_master_arb` also have proofs. After losing arbitration, `i2c_master_arb` starts the next queued byte at once: it
   does not wait for the winner's STOP and it has no clock synchronisation, so the host must wait for a free bus.
+
+**I2C target, writes only** (`i2c_target.sm`, 18 states)
+* Supported (**tested** against a master in the testbench): START, the address byte sampled on SCL rising edges, an
+  ACK when the received byte matches MATCH under MASK (the `rx_match` condition; MATCH = address << 1, MASK = 0xFE) and
+  R/W is 0, then each data byte pushed to the host and acknowledged, until STOP; a repeated START begins a new address
+  byte. Another address, or a read from this one, gets no ACK and the target stays off the bus.
+* SDA is the first input and `line` on the same pin (open drain, P11..P18); SCL is the second input. Every state is
+  dwell 0, so a tick must be well under the shortest SCL phase (the preset uses 0.1 us).
+* Not supported: reads (answering them needs the host to queue bytes in time), clock stretching, 10-bit addresses,
+  general call, a repeated START or STOP inside the address byte.
 
 **1-Wire master** (`onewire_master.sm`)
 * Supported: standard-speed reset with presence detect, byte exchange, single time slots (for a ROM search).

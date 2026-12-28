@@ -1,0 +1,82 @@
+# CAN standard-frame RECEIVER for any data length (0..8 bytes), through the receive pipeline (bit destuffing after 5 equal
+# bits, CRC-15 over SOF..CRC). Bit time = 8 ticks, resync on every edge. The second counter c1 counts the data bytes.
+# Bytes delivered to the host, in order:
+#   1, 2   the first 16 bits (SOF, ID[10:0], RTR, IDE, r0, DLC[3]) MSB first
+#   3      the last 8 bits received after 19 bits, i.e. bits 11..18; the DLC is in the low 4 bits
+#   then   the data bytes, then one status byte {stuff error, CRC ok}.
+# The number of data bytes is the DLC, but 8 for a DLC of 9..15, and none for a remote frame (RTR = 1; byte 2 bit 3).
+# The CRC bits are checked but not delivered.
+# ACKNOWLEDGES good frames: after the CRC delimiter it pulls the ACK slot dominant for one bit time if the CRC was right
+# (condition crc_ok) and no stuffing error was seen (condition stuff_error); otherwise it leaves the slot recessive.
+# Once a stuffing error has been seen, the CRC field is cut short: the status byte goes out at once, no ACK. `line` is the bus driver: open drain, or a transceiver's
+# TXD. It does not check the end of frame, and it sends no error frame.
+# Same as can_frame_rx_var.sm up to the CRC; the states from ST on are new.
+# Not handled: extended (29-bit) frames.
+program can_frame_rx_ack
+  state IDLE  { dwell 0; rx_start; pins line=1;
+                on in_low -> HALF;  else -> IDLE }
+  state HALF  { dwell 1; c0 = 8;
+                else -> B1 }
+  state B1    { dwell 7; recv_data; c0--;
+                on c0_zero -> P1;  else -> B1 }
+  state P1    { dwell 0; push; c0 = 5;
+                else -> B2 }
+  state B2    { dwell 7; recv_data; c0--;
+                on c0_zero -> BR;  else -> B2 }
+  # the last bit taken is RTR (the 13th)
+  state P2    { dwell 0; push; c0 = 3;
+                on rx_lsb -> L;  else -> B3 }                 # DLC[3], the 16th bit: a DLC of 8 or more
+  state B3    { dwell 7; recv_data; c0--;
+                on c0_zero -> P3;  else -> B3 }
+  # the DLC is now in rx[3:0]: copy it into c1 and deliver byte 3; no data bytes means go straight to the CRC
+  state P3    { dwell 0; push; c1 = rx; c0 = 8;
+                on c1_zero -> CR;  else -> D }
+  state D     { dwell 7; recv_data; c0--;
+                on c0_zero -> DP;  else -> D }
+  state DP    { dwell 0; push; c1--; c0 = 8;
+                on c1_zero -> CR;  else -> D }
+  state CR    { dwell 0; c0 = 15;
+                else -> C }
+  state C     { dwell 7; recv_data; c0--;
+                on stuff_error -> ST;  on c0_zero -> ST;  else -> C }
+  # entered in the middle of the bit after the CRC: a stuff bit or the CRC delimiter. Report, then take that bit.
+  state ST    { dwell 0; push_status; c0 = 1;
+                on stuff_error -> QL;  else -> DL }
+  # a stuff bit is dropped and not counted, so c0 reaches 0 only on the delimiter
+  state DL    { dwell 0; recv_raw; c0--;
+                on c0_zero -> AW;  else -> DW }
+  state DW    { dwell 6;
+                else -> DL }
+  # 2 ticks after the delimiter's sample point: wait to the end of the delimiter, then decide
+  state AW    { dwell 1;
+                on stuff_error -> QL;  on crc_ok -> ACK;  else -> QL }
+  # the ACK slot: dominant for one bit time, then released
+  state ACK   { dwell 7; pins line=0;
+                else -> ACKE }
+  state ACKE  { dwell 0; pins line=1;
+                else -> QL }
+  # the frame is still on the bus (ACK slot, end of frame): wait for 6 recessive bit times in a row before
+  # looking for the next start bit, or the ACK would be taken for one
+  state QL    { dwell 0; c0 = 12;
+                else -> QH }
+  state QH    { dwell 3; c0--;
+                on in_low -> QL;  on c0_zero -> IDLE;  else -> QH }
+  # IDE, r0, DLC[3] of a data frame
+  state BR    { dwell 0; c0 = 3;
+                on rx_lsb -> RB;  else -> DB }
+  state DB    { dwell 7; recv_data; c0--;
+                on c0_zero -> P2;  else -> DB }
+  # DLC 8..15: the other three DLC bits do not matter, there are 8 data bytes
+  state L     { dwell 7; recv_data; c0--;
+                on c0_zero -> PL;  else -> L }
+  state PL    { dwell 0; push; c1 = 8; c0 = 8;
+                else -> D }
+  # remote frame: the rest of the header, then straight to the CRC whatever the DLC says
+  state RB    { dwell 7; recv_data; c0--;
+                on c0_zero -> RP2;  else -> RB }
+  state RP2   { dwell 0; push; c0 = 3;
+                else -> RC }
+  state RC    { dwell 7; recv_data; c0--;
+                on c0_zero -> RP3;  else -> RC }
+  state RP3   { dwell 0; push;
+                else -> CR }

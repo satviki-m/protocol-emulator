@@ -23,17 +23,19 @@ module tt_um_protocol_emulator (
   localparam AB = 5;            // 32 states per engine
   localparam W  = 3 * (4 + AB) + 24;
 
-  // Reset takes hold at once and is released two clocks later, on a clock edge, so that every flip-flop leaves it together.
-  reg [1:0] rst_sync;
-  always @(posedge clk) rst_sync <= rst_n ? {rst_sync[0], 1'b1} : 2'b00;
-  wire rst_int_n = rst_n && rst_sync[1];
+  // ---- reset: the board's rst_n is not in step with clk. Two flip-flops make the whole chip leave reset on the same
+  // clock edge (docs/review.md, item 4). Everything below uses rst_n_sync, except the pad enables (uio_oe), which
+  // still follow rst_n directly so that the pads are released while the button is held, even before any clock edge.
+  reg  [1:0] rst_sync;
+  always @(posedge clk) rst_sync <= {rst_sync[0], rst_n};
+  wire       rst_n_sync = rst_sync[1];           // press and release both take effect two clock edges later
 
   // ---- host link: ui_in[0] = SCK, ui_in[1] = CS_N, ui_in[2] = MOSI, uo_out[0] = MISO, uo_out[1] = IRQ ----
   wire [6:0] bus_addr, spi_addr;
   wire [7:0] bus_wdata, spi_wdata, bus_rdata;
   wire       bus_wr, bus_rd, spi_wr, spi_rd, spi_load;
   host_spi_slave host (
-      .clk(clk), .rst_n(rst_int_n), .sck_i(ui_in[0]), .csn_i(ui_in[1]), .mosi_i(ui_in[2]), .miso_o(uo_out[0]),
+      .clk(clk), .rst_n(rst_n_sync), .sck_i(ui_in[0]), .csn_i(ui_in[1]), .mosi_i(ui_in[2]), .miso_o(uo_out[0]),
       .addr(spi_addr), .wdata(spi_wdata), .wr_pulse(spi_wr), .rd_pulse(spi_rd), .load(spi_load), .rdata(bus_rdata));
 
   // ---- protocol detector (docs/autodetect.md): works with no host. While it loads an engine it has the register bus ----
@@ -60,6 +62,7 @@ module tt_um_protocol_emulator (
   wire [N*4-1:0]    irq_level;
   wire [N*8-1:0]    pulse_long, pulse_timeout;
   wire [N-1:0]      pulse_rx;
+  wire [N*16-1:0]   match_cfg;
   wire [N-1:0]      rx_irq;
   wire [N*3*5-1:0]  out_pin;
   wire [N*10-1:0]   in_pin;
@@ -69,9 +72,9 @@ module tt_um_protocol_emulator (
   wire [N*8-1:0]    rx_head;
   wire [N*5-1:0]    fifo_flags;
   host_regs #(.N(N), .AB(AB), .W(W)) regs (
-      .clk(clk), .rst_n(rst_int_n), .addr(bus_addr), .raddr(spi_addr), .wdata(bus_wdata), .wr_pulse(bus_wr), .rd_pulse(bus_rd), .rdata(bus_rdata),
+      .clk(clk), .rst_n(rst_n_sync), .addr(bus_addr), .raddr(spi_addr), .wdata(bus_wdata), .wr_pulse(bus_wr), .rd_pulse(bus_rd), .rdata(bus_rdata),
       .enable(enable), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .open_drain(open_drain), .resync_en(resync_en), .period(period), .crc_cfg(crc_cfg), .stuff_cfg(stuff_cfg), .irq_level(irq_level),
-      .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx),
+      .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx), .match_cfg(match_cfg),
       .out_pin(out_pin), .in_pin(in_pin), .tbl_we(tbl_we), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
       .tx_push(tx_push), .rx_pop(rx_pop), .fifo_clear(fifo_clear), .tx_byte(tx_byte),
       .busy(busy), .rx_head(rx_head), .fifo_flags(fifo_flags),
@@ -79,7 +82,7 @@ module tt_um_protocol_emulator (
                     auto_allowed, auto_lost, auto_known, auto_loaded, auto_on}));
 
   autodetect detector (
-      .clk(clk), .rst_n(rst_int_n), .pin_a(uio_in[0]), .pin_b(uio_in[1]), .pin_start(ui_in[7]), .pin_calibrate(ui_in[6]),
+      .clk(clk), .rst_n(rst_n_sync), .pin_a(uio_in[0]), .pin_b(uio_in[1]), .pin_start(ui_in[7]), .pin_calibrate(ui_in[6]),
       .host_start(auto_write && spi_wdata[0]), .host_stop(auto_write && !spi_wdata[0]),
       .bus_busy(auto_busy), .bus_addr(auto_addr), .bus_wdata(auto_wdata), .bus_wr(auto_wr),
       .host_takes_over(spi_wr && (spi_addr == 7'h03 || spi_addr == 7'h0D)),
@@ -93,7 +96,7 @@ module tt_um_protocol_emulator (
   // the only way out for the two observed pins while the detector is on
   wire [1:0] gate_oe;
   tx_gate gate (
-      .clk(clk), .rst_n(rst_int_n), .enable_pin(ui_in[5]), .auto_on(auto_on), .tx_pads(tx_pads),
+      .clk(clk), .rst_n(rst_n_sync), .enable_pin(ui_in[5]), .auto_on(auto_on), .tx_pads(tx_pads),
       .confirmed(auto_confirmed), .ready(auto_ready), .eng_oe(matrix_uio_oe[1:0]), .eng_out(matrix_uio_out[1:0]),
       .pad_oe(gate_oe), .pad_out(uio_out[1:0]), .request(tx_request), .allowed(auto_allowed));
   // No pad is driven while reset is held, also before the first clock edge, when the registers hold anything.
@@ -119,10 +122,10 @@ module tt_um_protocol_emulator (
       // Every engine is the same; only the reset values of its CRC and stuffing registers differ:
       // even engines start as CAN (CRC-15, stuff after 5 equal bits), odd engines as USB (CRC-5, a zero after 6 ones).
       engine_block #(.AB(AB), .W(W)) blk (
-          .clk(clk), .rst_n(rst_int_n), .enable(enable[e]), .stuff_en(stuff_en[e]), .nrzi_en(nrzi_en[e]), .resync_en(resync_en[e]),
+          .clk(clk), .rst_n(rst_n_sync), .enable(enable[e]), .stuff_en(stuff_en[e]), .nrzi_en(nrzi_en[e]), .resync_en(resync_en[e]),
           .stuff_cfg(stuff_cfg[e*5 +: 5]), .crc_cfg(crc_cfg[e*54 +: 54]),
           .period(period[e*16 +: 16]),
-          .pulse_long(pulse_long[e*8 +: 8]), .pulse_timeout(pulse_timeout[e*8 +: 8]), .pulse_rx(pulse_rx[e]),
+          .pulse_long(pulse_long[e*8 +: 8]), .pulse_timeout(pulse_timeout[e*8 +: 8]), .pulse_rx(pulse_rx[e]), .match_cfg(match_cfg[e*16 +: 16]),
           .tbl_we(tbl_we[e]), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
           .tx_push(tx_push[e] || (e == 1 && auto_move)), .tx_byte((e == 1 && auto_move) ? auto_byte : tx_byte),
           .rx_pop((rx_pop[e] && rx_had[e]) || (e == 0 && (auto_move || auto_take))), .fifo_clear(fifo_clear[e]), .irq_level(irq_level[e*4 +: 4]), .rx_irq(rx_irq[e]),

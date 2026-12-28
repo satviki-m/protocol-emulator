@@ -40,7 +40,7 @@ frame trials, all in one clock: **90 gate levels**.
 
 | # | Finding | Fix |
 |---|---|---|
-| 4 | Reset release was not synchronised. | `project.v`: taken at once, released two clocks later on a clock edge. |
+| 4 | Reset release was not synchronised. | `project.v`: two flip-flops; the chip takes and leaves reset on a clock edge. |
 | 5 | The open gate did not notice that the sender had gone. | 17 ms of silence clears the count of good frames. |
 | 6 | Host reads while the detector loaded an engine returned another register. | `host_regs` has its own read address. Writes are still dropped, and the loader leaves `SEL` at 0. |
 | 10 | One busy wire never reached the decision. | Decide at 255 edges on either input. |

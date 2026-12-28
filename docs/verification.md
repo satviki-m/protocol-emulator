@@ -12,7 +12,7 @@ older claim table is in [history.md, section 9.4](history.md#94-what-is-proved-a
 
 Written for the tree at `4306511`. The proofs and the cocotb tests were not all re-run for this page.
 
-**Short version.** The engine is proved equal to a second description of it for any program table; 28 of the 38 programs
+**Short version.** The engine is proved equal to a second description of it for any program table; 28 of the 40 programs
 have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 9 have
 neither. The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved block by block. Of the protocol detector,
 **the transmit gate, the controller and parts of the measurement are proved**; recognition itself is tested only. Nothing has run on an FPGA board or silicon, or against a real
@@ -195,7 +195,7 @@ an estimate, with little room left. No netlist equivalence check of the whole ch
   tested. Nor whether the gate's inputs mean what their names say.
 * Table memory, tick generator, input synchronizers, `engine_block` and the top level as formal properties.
 * Two engines together: pins shared, one reading the other.
-* 9 of the 38 programs have no formal result at all, and one has only the bounded check.
+* 11 of the 40 programs have no formal result at all, and one has only the bounded check.
 * `explore/` holds checks of design variants. CI runs none of them, and they are not claims about `src/`.
 
 **Limits of the method**

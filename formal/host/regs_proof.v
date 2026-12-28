@@ -25,13 +25,14 @@ module regs_proof (
   wire [19:0]  in_pin;
   wire [15:0]  pulse_long, pulse_timeout;
   wire [1:0]   pulse_rx;
+  wire [31:0]  match_cfg;
   wire [4:0]   tbl_waddr;
   wire [50:0]  tbl_wdata;
   host_regs #(.N(2), .AB(5), .W(51)) dut (
       .clk(clk), .rst_n(rst_n), .addr(addr), .raddr(raddr), .wdata(wdata), .wr_pulse(wr_pulse), .rd_pulse(rd_pulse), .rdata(rdata),
       .enable(enable), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .open_drain(open_drain), .resync_en(resync_en),
       .period(period), .irq_level(irq_level), .stuff_cfg(stuff_cfg), .crc_cfg(crc_cfg),
-      .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx), .out_pin(out_pin), .in_pin(in_pin),
+      .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx), .match_cfg(match_cfg), .out_pin(out_pin), .in_pin(in_pin),
       .tbl_we(tbl_we), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata), .tx_push(tx_push), .rx_pop(rx_pop),
       .fifo_clear(fifo_clear), .tx_byte(tx_byte), .busy(busy), .rx_head(rx_head), .fifo_flags(fifo_flags),
       .auto_report(auto_report));
@@ -48,6 +49,7 @@ module regs_proof (
   reg        inv [0:1];
   reg [7:0]  plong [0:1], ptime [0:1];
   reg        pmode [0:1];
+  reg [7:0]  mval [0:1], mmask [0:1];
 
   wire ok = sel < 8'd2;
   wire g = sel[0];
@@ -58,6 +60,7 @@ module regs_proof (
       for (e = 0; e < 2; e = e + 1) begin
         ctrl[e] <= 0; per[e] <= 1; irq[e] <= 1;
         plong[e] <= 8'hFF; ptime[e] <= 8'hFF; pmode[e] <= 1'b0;
+        mval[e] <= 8'h00; mmask[e] <= 8'hFF;
         pline[e] <= 31; psck[e] <= 31; pcs[e] <= 31; pin1[e] <= 31; pin2[e] <= 31;
       end
       stf[0] <= 5'h05;  width[0] <= 15; poly[0] <= 16'h4599; init[0] <= 0;       resid[0] <= 0;        inv[0] <= 0;  // CAN
@@ -89,6 +92,8 @@ module regs_proof (
         if (addr == 7'h22) plong[g] <= wdata;
         if (addr == 7'h23) ptime[g] <= wdata;
         if (addr == 7'h24) pmode[g] <= wdata[0];
+        if (addr == 7'h25) mval[g] <= wdata;
+        if (addr == 7'h26) mmask[g] <= wdata;
       end
     end
   end
@@ -134,6 +139,8 @@ module regs_proof (
       if (raddr == 7'h22) want = plong[g];
       if (raddr == 7'h23) want = ptime[g];
       if (raddr == 7'h24) want = {7'd0, pmode[g]};
+      if (raddr == 7'h25) want = mval[g];
+      if (raddr == 7'h26) want = mmask[g];
     end
   end
 
@@ -152,6 +159,7 @@ module regs_proof (
       assert (out_pin[15*e +: 15] == {pcs[e], psck[e], pline[e]});
       assert (in_pin[10*e +: 10] == {pin2[e], pin1[e]});
       assert (pulse_long[8*e +: 8] == plong[e] && pulse_timeout[8*e +: 8] == ptime[e] && pulse_rx[e] == pmode[e]);
+      assert (match_cfg[16*e +: 16] == {mmask[e], mval[e]});
       // pulses go to the selected engine only
       assert (tbl_we[e]     == (wr_pulse && sel == e && addr == 7'h0D && !enable[e]));
       assert (tx_push[e]    == (wr_pulse && sel == e && addr == 7'h12));

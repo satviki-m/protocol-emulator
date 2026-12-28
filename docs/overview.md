@@ -42,7 +42,7 @@ receive a bit through the stream blocks), and which state comes next on which co
 |---|---|
 | Engines | 2, each with 3 outputs and 2 inputs on any pins |
 | Helpers in hardware | bit stuffing, NRZI, CRC of 1 to 16 bits, receive resynchronisation, arbitration and open drain |
-| Programs | 38 in `programs/`, many covering only part of their protocol ([programs.md](programs.md)) |
+| Programs | 40 in `programs/`, many covering only part of their protocol ([programs.md](programs.md)) |
 | Detector | recognizes UART, SPI, I2C and CAN timing, or infers a simple receiver; only listens unless four safeguards hold |
 | Host software | compiler, upload image builder, MicroPython library, a local web page |
 
@@ -50,7 +50,7 @@ receive a bit through the stream blocks), and which state comes next on which co
 
 * **For any table**, including ones not written yet, the engine is proved equal to a second description of it
   (k-induction).
-* **28 of the 38 programs** have proofs about their wire behaviour, two of them because their tables are identical to the
+* **28 of the 40 programs** have proofs about their wire behaviour, two of them because their tables are identical to the
   UART ones; one more has a bounded check.
 * The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved.
 * The detector's **transmit gate is proved**: the chip cannot drive the observed bus without every safeguard. Its controller and

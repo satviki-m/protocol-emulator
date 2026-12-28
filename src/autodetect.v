@@ -165,10 +165,11 @@ module autodetect (
 
   // patches to the ROM word, as sw/model/autodetect.py does: swap a pair of condition codes, set the data-bit count
   localparam AB = 5, AW = 4 + AB;
-  function [3:0] swapped(input [3:0] c, input fall, input inv);
-    if (fall && (c == 4'd11 || c == 4'd12))     swapped = c ^ 4'b0111;       // in2_low <-> in2_high
-    else if (inv && (c == 4'd7 || c == 4'd8))   swapped = c ^ 4'b1111;       // in_low <-> in_high
-    else                                        swapped = c;
+  // `hi` is the condition's bit 4 (kept in the default arc's spare bits): codes 16..31 are never swapped
+  function [3:0] swapped(input [3:0] c, input hi, input fall, input inv);
+    if (!hi && fall && (c == 4'd11 || c == 4'd12))     swapped = c ^ 4'b0111;       // in2_low <-> in2_high
+    else if (!hi && inv && (c == 4'd7 || c == 4'd8))   swapped = c ^ 4'b1111;       // in_low <-> in_high
+    else                                               swapped = c;
   endfunction
   wire swap_in2 = !which && falling;
   wire swap_in  = !which && inverted;
@@ -176,8 +177,8 @@ module autodetect (
   reg [55:0] word;
   always @* begin
     word = rom_word;
-    word[0*AW+AB +: 4] = swapped(rom_word[0*AW+AB +: 4], swap_in2, swap_in);
-    word[1*AW+AB +: 4] = swapped(rom_word[1*AW+AB +: 4], swap_in2, swap_in);
+    word[0*AW+AB +: 4] = swapped(rom_word[0*AW+AB +: 4], rom_word[2*AW+AB],     swap_in2, swap_in);
+    word[1*AW+AB +: 4] = swapped(rom_word[1*AW+AB +: 4], rom_word[2*AW+AB + 1], swap_in2, swap_in);
     if (set_bits) word[3*AW+17 +: 4] = data_bits;
   end
 

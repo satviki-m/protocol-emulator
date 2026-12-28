@@ -421,6 +421,239 @@ async def test_can_tx_variable_length(dut):
         assert await host.read(RX) == 0, "result: acknowledged"
 
 
+async def can_rx_ack_setup(host, engine, pin_line, pin_in):
+    """Engine `engine` runs can_frame_rx_ack: CAN CRC-15, stuffing after 5 equal bits, resync, open drain, 16 clocks a bit.
+    The engine is left off."""
+    await host.load_program(engine, "can_frame_rx_ack")
+    await host.write(SEL, engine)
+    await host.write(PIN_LINE, pin_line)
+    await host.write(PIN_IN, pin_in)
+    await host.write(PER_LO, 2)
+    await host.write(CRC_WIDTH, 15)                 # odd engines start with the USB settings: set CAN's
+    await host.write(CRC_POLY, 0x99)
+    await host.write(CRC_POLY + 1, 0x45)
+    for reg in (CRC_INIT, CRC_INIT + 1, CRC_RESIDUE, CRC_RESIDUE + 1, CRC_INVERT):
+        await host.write(reg, 0)
+    await host.write(STUFF, 5)
+
+
+def pulled(dut, bit):
+    """True while the chip pulls uio[bit] low (open drain: output enabled and 0)."""
+    return bool(int(dut.uio_oe.value) >> bit & 1) and not int(dut.uio_out.value) >> bit & 1
+
+
+async def two_node_can_bus(dut, cycles):
+    """A wired-AND CAN bus: engine 0 pulls it through P11 (uio[0]), engine 1 through P12 (uio[1]); the bus is fed back to
+    both pins. Returns the bus per clock and, per clock, whether engine 1 pulls it."""
+    log, pulls = [], []
+    for _ in range(cycles):
+        await RisingEdge(dut.clk)
+        e1 = pulled(dut, 1)
+        bus = 0 if (pulled(dut, 0) or e1) else 1
+        dut.uio_in.value = 0xFC | bus << 1 | bus
+        log.append(bus)
+        pulls.append(e1)
+    return log, pulls
+
+
+def pull_span(pulls):
+    where = [i for i, p in enumerate(pulls) if p]
+    return (where[0], where[-1] + 1) if where else None
+
+
+@cocotb.test()
+async def test_can_rx_acknowledges_sender(dut):
+    """Two nodes on one bus: engine 0 sends a CAN frame with can_frame_tx, engine 1 receives it with can_frame_rx_ack.
+    The receiver pulls the ACK slot, so the sender reports "acknowledged" (0); the receiver delivers the frame."""
+    host = await start(dut)
+    dut.uio_in.value = 0xFF                         # the bus is idle (recessive) before the receiver is turned on
+    await can_rx_ack_setup(host, 1, 12, 12)
+    await host.load_program(0, "can_frame_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)
+    await host.write(PIN_IN, 11)
+    await host.write(PER_LO, 2)
+    bits, wire = await can_send(dut, host, 0x123, [0xA5])
+    n = len(wire)
+    bus = cocotb.start_soon(two_node_can_bus(dut, 16 * (n + 20) + 2000))
+    await host.write(SEL, 1)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC | CTRL_OPEN_DRAIN)
+    await host.write(SEL, 0)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_OPEN_DRAIN)
+    log, pulls = await bus
+    sof = log.index(0)
+    assert [bit_at(sof, log, i) for i in range(n)] == wire, "the sender's frame is on the bus"
+    assert bit_at(sof, log, n) == 1, "CRC delimiter"
+    assert bit_at(sof, log, n + 1) == 0, "ACK slot pulled"
+    assert [bit_at(sof, log, n + 2 + i) for i in range(8)] == [1] * 8, "ACK delimiter + EOF"
+    slot = (sof + 16 * (n + 1), sof + 16 * (n + 2))
+    span = pull_span(pulls)
+    assert span is not None and abs(span[0] - slot[0]) <= 4 and abs(span[1] - slot[1]) <= 4, \
+        f"the receiver must pull exactly the ACK slot {slot}, pulled {span}"
+    assert all(pulls[span[0]:span[1]]), "one pull, not several"
+    assert await host.read(RX) == 0, "sender: acknowledged"
+    await host.write(SEL, 1)
+    expected = can_frame.pack_bytes(bits[:16]) + [can_frame.pack_bytes(bits[11:19])[0], 0xA5]
+    got = [await host.read(RX) for _ in range(5)]
+    assert got[:4] == expected, f"receiver got {[hex(v) for v in got]}, expected {[hex(v) for v in expected]}"
+    assert got[4] == 0x01, f"receiver status {got[4]:#x}: CRC ok, no stuff error"
+
+
+@cocotb.test()
+async def test_can_rx_ack_only_good_frames(dut):
+    """can_frame_rx_ack (input P12, bus driver P13) pulls the ACK slot for a good frame from the model and leaves it
+    recessive for the same frame with one CRC bit flipped (stuffed correctly, so it is a CRC error, not a stuff error)."""
+    host = await start(dut)
+    await can_rx_ack_setup(host, 0, 13, 12)
+    dut.uio_in.value = 0xFF
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC | CTRL_OPEN_DRAIN)
+    good, _ = can_frame.frame(0x2A3, [0x11, 0x5A])
+    bad = list(good)
+    bad[-3] ^= 1                                    # a CRC bit
+    for bits, ok in ((good, True), (bad, False), (good, True)):
+        wire = can_frame.stuff(bits)
+        sent = wire + [1] * 11                      # CRC delimiter, ACK slot (left recessive), ACK delimiter, EOF
+        pulls = []
+
+        async def watch(cycles):
+            for _ in range(cycles):
+                await RisingEdge(dut.clk)
+                pulls.append(pulled(dut, 2))
+        watcher = cocotb.start_soon(watch(60 + 16 * len(sent) + 96))
+        await drive_bits(dut, sent, pin=1)
+        await watcher
+        span = pull_span(pulls)
+        if ok:
+            slot = (60 + 16 * (len(wire) + 1), 60 + 16 * (len(wire) + 2))
+            assert span is not None and abs(span[0] - slot[0]) <= 6 and abs(span[1] - slot[1]) <= 6, \
+                f"good frame: the ACK slot {slot} must be pulled, pulled {span}"
+            assert all(pulls[span[0]:span[1]]), "one pull, not several"
+        else:
+            assert span is None, f"bad CRC: the ACK slot must stay recessive, pulled {span}"
+        got = [await host.read(RX) for _ in range(6)]
+        assert got[5] == (0x01 if ok else 0x00), f"status {got[5]:#x}"
+
+
+MATCH, MASK = 0x25, 0x26
+
+
+class I2CBus:
+    """SDA on P11 (uio[0]) and SCL on P12 (uio[1]). The test is the master: it drives SCL, and SDA open drain together
+    with the chip (wired AND). Records every clock in which the chip pulls SDA, with the SCL level at that moment."""
+    def __init__(self, dut):
+        self.dut, self.sda, self.scl, self.bus, self.pulls, self.running = dut, 1, 1, 1, [], True
+
+    async def run(self):
+        while self.running:
+            await RisingEdge(self.dut.clk)
+            pull = pulled(self.dut, 0)
+            if pull:
+                self.pulls.append(self.scl)
+            self.bus = 0 if (pull or not self.sda) else 1
+            self.dut.uio_in.value = 0xFC | self.scl << 1 | self.bus
+
+
+async def i2c_transfer(dut, bus, data, repeated=False, stop=True, half=40):
+    """Master: START (or a repeated START, from SCL low), the bytes in `data`, each followed by an ACK clock, then STOP.
+    Stops at the first byte that is not acknowledged. Returns the ACK bits seen (True = acknowledged)."""
+    async def wait(n):
+        await ClockCycles(dut.clk, n)
+    if repeated:                                    # SCL is low: SDA high, SCL high, then START
+        bus.sda = 1
+        await wait(half // 2)
+        bus.scl = 1
+        await wait(half)
+    else:
+        bus.sda, bus.scl = 1, 1
+        await wait(half)
+    bus.sda = 0
+    await wait(half)
+    bus.scl = 0
+    await wait(half // 2)
+    acks = []
+    for byte in data:
+        for i in range(7, -1, -1):
+            bus.sda = byte >> i & 1
+            await wait(half // 2)
+            bus.scl = 1
+            await wait(half)
+            bus.scl = 0
+            await wait(half // 2)
+        bus.sda = 1                                 # let go of SDA for the ACK clock
+        await wait(half // 2)
+        bus.scl = 1
+        await wait(half // 2)
+        acks.append(bus.bus == 0)
+        await wait(half // 2)
+        bus.scl = 0
+        await wait(half // 2)
+        if not acks[-1]:
+            break
+    if stop:
+        bus.sda = 0
+        await wait(half // 2)
+        bus.scl = 1
+        await wait(half)
+        bus.sda = 1
+        await wait(half)
+    return acks
+
+
+async def i2c_target_setup(dut, address):
+    host = await start(dut)
+    bus = I2CBus(dut)
+    cocotb.start_soon(bus.run())
+    await host.load_program(0, "i2c_target")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)                  # SDA: driven open drain and read on the same pin
+    await host.write(PIN_IN, 11)
+    await host.write(PIN_IN2, 12)                   # SCL
+    await host.write(PER_LO, 2)
+    await host.write(MATCH, address << 1)
+    await host.write(MASK, 0xFE)
+    await host.write(CTRL, CTRL_ENABLE | CTRL_OPEN_DRAIN)
+    return host, bus
+
+
+async def rx_bytes(host):
+    got = []
+    while not int(await host.read(FIFO_STATUS)) & 4:
+        got.append(await host.read(RX))
+    return got
+
+
+@cocotb.test()
+async def test_i2c_target_receives_writes(dut):
+    """i2c_target at address 0x42 (MATCH 0x84, MASK 0xFE): a write to 0x42 is acknowledged byte by byte and the data
+    bytes reach the host; a repeated START begins a new address byte."""
+    host, bus = await i2c_target_setup(dut, 0x42)
+    acks = await i2c_transfer(dut, bus, [0x42 << 1, 0x5A, 0x00, 0xFF])
+    assert acks == [True] * 4, f"ACKs {acks}"
+    assert await rx_bytes(host) == [0x5A, 0x00, 0xFF]
+    # a repeated START in the middle: START 0x42 W 0x11, repeated START 0x42 W 0x22 0x80, STOP
+    acks = await i2c_transfer(dut, bus, [0x42 << 1, 0x11], stop=False)
+    acks += await i2c_transfer(dut, bus, [0x42 << 1, 0x22, 0x80], repeated=True)
+    assert acks == [True] * 5, f"ACKs with a repeated START {acks}"
+    assert await rx_bytes(host) == [0x11, 0x22, 0x80]
+    assert bus.pulls, "the target pulled SDA"
+    bus.running = False
+
+
+@cocotb.test()
+async def test_i2c_target_ignores_other_addresses(dut):
+    """i2c_target at address 0x42: a write to 0x43, a write to 0x02 (differs only in the top bit) and a READ from 0x42
+    are not acknowledged, nothing is pushed, and the target never touches SDA. A write to 0x42 afterwards still works."""
+    host, bus = await i2c_target_setup(dut, 0x42)
+    for first in (0x43 << 1, 0x02 << 1, 0x42 << 1 | 1):
+        acks = await i2c_transfer(dut, bus, [first, 0x5A])
+        assert acks == [False], f"address byte {first:#04x}: ACKs {acks}"
+    assert not bus.pulls, f"the target pulled SDA for another address ({len(bus.pulls)} clocks)"
+    assert int(await host.read(FIFO_STATUS)) & 4, "nothing was pushed"
+    acks = await i2c_transfer(dut, bus, [0x42 << 1, 0x99])
+    assert acks == [True, True] and await rx_bytes(host) == [0x99]
+    bus.running = False
+
+
 @cocotb.test()
 async def test_usb_token_rx_waits_for_eop(dut):
     """With both data lines wired (P12 = D-, P13 = D+) the receiver pushes the status byte only after SE0 (end of packet)."""

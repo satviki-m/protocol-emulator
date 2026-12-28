@@ -64,6 +64,7 @@ mutant regs host_regs 's/rx_pop\[e\]     = rd_pulse/rx_pop[e]     = wr_pulse/'
 mutant regs host_regs 's/A_MODE:          mode\[s\]        <= wdata\[0\];//'      # MODE cannot be written
 mutant regs host_regs 's/idle_at\[i\] <= 8.hFF;/idle_at[i] <= 8'"'"'h00;/'                    # wrong reset value
 mutant regs host_regs 's/A_PIN_IN2:  pin_in2\[s\]  <= /A_PIN_IN2:  pin_in[s]   <= /'
+mutant regs host_regs 's/mask_v\[i\] <= 8.hFF;/mask_v[i] <= 8'"'"'h00;/'                      # MASK resets to 0x00
 mutant pins pin_matrix 's/for (k = K - 1; k >= 0; k = k - 1)/for (k = 0; k < K; k = k + 1)/'
 mutant pins pin_matrix 's/ \&\& (k % 3 != 2)//'
 rm -rf mutant mutant_run mutant_run.sby
