@@ -30,7 +30,10 @@ compiler rejects a missing target or an unreachable state.
 1. A state lasts `dwell + 1` ticks (`dwell` 0 to 31).
 2. A state's **actions happen on entering it**, all on the same clock.
 3. Its **conditions are tested on leaving it**, on the last of those ticks. The first true `on` arc wins, else `else`.
-4. At reset the engine is in state 0 and applies only its pin actions and dwell. State 0's counter and data actions run
+4. `send_raw` and `send_data` do not wait for a byte: with the FIFO empty they send what the send register last saw.
+   Test `tx_nonempty` first. With resynchronisation on, edges that keep coming faster than half a `dwell` hold a `recv_*`
+   state for as long as they last.
+5. At reset the engine is in state 0 and applies only its pin actions and dwell. State 0's counter and data actions run
    only when it is entered again. Pins with no action start as `line`=1, `sck`=0, `cs`=1.
 5. Inputs pass two flip-flops before the engine sees them.
 

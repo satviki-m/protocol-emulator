@@ -4,8 +4,8 @@
 //     and SCK stays low for H clocks after; MOSI does not change while SCK is high
 // Spec, from the module header. Every 16 SCK pulses while CS_N is low are one access, first byte = {write, address}:
 //   * write: exactly one wr_pulse after the 16th rising edge, with that address and the second byte
-//   * read: exactly one rd_pulse, after the 8th rising edge; the value of the register one clock after the address
-//     completes is what the host then reads on MISO at rising edges 9..16, MSB first
+//   * read: the value of the register one clock after the address completes (`load`) is what the host then reads on
+//     MISO at rising edges 9..16, MSB first; exactly one rd_pulse, after the 16th rising edge
 //   * no other pulses, and none while CS_N is high
 // The synchronisers are modelled as two flip-flops in one clock domain: metastability is not covered.
 `default_nettype none
@@ -22,7 +22,7 @@ module spi_slave_proof #(parameter HALF = 3) (
     output wire [6:0] mon_addr,
     output wire [7:0] mon_wdata
 );
-  wire miso, wr_pulse, rd_pulse;
+  wire miso, wr_pulse, rd_pulse, load;
   wire [6:0] addr;
   wire [7:0] wdata;
   assign mon_miso = miso;
@@ -31,7 +31,7 @@ module spi_slave_proof #(parameter HALF = 3) (
   assign mon_addr = addr;
   assign mon_wdata = wdata;
   host_spi_slave dut (.clk(clk), .rst_n(rst_n), .sck_i(sck), .csn_i(csn), .mosi_i(mosi), .miso_o(miso),
-                      .addr(addr), .wdata(wdata), .wr_pulse(wr_pulse), .rd_pulse(rd_pulse), .rdata(rdata));
+                      .addr(addr), .wdata(wdata), .wr_pulse(wr_pulse), .rd_pulse(rd_pulse), .load(load), .rdata(rdata));
   (* keep *) wire [3:0] p_count;                        // connected in the script: induction needs the engine room
   (* keep *) wire [7:0] p_in, p_out;
   (* keep *) wire       p_write, p_load;
@@ -66,7 +66,8 @@ module spi_slave_proof #(parameter HALF = 3) (
         if (n == 4'd7) begin write <= byte_in[7]; a <= byte_in[6:0]; loading <= !byte_in[7]; end
         if (n == 4'd15 && write) begin expect_wr <= 1'b1; expect_data <= byte_in; end
       end
-      if (loading) begin value <= rdata; have <= 1'b1; expect_rd <= 1'b1; loading <= 1'b0; end
+      if (rise && n == 4'd15 && !write) expect_rd <= 1'b1;
+      if (loading) begin value <= rdata; have <= 1'b1; loading <= 1'b0; end
     end
   end
 
@@ -96,6 +97,7 @@ module spi_slave_proof #(parameter HALF = 3) (
     assert (wr_pulse == expect_wr);
     if (wr_pulse) assert (addr == a && wdata == expect_data);
     assert (rd_pulse == expect_rd);
+    if (active) assert (load == loading);
     if (rd_pulse) assert (addr == a && !write);
     if (host_rise && n >= 4'd8 && !write) assert (have && miso == value[4'd15 - n]);      // what the host reads
     if (!active && !c2) assert (!loading);

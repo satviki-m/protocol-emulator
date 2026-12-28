@@ -2,8 +2,8 @@
 
 A chip that is told its protocol after it is made. Entry for the
 [Jane Street protocol-emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/)
-(Tiny Tapeout, IHP 130 nm CMOS5L, 8x4 tiles). **Not yet manufactured.** The present design has **not** been through the
-layout flow, so whether it fits and runs at 60 MHz is not known ([status](#status)).
+(Tiny Tapeout, IHP 130 nm CMOS5L, 8x4 tiles). **Not yet manufactured.** Commit `f7bdec4` passed layout, precheck and the
+gate-level test and met 60 MHz; the changes since have not been through the layout flow ([status](#status)).
 
 ## What it is
 
@@ -83,7 +83,8 @@ Details, assumptions and gaps: [docs/verification.md](docs/verification.md).
 | The receive path delivers what a reference receiver does | any program table, 4-state engine |
 | The host side works: SPI slave, registers, byte FIFOs, pin matrix | block by block |
 | Programs behave as their protocol requires on the wire, in the parts stated | **28 of the 38** (two because their tables are identical to the UART ones); one more has a bounded check; 9 have neither |
-| The detector cannot drive the observed bus unless every safeguard holds | the transmit gate only |
+| The detector cannot drive the observed bus unless every safeguard holds | the transmit gate |
+| The detector's controller behaves, and its measurements stay in range | not that recognition is correct |
 
 The golden models and monitors were written inside the project, mostly by AI agents, so agreement with them is not
 independent confirmation.
@@ -102,11 +103,11 @@ independent confirmation.
 | Measure | Result | Read it as |
 |---------|--------|------------|
 | Random whole-chip test against a Python model | 81 of 81 sessions agree, 256 of 256 coverage bins | simulation; the model was written from the RTL, detector included |
-| Detector, 10,800 synthetic cases | 74.8 % right, 24.4 % "unknown", 0.7 % wrong guess (flagged), 0.09 % wrong but "known" | the Python model on simulated waveforms |
-| Detector, 11,800 harder cases | 77.3 % right, 21.1 % unknown, 1.5 % guess, 0.13 % wrong-known | the same |
-| Size | about 57 % of the 8x4 core | **estimate** from 21,126 generic Yosys cells |
-| Last layout with a timing result (commit `ef7188e`) | DRC, LVS, antenna clean, about 39 % full; **60 MHz missed by 2.6 ns** | older, smaller design |
-| Later layout (commit `b4e4820`) | built; precheck and gate-level test passed | as reported from CI; timing not read |
+| Detector, 12,000 synthetic cases | 83.4 % right, 16.3 % "unknown", 0.17 % wrong guess (flagged), 0.10 % wrong but "known" | the Python model on simulated waveforms |
+| the same, without heavy jitter, long spikes or short captures (6,000) | 97.2 % right | the same |
+| Detector, 11,800 harder cases | 79.1 % right, 20.3 % "unknown", 0.58 % wrong guess, 0.06 % wrong but "known" | the same |
+| Size | 52 % of the 8x4 core | layout of commit `f7bdec4` |
+| Timing | 60 MHz met with 0.11 ns to spare at the slow corner | the same |
 
 Nothing has run on an FPGA board or silicon, or against a real device.
 

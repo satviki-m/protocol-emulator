@@ -1,17 +1,18 @@
 # On-chip protocol detection
 
-**Status: in RTL** (`src/autodetect.v`, `detect_measure.v`, `tx_gate.v`; section 11), co-simulated with the model, not yet hardened. It receives; it can be allowed to send only as section 6 describes. The reference model is [`sw/model/autodetect.py`](../sw/model/autodetect.py), tested by
+**Status: in RTL** (`src/autodetect.v`, `detect_measure.v`, `tx_gate.v`; section 11), compared with the model clock by clock. It receives; it can be allowed to send only as section 6 describes. The reference model is [`sw/model/autodetect.py`](../sw/model/autodetect.py), tested by
 `sw/tests/test_autodetect.py`. The chip listens to a signal it knows nothing about, sets an engine up to receive it, and
 passes the bytes on, with no host.
 
 ## 1. What happens
 
 1. **Listen** on two bidirectional pins, A = `P11` and B = `P12`, after synchronizers and a **glitch filter**: a new level
-   counts once it has lasted **4 clocks** (`deglitch()`; per pin, the believed level and a 2-bit count). They are inputs; bidirectional so that an allowed reply can use the same wire.
+   counts once it has lasted **4 clocks** (`deglitch()`; per pin, the believed level and a 6-bit count). After an
+   attempt that ends in "unknown" the next one asks for **64 clocks**, then 4 again, and so on: longer spikes do not get
+   through the long filter, and signals faster than it are seen by the short one. They are inputs; bidirectional so that an allowed reply can use the same wire.
 2. **Measure.** Counters and timers only; no sample buffer, no divider, no multiplier.
-3. **Decide** after 500 edges, or after 17 ms of silence following at least 8.
-   Each input's edge count stops at 255, so with only one wire busy the 500 are never reached and the decision
-   waits for the silence.
+3. **Decide** after 255 edges on either input (all its counter holds), or after 17 ms of silence following at least 8. A
+   sender that never pauses is therefore decided too.
 4. **Match** the measurements against stored signatures. A match is a **known** protocol.
 5. Else **infer** a way to receive it: a generic template filled with the measured parameters.
 6. Else **unknown**: clear and listen again.
@@ -29,7 +30,7 @@ whether each level has had a pulse longer than the shortest, edges seen while th
 low, and whether every burst of edges between gaps was a whole number of bytes (the burst before the first gap is not
 counted).
 
-An input is a **clock** if it has 16 or more edges and **one of its two levels never lasts longer than 1.5 half periods**.
+An input is a **clock** if it has 16 or more edges and **one of its two levels never lasts longer than 1 7/8 half periods** (the room is for jitter).
 The other level may: bytes of an SPI transfer are often 1 to 3 half periods apart. A gap (4 or more half periods) counts
 as long too, so a wire that only carries spikes is not a clock. The other input is then data.
 
@@ -48,7 +49,7 @@ With no clock, input A is measured in **units** (the bit time):
   leaving idle as a start bit, counts `length - 1` strobes, and checks that the line is idle at the next one, the middle
   of the last bit. A failed frame just tries the next edge, so a trial finds its own alignment in traffic that never
   pauses. The length with the longest unbroken run of good frames is the frame length if that run is **12 or more**
-  (the shortest on a tie). The run counts saturate at 15.
+  (on a tie the shortest, except that a tie with 11 is 11 unless 10 is in it: 8E1 frames also pass as shorter ones). The run counts saturate at 15.
 
 The frame trials in Verilog, co-simulated with the model on 220,000 random events with no difference:
 
@@ -69,7 +70,8 @@ always @(posedge clk)
 // frame_length: the largest `longest` that is at least 12, the shortest length on a tie; else 0
 ```
 
-Also recorded: the first low pulse, the high after it and the second low (1-Wire reset and presence, NEC leader).
+Also recorded, wherever they fall: a low pulse of an NEC leader's length, and a 1-Wire reset followed by a presence
+pulse. A low of 240 to 440 us rules 1-Wire out: it never has one, and a UART's runs of zeros do. It also needs a low under 15 us, which 1-Wire's bits have.
 
 ## 3. Signature format
 
@@ -92,8 +94,8 @@ host-writable ones could be added in front of them without changing anything els
 | 5 | `ON_GRID` | pulses are whole numbers of units |
 | 6 | `LOW_LE9` | no low pulse over 9 units |
 | 7 | `FRAME10` | frames of 10 units (12 good in a row) |
-| 8 | `LEAD_NEC` | first low is 8 to 10 ms |
-| 9 | `LEAD_1WIRE` | first low is 440 to 960 us |
+| 8 | `LEAD_NEC` | a low of 8 to 10 ms |
+| 9 | `LEAD_1WIRE` | a low of 440 to 960 us |
 | 10 | `PRESENCE` | then high 10 to 70 us, low 60 to 240 us |
 | 11 | `CAN_RATE` | unit within 3 % of 1 / (125k, 250k, 500k, 1M) |
 | 12 | `UART_RATE` | unit within 3 % of a standard baud, 1200 to 1M |
@@ -104,7 +106,7 @@ host-writable ones could be added in front of them without changing anything els
 | Signature | Must be 1 | Must be 0 | Loads |
 |-----------|-----------|-----------|-------|
 | NEC infrared | 8 | 0 | nothing (named only) |
-| 1-Wire | 9, 10 | 0 | nothing (named only) |
+| 1-Wire | 9, 10 | 0, 5 | nothing (named only) |
 | I2C | 0, 2, 3, 4, 15 | | `clocked_rx9` |
 | SPI mode 0 | 0, 4 | 2, 3, 15 | `clocked_rx` |
 | SPI mode 1 | 0, 3 | 2, 4, 15 | `clocked_rx`, falling edge |
@@ -198,10 +200,13 @@ What this does **not** protect against:
 
 ## 7. Limits
 
+* A stream with **no idle time at all** is identified but its bytes are not passed on: the receiver is enabled only after
+  10 bit times of quiet, so that it starts on a word boundary.
 * 1 Mbit/s CAN and UART are recognized but **not loaded**: the receivers use 8 ticks a bit and 60 MHz gives 7.5 clocks
   a tick. A 4-tick variant of each would fix it. The same happens at any rate the tick period misses by over 3 %. At
   460800 baud the margin is thin: a measurement error of 1 % can tip the settings over.
 * The generic clocked receiver needs a half period of 8 clocks or more (checked on the RTL up to 3.75 MHz).
+* The report pin `P7` means known **and** loaded; bit 2 of register `0x28` means known only.
 * Frames of 11 units and more (8 data bits with parity, 9 data bits) are not received.
 * NEC and 1-Wire are only named: the detector's ROM has no receiver for them. Both need pulse widths, not bit sampling
   (`nec_tx` and `onewire_master` in `programs/` transmit).
@@ -213,65 +218,37 @@ What this does **not** protect against:
 
 ## 7a. How often it is right
 
-`python sw/model/stress.py` makes 10,800 random cases (12 kinds of traffic, 9 conditions, 100 each; synthetic
+`python sw/model/stress.py` makes 12,000 random cases (12 kinds of traffic, 10 conditions, 100 each; synthetic
 waveforms) and scores each. **Right**: correct, with settings that would receive it. **Unknown**: nothing loaded, nothing
-claimed. **Guess**: wrong, but flagged inferred. **Wrong-known**: flagged known and wrong.
+claimed. **Guess**: wrong, but flagged inferred. **Wrong-known**: flagged known and wrong. Like the chip, a case keeps
+making attempts, with the two filters in turn, for as long as its traffic lasts.
 
 | Condition | right | unknown | guess | wrong-known |
 |-----------|------:|--------:|------:|------------:|
-| clean | 97.6 | 0.9 | 1.5 | 0.0 |
-| jitter 5 % of a bit | 96.0 | 2.6 | 1.2 | 0.2 |
-| jitter 15 % | 41.7 | 58.2 | 0.1 | 0.0 |
-| listening starts mid-message | 81.4 | 17.3 | 1.2 | 0.1 |
-| spikes of 1 to 3 clocks | 97.8 | 0.9 | 1.2 | 0.0 |
-| spikes of 6 to 60 clocks | 40.9 | 57.9 | 0.6 | 0.6 |
-| sender stops after about 24 edges | 57.4 | 42.6 | 0.0 | 0.0 |
-| about 60 edges | 66.3 | 33.5 | 0.2 | 0.0 |
-| about 150 edges | 94.3 | 5.6 | 0.1 | 0.0 |
-| **all** | **74.8** | **24.4** | **0.7** | **0.09** |
+| clean | 98.8 | 1.0 | 0.1 | 0.1 |
+| jitter 5 % of a bit | 98.8 | 0.5 | 0.2 | 0.4 |
+| jitter 15 % | 57.3 | 42.7 | 0.0 | 0.0 |
+| listening starts mid-message | 90.3 | 9.4 | 0.1 | 0.2 |
+| spikes of 1 to 3 clocks | 99.2 | 0.7 | 0.1 | 0.0 |
+| spikes of 6 to 60 clocks | 82.2 | 17.0 | 0.5 | 0.2 |
+| sender stops after about 24 edges | 52.6 | 47.3 | 0.0 | 0.1 |
+| about 60 edges | 61.7 | 38.2 | 0.2 | 0.0 |
+| about 150 edges | 94.2 | 5.8 | 0.0 | 0.0 |
+| sender never pauses | 98.8 | 0.8 | 0.5 | 0.0 |
+| **all** | **83.4** | **16.3** | **0.17** | **0.10** |
 
-(Percent, with 12 good frames required. Part of "right" is correctly saying nothing for noise, Manchester and 8E1.) On
-10,800 further cases with other seeds: 74.7 right, 24.6 unknown, 0.6 guess, 0.14 wrong-known. A second, nastier set and
-what it found: [verification.md](verification.md), section 4a.
+(Percent. Part of "right" is correctly saying nothing for noise, Manchester and 8E1.) The first five rows and the last
+are 97.2 % right together. The wrong-known cases left are mostly a serial signal whose bit time was measured a few per
+cent off.
 
-## 8. Cost of the any-traffic path, feature by feature
+**On the Verilog.** `python sw/model/stress_rtl.py` runs the same cases on `src/` in Icarus and scores them the same
+way. It takes about 15 s a case, so only a sample is run. A second, nastier set and what it found:
+[verification.md](verification.md), section 4a.
 
-Cells are estimated by hand except where marked measured. Confidence is in the estimate and in the
-feature working on real signals.
+## 8. Cost
 
-| Feature | Flip-flops | Cells | Confidence | Proposal |
-|---------|-----------:|------:|------------|----------|
-| Glitch filter | 6 | 40 | high | keep |
-| Idle level from pauses and gaps | 3 | 30 | high | keep |
-| Which input is the clock | 115 | 440 | high | keep |
-| Sampling edge (data changes while high or low) | 34 | 140 | high | keep |
-| 8 or 9 clocks per byte | 22 | 80 | medium: needs gaps | keep |
-| Bit time (minimum, then average of 8) | 72 | 450 | medium: noise | keep |
-| Grid, run lengths, line code | 31 | 150 | medium | keep |
-| Frame length, six trials on a shared strobe | **78** | **544 (measured)** | medium | keep |
-| Known baud and CAN rate windows | 0 | 300 | high | keep |
-| Signature match | 4 | 200 | high | keep |
-| NEC and 1-Wire naming | 26 | 200 | high | first to drop: nothing is loaded |
-| Loader and program ROM | 60 | 1200 | low | keep |
-| Transmit gate | 27 | 250 | medium | keep |
-| Calibration byte | 2 | 30 | high | keep |
-| Reporting and byte mover | 30 | 150 | medium | keep |
-| **Total** | **~510** | **~4200** | | |
-
-**Measured** (Yosys 0.72 `synth`, generic cells): the detector on `wip/detector-rtl` (`autodetect`, without the engine
-changes around it) is **9,429 cells**; its six timed frame trials alone are **2,466 cells and 186 flip-flops**; the
-strobe version above is **544 and 78**. So the change saves about 1,900 cells. That still leaves about 7,500, well over
-the estimates in the table, which were too low: today's two engines are about 13,000 against a budget of about 20,000.
-Next to shrink: the measurement timers and comparisons.
-
-Too costly or impossible from traffic alone, so left to calibration or reported unknown: bit order (calibration byte),
-parity versus a data bit (reported as data), word boundaries on a clock with no gaps (unknown), one repeated byte
-(flagged inferred), frames of 11 units or more (unknown).
-
-ROM: `uart_rx` 7 states, `clocked_rx` 6, `clocked_rx9` 9, `can_frame_rx_var` 13, plus `uart_tx` for the output, about
-40 words of 51 bits, **~2 kbit**, plus CAN's CRC settings and the baud windows (two 20-bit constants for each of 16
-rates). As constant logic, perhaps 1,000 cells. Falling-edge and idle-low variants swap a condition code at load time, so
-they cost no ROM.
+The detector's size has not been measured by itself in the hardened design. The whole chip, detector included, used
+52 % of the 8x4 core at commit `f7bdec4`.
 
 ## 9. What to prove formally
 
@@ -296,10 +273,8 @@ And in simulation, the RTL against the model on the same waveforms: the same fea
 * In Icarus, the model's choice loaded into the **real RTL** then received the right bytes: UART, four made-up
   asynchronous protocols, SPI modes 0 to 3, I2C with the wires either way round, and CAN 500k. This used the host SPI
   port to do the loading.
-* The unfinished detector RTL, against the first version of the model: the same features, result, program, table and
-  settings on 13 written and 60 random waveforms, and UART bytes in on the pin came out of `P5` with no host.
-* Also on the RTL: the three transmit programs put the right bytes on open-drain wires, never driving one high. The
-  transmit gate and the pad rule exist in the model only.
+* The RTL against the model, clock by clock, in the random whole-chip test (`python test/run_random.py`).
+* Formal proofs of the controller, the measurement and the transmit gate: [verification.md](verification.md).
 
 ## 11. The RTL
 
@@ -317,14 +292,20 @@ The chip's own report pins always drive.
 
 Registers: `0x28` write bit 0 = 1 start, 0 stop; read bit 0 on, 1 loaded, 2 known, 3 bytes lost, 4 transmit gate open.
 `0x29` matched signature, `0x2A`/`0x2B` features, `0x2C` to `0x2E` bit time in clocks, `0x2F` frame length. The host's
-writes are dropped while the detector is loading (about 700 clocks); a write to `0x28` always gets through. Stopping the
-detector hands `P11` and `P12` back to the host, with no gate.
+writes are dropped while the detector is loading (about 700 clocks); a write to `0x28` always gets through, and reads
+return the register asked for. The loader leaves `SEL` at 0. Stopping the detector hands `P11` and `P12` back to the
+host, with no gate, and leaves the engines as they are (partly loaded if stopped during a load): disable them first.
+
+The detector and the host share the engines' FIFOs. While bytes are passed to `P5`, a host read of engine 0's `RX_DATA`
+takes some of them, and a host write to engine 1 can be lost. Writing an engine's `CTRL` or table stops the passing.
 
 **Sending.** The chip does not hold the transmit programs. A host loads one (`load_tx()` in the model) into an engine,
 waits for bit 4 of `AUTO`, then queues bytes. Loading an engine stops the bytes being passed to `P5`. What the gate adds
 to the model:
 
 * Each pad is allowed separately: UART `P12` only, CAN `P11` only, I2C both.
+* The count of good frames is cleared by 17 ms of silence: the sender may have been unplugged. A bus that talks in
+  short, rare bursts may therefore never be confirmed.
 * It opens only after the bus has been quiet for 10 bit times (I2C: 4 half periods) with no engine asking to pull. An
   engine that was started while the gate was shut may therefore have to finish its byte first.
 * On I2C and CAN, frames are not judged from our first pull until the bus is quiet again.
@@ -335,8 +316,8 @@ periods.
 
 **Formal.** A proof of `tx_gate.v` for any inputs (`formal/tx_gate`): the pads never drive high; they pull only on the matched protocol's
 pads, only when an engine asks, only while the frames are confirmed and `P2` is high, only if `P2` has been low since
-reset and the bus has been quiet; with the detector off the block is transparent. Items 2 to 8 of section 9 are not
-proved.
+reset and the bus has been quiet; with the detector off the block is transparent. The controller and the measurement
+have their own proofs ([verification.md](verification.md)).
 
 **Cost (measured, Yosys 0.72 `synth`, generic cells).** The whole chip is 21,126 cells, against 14,353 without the
 detector: about 57 % of the 8x4 core if scaled by the last hardening run without it, against a placement target of

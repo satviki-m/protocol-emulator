@@ -100,9 +100,9 @@ def speed(rate, clock, ticks, master):
     exact = clock / (rate * ticks)
     # a chip that generates the clock may always be slower, so round its period up; otherwise round to the nearest
     period = -(-clock // (rate * ticks)) if master else int(exact + 0.5)
-    if not 2 <= period <= 0xFFFF:
+    if not 1 <= period <= 0xFFFF:
         raise smc.CompileError("%d bit/s is out of reach: %d to %d with this program and a %d Hz clock"
-                               % (rate, clock // (0xFFFF * ticks) + 1, clock // (2 * ticks), clock))
+                               % (rate, clock // (0xFFFF * ticks) + 1, clock // ticks, clock))
     actual = clock / (period * ticks)
     if not master and abs(actual - rate) > MAX_RATE_ERROR * rate:
         raise smc.CompileError("%d bit/s is not possible: the nearest is %d bit/s" % (rate, actual))

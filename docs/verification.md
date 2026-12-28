@@ -12,10 +12,10 @@ older claim table is in [history.md, section 9.4](history.md#94-what-is-proved-a
 
 Written for the tree at `4306511`. The proofs and the cocotb tests were not all re-run for this page.
 
-**Short version.** The engine is proved equal to a second description of it for any program table; 24 of the 38 programs
-have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 13 have
+**Short version.** The engine is proved equal to a second description of it for any program table; 28 of the 38 programs
+have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 9 have
 neither. The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved block by block. Of the protocol detector,
-**only the transmit gate is proved**; the rest is tested. Nothing has run on an FPGA board or silicon, or against a real
+**the transmit gate, the controller and parts of the measurement are proved**; recognition itself is tested only. Nothing has run on an FPGA board or silicon, or against a real
 device. The biggest gaps are in section 6.
 
 ## 1. Tools
@@ -131,17 +131,17 @@ repository.
 **Programs without a behavioural test** in `test/test.py`: `i2c_master_arb`, `i2c_master_write1`, `usb_ls_token_tx`
 (formal jobs only, apart from the random test).
 
-## 4a. Detector accuracy and false confidence (model only)
+## 4a. Detector accuracy and false confidence
 
 Synthetic waveforms, 100 cases per kind of traffic and condition; how often the Python model is **right**, says
 **unknown** (safe), makes a wrong **guess** flagged as inferred, or is **wrong but says known**.
 
 | Run | cases | right | unknown | guess | wrong-known |
 |-----|------:|------:|--------:|------:|------------:|
-| `sw/model/stress.py`, seeds 0 to 99 | 10,800 | 74.8 | 24.4 | 0.68 | 0.09 |
-| the same, seeds 5000 to 5099 | 10,800 | 74.7 | 24.6 | 0.58 | 0.14 |
-| `sw/model/stress_extra.py`, seeds 0 to 99 | 11,800 | 77.3 | 21.1 | 1.50 | 0.13 |
-| the same, seeds 5000 to 5099 | 11,800 | 77.4 | 21.2 | 1.39 | 0.06 |
+| `sw/model/stress.py`, seeds 0 to 99 | 12,000 | 83.4 | 16.3 | 0.17 | 0.10 |
+| the same, seeds 5000 to 5099 | 12,000 | 83.3 | 16.5 | 0.17 | 0.08 |
+| `sw/model/stress_extra.py`, seeds 0 to 99 | 11,800 | 79.1 | 20.3 | 0.58 | 0.06 |
+| the same, seeds 5000 to 5099 | 11,800 | 79.0 | 20.3 | 0.62 | 0.16 |
 
 (Percent.) `stress_extra.py` adds traffic no receiver fits (WS2812, PWM, pulse distance, a lone clock, a quadrature
 encoder, random bits on a standard bit grid), two-wire cases, inverted and two-stop-bit serial, slow rising edges and a
@@ -149,8 +149,8 @@ sender 3 % off. It found that **random bits on a standard grid were believed**: 
 them as a known UART, because 8 good frames in a row happen by chance. The model now asks for **12**: for that traffic the
 guesses fell to 3.1 % and wrong-known to 0.3 %. The first set lost 0.9 points of "right" to "unknown".
 
-The RTL asks for 12 as well (`FRAMES_NEEDED` in `src/detect_measure.v`). The numbers are still the model's: the
-RTL has not been run on these waveforms.
+The RTL asks for 12 as well (`FRAMES_NEEDED` in `src/detect_measure.v`). The table is the model's. A sample of the
+`stress.py` cases is run on the Verilog with `sw/model/stress_rtl.py`.
 
 What is left: a quadrature encoder is read as a clocked bus about 15 % of the time (flagged as a guess); 8E1, two-stop-bit
 and spiky traffic sometimes gets a guess; most remaining wrong-known answers are a UART whose bit time was measured about
@@ -173,8 +173,8 @@ an estimate, with little room left. No netlist equivalence check of the whole ch
 
 **Defects and limits found**
 
-* The SPI proof needs SCK levels of 3 chip clocks or more. With 2, which "SCK at most a quarter of the chip clock"
-  ([info.md](info.md)) still allows, reads come back one bit late. Keep SCK at a sixth of the chip clock or slower.
+* The SPI proof needs SCK levels of 3 chip clocks or more (SCK at most a sixth of the chip clock). With 2, reads come back
+  one bit late.
   `board.py` uses 1 MHz.
 * The byte FIFO's `full` flag was wrong after its pointers wrapped, so bytes were overwritten. **Fixed**, and proved.
 
@@ -191,11 +191,11 @@ an estimate, with little room left. No netlist equivalence check of the whole ch
 
 **Not checked**
 
-* **A proof of the protocol detector apart from the transmit gate**: measuring, matching, the ROM, the loader, the byte
-  mover and registers `0x28` to `0x2F` are only tested. Nor whether the gate's inputs mean what their names say.
+* **That the detector recognizes correctly**: the matching, the ROM's contents and registers `0x28` to `0x2F` are only
+  tested. Nor whether the gate's inputs mean what their names say.
 * Table memory, tick generator, input synchronizers, `engine_block` and the top level as formal properties.
 * Two engines together: pins shared, one reading the other.
-* 13 of the 38 programs have no formal result at all, and one has only the bounded check.
+* 9 of the 38 programs have no formal result at all, and one has only the bounded check.
 * `explore/` holds checks of design variants. CI runs none of them, and they are not claims about `src/`.
 
 **Limits of the method**

@@ -50,11 +50,11 @@ class Measure:
 
     def __init__(self):
         self.pins = [Pin(), Pin()]
-        self.lows_seen = self.lead = self.release_ok = 0
+        self.lead = self.release_ok = self.wide_low = self.short_low = 0
         self.unit = self.sub = self.units = self.measured = self.off_grid = 0
         self.max_low = self.max_high = self.burst_run = self.burst_units = 0
         self.ones_total = self.ones = self.can_shape = 0
-        self.line_idle = self.best = self.best_index = 0
+        self.line_idle = self.best = self.best_index = self.has10 = self.has11 = 0
         self.frames = [Frame() for _ in range(6)]
         self.count = self.bad = 0
 
@@ -70,10 +70,11 @@ class Measure:
 
     def decide(self):
         total = self.pins[0].edges + self.pins[1].edges
-        return total >= 500 or (self.silent() and total >= 8)
+        return 255 in (self.pins[0].edges, self.pins[1].edges) or (self.silent() and total >= 8)
 
     def frame_length(self):
-        return self.best_index + 7 if self.best >= 12 else 0
+        length = 11 if self.has11 and not self.has10 else self.best_index + 7
+        return length if self.best >= 12 else 0
 
     def on_grid(self):
         return int(self.measured >= 8 and self.off_grid <= self.measured >> 5)
@@ -87,6 +88,7 @@ class Measure:
         step = listen or watch
         judging = listen or (watch and judge)
         old = [vars(p).copy() for p in self.pins]
+        was_silent = self.silent()
         in_ = (a, b)
         chg = [in_[i] ^ old[i]["level"] for i in (0, 1)]
         long_pulse = [old[i]["width"] >= old[i]["shortest"] * 4 for i in (0, 1)]
@@ -161,7 +163,7 @@ class Measure:
             shorter = w < r["shortest"]
             new_short = w if shorter and not watch else r["shortest"]
             gap = long_pulse[p]
-            odd_len = w > r["shortest"] + (r["shortest"] >> 1)
+            odd_len = w > 2 * r["shortest"] - (r["shortest"] >> 3)
             gap_seen = chg[p] and judging and (watch or r["edges"] != 0) and gap
             end_cut = run and decide and long_pulse[p]
             ended = (gap_seen or end_cut) and r["burst"] != 0
@@ -207,22 +209,26 @@ class Measure:
                     if add_low:
                         s.ch_low = inc(r["ch_low"], 255)
 
-        # ---- the first pulses of input A ----
+        # ---- the long low pulses of input A ----
         if clear:
-            self.lows_seen = self.lead = self.release_ok = 0
+            self.lead = self.release_ok = self.wide_low = self.short_low = 0
         elif pulse_a:
-            seen, lead, release_ok = self.lows_seen, self.lead, self.release_ok
-            if not level0:
-                self.lows_seen = inc(seen, 3)
-                if seen == 0:
-                    if 480000 <= wa <= 600000:
-                        self.lead = 1
-                    elif 26400 <= wa <= 57600:
-                        self.lead = 2
-                elif seen == 1 and lead == 2 and 3600 <= wa <= 14400 and release_ok:
-                    self.lead = 6
-            elif seen == 1:
+            lead = self.lead
+            if not level0 and wa < 900:
+                self.short_low = 1
+            if level0:
                 self.release_ok = int(600 <= wa <= 4200)
+            elif not lead & 1 and 14400 < wa < 26400:
+                self.wide_low, self.lead = 1, 0
+            elif not lead & 5:
+                if lead & 2 and 3600 <= wa <= 14400 and self.release_ok:
+                    self.lead = 6
+                elif 480000 <= wa <= 600000:
+                    self.lead = 1
+                elif 26400 <= wa <= 57600 and not self.wide_low:
+                    self.lead = 2
+                else:
+                    self.lead = 0
 
         # ---- bit time ----
         if clear:
@@ -268,7 +274,7 @@ class Measure:
             self.line_idle = 1
         elif flip:
             self.line_idle = level0
-        beats, ties = [], []
+        beats, ties, reaches = [], [], []
         for f in range(6):
             running, bits, streak = frames[f]
             s = self.frames[f]
@@ -277,8 +283,10 @@ class Measure:
             good = at_end[f] and stop_good
             if good and streak == best and best != 15:
                 beats.append(f)
-            if good and more == best and f < best_index:
-                ties.append(f)
+            if good and more == best:
+                reaches.append(f)
+                if f < best_index:
+                    ties.append(f)
             if clear or watch_start:
                 s.running = s.bits = s.streak = 0
             else:
@@ -293,15 +301,21 @@ class Measure:
                     s.running, s.bits = 1, 0
         if forget:
             if not watch_start:
-                self.best = self.best_index = 0
+                self.best = self.best_index = self.has10 = self.has11 = 0
         elif listen:
             if beats:
                 self.best, self.best_index = best + 1, beats[0]
-            elif ties:
-                self.best_index = ties[0]
+                self.has10, self.has11 = int(3 in beats), int(4 in beats)
+            else:
+                if ties:
+                    self.best_index = ties[0]
+                self.has10 |= int(3 in reaches)
+                self.has11 |= int(4 in reaches)
 
         # ---- good frames in a row ----
         if clear or watch_start:
+            self.count, self.bad = 0, 1
+        elif was_silent:
             self.count, self.bad = 0, 1
         elif uart_off:
             self.count = 0
@@ -330,6 +344,7 @@ class Detector:
         self.measure = Measure()
         self.sync = [[0, 0] for _ in range(4)]          # pin_a, pin_b, pin_start, pin_calibrate
         self.held = [0, 0]
+        self.slow = 0
         self.ab = [0, 0]
         self.state = S_BOOT
         self.step_n = self.known = self.lost = self.entry = self.features = self.prog = self.frame_length = 0
@@ -402,6 +417,8 @@ class Detector:
                     data = self.word() >> (8 * k) & 0xFF
             elif self.part == L_SETUP:
                 addr, data = self.setup(n)
+                if self.which and 7 <= n <= 15:        # engine 1 keeps its stuffing and CRC registers
+                    wr = 0
             elif n:
                 addr, data = 0x03, 1
         elif self.state == S_ENABLE:
@@ -467,15 +484,16 @@ class Detector:
         data_falling = data_pin.ch_high > data_pin.ch_low
         nine_bits = int(not clock_pin.not9 and clock_pin.not8)
         clock_half = clock_pin.shortest
+        slow = self.slow
         kind, watch_frame = self.kind(), (self.frame_length - 7) & 7
         sync_start = self.sync[2][1]
 
         if clocked:
-            found = nine_bits << 15 | m.lead << 8 | changes_low << 4 | changes_high << 3 | \
+            found = nine_bits << 15 | (m.lead if m.short_low else m.lead & 3) << 8 | changes_low << 4 | changes_high << 3 | \
                 m.pins[1 if clock_is_b else 0].idle << 2 | 1
         else:
             found = m.line_coded() << 14 | m.can_shape << 13 | self.uart_rate << 12 | self.can_rate << 11 | \
-                m.lead << 8 | (found_length == 10) << 7 | (m.max_low != 0 and m.max_low <= 9) << 6 | \
+                (m.lead if m.short_low else m.lead & 3) << 8 | (found_length == 10) << 7 | (m.max_low != 0 and m.max_low <= 9) << 6 | \
                 m.on_grid() << 5 | m.line_idle << 1
         line_idle, line_coded, on_grid = m.line_idle, m.line_coded(), m.on_grid()
         mask, value, sig_prog = SIGNATURES[self.index] if self.index < len(SIGNATURES) else (0, 0, 0)
@@ -531,11 +549,11 @@ class Detector:
         # ---- control ----
         if not rst_n:
             self.state, self.step_n, self.known, self.lost = S_BOOT, 0, 0, 0
-            self.entry = self.features = self.prog = self.frame_length = 0
+            self.entry = self.features = self.prog = self.frame_length = self.slow = 0
         elif host_stop:
             self.state = S_OFF
         elif host_start:
-            self.state, self.known, self.lost, self.prog = S_CLEAR, 0, 0, P_NONE
+            self.state, self.known, self.lost, self.prog, self.slow = S_CLEAR, 0, 0, P_NONE, 0
         elif state == S_BOOT:
             self.step_n = (n + 1) & 31
             if n == 7:
@@ -574,7 +592,7 @@ class Detector:
                 self.data_is_b = int(clocked_prog and not clock_is_b)
                 self.data_bits = (found_length - 2) & 15
             else:
-                self.state = S_CLEAR
+                self.state, self.slow = S_CLEAR, slow ^ 1
         elif state == S_LOAD:
             self.step_n = (n + 1) & 31
             if self.part == L_STOP:
@@ -611,8 +629,8 @@ class Detector:
             level = self.sync[i][1]
             differs = level != self.ab[i]
             held = self.held[i]
-            self.held[i] = (held + 1) & 3 if differs else 0
-            if differs and held == 3:
+            self.held[i] = held + 1 if differs and held < (63 if slow else 3) else 0
+            if differs and held >= (63 if slow else 3):
                 self.ab[i] = level
             if not rst_n:
                 self.ab[i], self.held[i] = 1, 0

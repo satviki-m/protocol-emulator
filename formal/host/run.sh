@@ -58,7 +58,7 @@ mutant fifo byte_fifo 's/if (pop \&\& !empty)/if (pop)/'
 mutant fifo byte_fifo 's/overflow <= 1.b1;/overflow <= 1'"'"'b0;/'
 mutant spi host_spi_slave 's/4.d15 \&\& is_write)/4'"'"'d15 \&\& (is_write || addr[0]))/'      # some reads also write
 mutant spi host_spi_slave 's/sck_fall \&\& bit_count/sck_rise \&\& bit_count/'
-mutant spi host_spi_slave 's/rd_pulse     <= 1.b1;//'
+mutant spi host_spi_slave "s/rd_pulse <= 1.b1;/rd_pulse <= 1'b0;/"
 mutant regs host_regs 's/ \&\& !ctrl\[e\]\[0\];   \/\/ only while disabled/;/'
 mutant regs host_regs 's/rx_pop\[e\]     = rd_pulse/rx_pop[e]     = wr_pulse/'
 mutant regs host_regs 's/A_MODE:          mode\[s\]        <= wdata\[0\];//'      # MODE cannot be written

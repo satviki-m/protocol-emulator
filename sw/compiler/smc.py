@@ -5,9 +5,9 @@ Compiles a state-machine program into table words and emits a Verilog include
 file. Also runs the graph-level program checks (docs/history.md section 9.3, layer 1):
 every arc target exists, every state has a default arc, no unreachable states.
 
-Word layout (LSB first), AW = 4 + ABITS. Must match formal/uart_tx/engine_slice.v:
+Word layout (LSB first), AW = 4 + ABITS. Must match src/engine_slice.v:
   arc0, arc1, arc2        each AW bits = {cond[3:0], next[ABITS-1:0]}; arc2's cond is ignored
-  ctr_op  [2]  0 none, 1 load 8, 2 dec, 3 inc
+  ctr_op  [2]  0 none, 1 load ctr_val (`c0 = N`), 2 dec, 3 inc
   pin_act [6]  line[1:0], sck[3:2], cs[5:4]; each 0 hold, 1 low, 2 high
   blk_op  [4]  0 none, 1 pull, 2 shift_out (LSB first), 3 shift_out_msb, 4 sample (MISO into rx), 5 push (rx to host), 6 push_c0 (the counter value, as a result code), 7 push_time (last pulse width),
                8 send_raw, 9 send_data, 10 send_crc, 11 send_stuff  (through the CRC / stuffing / NRZI pipeline),
@@ -47,6 +47,8 @@ def parse(text):
                     if not m:
                         raise CompileError(f"{name}: bad pin action '{tok}'")
                     sh = {"line": 0, "sck": 2, "cs": 4}[m.group(1)]
+                    if st["pin"] >> sh & 3 not in (0, 1 if m.group(2) == "0" else 2):
+                        raise CompileError(f"{name}: {m.group(1)} is set both low and high")
                     st["pin"] |= (1 if m.group(2) == "0" else 2) << sh
             elif item in BLK:
                 st["blk"] = BLK[item]
@@ -80,7 +82,7 @@ def parse(text):
                 if m.group(1) not in CONDS:
                     raise CompileError(f"{name}: unknown condition {m.group(1)}")
                 st["arcs"].append((CONDS[m.group(1)], m.group(2)))
-            elif m := re.fullmatch(r"(?:else\s*)?->\s*(\w+)", item) or re.fullmatch(r"else\s*->\s*(\w+)", item):
+            elif m := re.fullmatch(r"(?:else\s*)?->\s*(\w+)", item):
                 st["default"] = m.group(1)
             else:
                 raise CompileError(f"{name}: cannot parse '{item}'")
@@ -90,6 +92,8 @@ def parse(text):
 
 
 def check(order, states):
+    if not order:
+        return ["no states in the program"]
     errs = []
     for n in order:
         st = states[n]
@@ -158,7 +162,8 @@ def main(argv):
     if len(argv) != 3:
         print("usage: smc.py program.sm out.vh", file=sys.stderr)
         return 2
-    text = open(argv[1], encoding="utf-8").read()
+    with open(argv[1], encoding="utf-8") as f:
+        text = f.read()
     try:
         order, states = parse(text)
         errs = check(order, states)

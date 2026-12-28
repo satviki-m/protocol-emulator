@@ -80,7 +80,7 @@ module autodetect_signatures (
   always @* begin
     case (index)
       4'd0: begin mask = 16'h0101; value = 16'h0100; prog = 3'd0; end   // NEC infrared
-      4'd1: begin mask = 16'h0601; value = 16'h0600; prog = 3'd0; end   // 1-Wire
+      4'd1: begin mask = 16'h0621; value = 16'h0600; prog = 3'd0; end   // 1-Wire
       4'd2: begin mask = 16'h801d; value = 16'h801d; prog = 3'd2; end   // I2C
       4'd3: begin mask = 16'h801d; value = 16'h0011; prog = 3'd1; end   // SPI mode 0
       4'd4: begin mask = 16'h801d; value = 16'h0009; prog = 3'd1; end   // SPI mode 1

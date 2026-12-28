@@ -14,11 +14,13 @@ module detect_measure (
     output wire        on_grid, low_le9,
     output wire        can_shape, line_coded,
     output wire [2:0]  lead,
-    output wire        confirmed
+    output wire        confirmed,
+    output wire        short_low
 );
   (* anyseq *) wire [63:0] any;
   assign {decide, clocked, clock_is_b, idle_a, idle_b, line_idle, data_changes_high, data_changes_low, data_falling,
           data_edges_ge4, nine_bits, on_grid, low_le9, can_shape, line_coded, confirmed, lead, frame_length,
           clock_half} = any[42:0];
   assign unit = any[62:43];
+  assign short_low = any[63];
 endmodule

@@ -38,7 +38,8 @@ module host_regs #(
     input  wire         clk,
     input  wire         rst_n,
     // bus from the SPI slave
-    input  wire [6:0]   addr,
+    input  wire [6:0]   addr,           // of a write
+    input  wire [6:0]   raddr,          // of the host's read: the detector's writes do not disturb it
     input  wire [7:0]   wdata,
     input  wire         wr_pulse,
     input  wire         rd_pulse,
@@ -79,7 +80,8 @@ module host_regs #(
                    A_PIN_LINE = 7'h0E, A_PIN_SCK = 7'h0F, A_PIN_CS = 7'h10, A_PIN_IN = 7'h11,
                    A_TX = 7'h12, A_RX = 7'h13, A_FIFO_STATUS = 7'h14, A_FIFO_CLEAR = 7'h15, A_TBL_B6 = 7'h16, A_PIN_IN2 = 7'h17,
                    A_CRC_WIDTH = 7'h18, A_CRC_POLY = 7'h19, A_CRC_INIT = 7'h1B, A_CRC_RESIDUE = 7'h1D, A_CRC_INVERT = 7'h1F, A_STUFF = 7'h20, A_IRQ_LEVEL = 7'h21,
-                   A_PULSE_LONG = 7'h22, A_PULSE_TIMEOUT = 7'h23, A_MODE = 7'h24;
+                   A_PULSE_LONG = 7'h22, A_PULSE_TIMEOUT = 7'h23, A_MODE = 7'h24,
+                   A_AUTO = 7'h28, A_AUTO_ENTRY = 7'h29, A_AUTO_FEAT = 7'h2A, A_AUTO_UNIT = 7'h2C, A_AUTO_FRAME = 7'h2F;
 
   reg [4:0]  ctrl      [0:N-1];
   reg [15:0] per       [0:N-1];
@@ -183,7 +185,7 @@ module host_regs #(
       assign in_pin[e*10+5 +: 5]     = pin_in2[e];
       assign tbl_we[e]     = wr_pulse && mine && (addr == A_TBL_COMMIT) && !ctrl[e][0];   // only while disabled
       assign tx_push[e]    = wr_pulse && mine && (addr == A_TX);
-      assign rx_pop[e]     = rd_pulse && mine && (addr == A_RX);
+      assign rx_pop[e]     = rd_pulse && mine && (raddr == A_RX);
       assign fifo_clear[e] = wr_pulse && mine && (addr == A_FIFO_CLEAR);
     end
   endgenerate
@@ -198,7 +200,7 @@ module host_regs #(
   wire [53:0] sel_crc = sel_ok ? crc[s] : 54'd0;
   wire [4:0] sel_flags = sel_ok ? fifo_flags[s*5 +: 5] : 5'b00101;
   always @* begin
-    case (addr)
+    case (raddr)
       A_ID:         rdata = 8'h5E;
       A_STATUS:     rdata = {{(8-N){1'b0}}, busy};
       A_SEL:        rdata = sel;
@@ -231,14 +233,14 @@ module host_regs #(
       A_CRC_RESIDUE:   rdata = sel_crc[44:37];
       A_CRC_RESIDUE + 1: rdata = sel_crc[52:45];
       A_CRC_INVERT:    rdata = {7'd0, sel_crc[53]};
-      7'h28: rdata = {3'd0, auto_report[4:0]};
-      7'h29: rdata = {4'd0, auto_report[8:5]};
-      7'h2A: rdata = auto_report[16:9];
-      7'h2B: rdata = auto_report[24:17];
-      7'h2C: rdata = auto_report[32:25];
-      7'h2D: rdata = auto_report[40:33];
-      7'h2E: rdata = {4'd0, auto_report[44:41]};
-      7'h2F: rdata = {4'd0, auto_report[48:45]};
+      A_AUTO:             rdata = {3'd0, auto_report[4:0]};
+      A_AUTO_ENTRY:       rdata = {4'd0, auto_report[8:5]};
+      A_AUTO_FEAT:        rdata = auto_report[16:9];
+      A_AUTO_FEAT + 7'd1: rdata = auto_report[24:17];
+      A_AUTO_UNIT:        rdata = auto_report[32:25];
+      A_AUTO_UNIT + 7'd1: rdata = auto_report[40:33];
+      A_AUTO_UNIT + 7'd2: rdata = {4'd0, auto_report[44:41]};
+      A_AUTO_FRAME:       rdata = {4'd0, auto_report[48:45]};
       A_RX:         rdata = sel_flags[2] ? 8'd0 : sel_rx;      // flags[2] = rx empty
       A_FIFO_STATUS: rdata = {3'd0, sel_flags};
       default:      rdata = 8'd0;

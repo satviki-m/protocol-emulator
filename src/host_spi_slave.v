@@ -4,7 +4,8 @@
 //   read :  byte 1 = 0AAAAAAA (address), byte 2 = (dummy)   -> the register's value is shifted out on MISO during byte 2
 //
 // The host's SCK, CS_N and MOSI are asynchronous to the chip clock: they are synchronized with two flip-flops and
-// treated as data, never as a clock. The chip clock must be at least ~4x faster than the host SCK.
+// treated as data, never as a clock. Each SCK level must last at least 3 chip clocks (SCK at most a sixth of the chip
+// clock). SCK has no glitch filter: a ringing edge shifts the access until CS_N rises.
 `default_nettype none
 module host_spi_slave (
     input  wire       clk,
@@ -18,7 +19,8 @@ module host_spi_slave (
     output reg  [6:0] addr,
     output reg  [7:0] wdata,
     output reg        wr_pulse,      // write `wdata` to `addr` (one clock)
-    output reg        rd_pulse,      // `addr` was just read: `rdata` is being loaded (one clock; use for pop-on-read)
+    output reg        rd_pulse,      // the host has clocked out the whole value of `addr` (one clock; use for pop-on-read)
+    output wire       load,          // `rdata` is being taken in this clock
     input  wire [7:0] rdata          // value of the register at `addr` (combinational)
 );
   // ---- synchronize the pins ----
@@ -46,6 +48,7 @@ module host_spi_slave (
   wire [7:0] byte_in = {in_shift[6:0], mosi};   // the byte being completed on this rising edge
 
   assign miso_o = miso_r;
+  assign load   = load_pending;
 
   always @(posedge clk) begin
     wr_pulse <= 1'b0;
@@ -68,10 +71,10 @@ module host_spi_slave (
           wdata    <= byte_in;
           wr_pulse <= 1'b1;
         end
+        if (bit_count == 4'd15 && !is_write) rd_pulse <= 1'b1;   // an aborted read pops nothing
       end
       if (load_pending) begin                     // one clock after the address: the register map has settled
         out_shift    <= rdata;
-        rd_pulse     <= 1'b1;
         load_pending <= 1'b0;
       end
       if (sck_fall && bit_count >= 4'd8) begin    // slave changes MISO on the falling edge

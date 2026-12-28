@@ -78,7 +78,7 @@ python -m mpremote cp sw/host/protoemu.py sw/host/board.py uart_tx.json : + run 
 ```
 
 On another board, make the transport yourself: `protoemu.Chip(protoemu.SPITransport(spi, cs_pin))`. The host SPI is
-`ui_in[0]` = SCK, `ui_in[1]` = CS_N, `ui_in[2]` = MOSI, `uo_out[0]` = MISO, mode 0, well below a quarter of the chip clock.
+`ui_in[0]` = SCK, `ui_in[1]` = CS_N, `ui_in[2]` = MOSI, `uo_out[0]` = MISO, mode 0, at most a sixth of the chip clock.
 
 Things to know:
 

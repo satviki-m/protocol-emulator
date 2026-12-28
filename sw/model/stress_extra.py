@@ -167,7 +167,7 @@ def make_case(kind, condition, seed):
                           edges=stress.whole_messages(wave, options["edges"], unit) if "edges" in options else None)
     if "spikes" in options:
         runs = stress.add_spikes(runs, rng, *options["spikes"], every=25)
-    return stress.autodetect.deglitch(runs, stress.autodetect.FILTER_CLOCKS), truth
+    return runs, truth
 
 
 def one_cell(job):

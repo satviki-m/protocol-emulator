@@ -1,4 +1,5 @@
 // byte_fifo: a small first-in first-out queue of bytes (8 deep by default).
+// When full, a push is dropped and sets `overflow`, also in a clock that pops.
 // `dout` always shows the oldest byte (valid when !empty). `push` while full (the byte is lost, and `overflow` is set) and `pop` while empty are ignored.
 `default_nettype none
 module byte_fifo #(

@@ -18,4 +18,4 @@ mutant() {                       # job file sed-expression
   echo "mutant rejected: $2 $3"
 }
 mutant detect_timing detect_measure.v 's/ || (learn \&\& wa < unit_r) || restart;/;/'
-mutant filter autodetect.v "s/held_a == 2'd3/held_a == 2'd2/"
+mutant filter autodetect.v "s/held_a >= 6'd3/held_a >= 6'd2/"
