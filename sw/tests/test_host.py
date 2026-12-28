@@ -277,6 +277,31 @@ class ImageTest(unittest.TestCase):
             with self.assertRaises(smc.CompileError, msg=text[:40]):
                 smimage.build(text)
 
+    def test_released_signals_stay_off_p5_to_p10(self):
+        """A program that releases a signal (pins line=z) records it; P5..P10 cannot stop driving, so both the image
+        tool and the host library refuse to put a released signal there."""
+        image = image_of("swd_master", "pin_line=P11", "pin_sck=P12", "pin_in=P11")
+        self.assertEqual(image["releases"], ["line"])
+        self.assertEqual(image_of("uart_tx", "pin_line=P5")["releases"], [])
+        with self.assertRaises(smc.CompileError):
+            image_of("swd_master", "pin_line=P5", "pin_sck=P12", "pin_in=P11")
+        image_of("swd_master", "pin_line=P11", "pin_sck=P5", "pin_in=P11")        # sck is never released: P5 is fine
+        engine = protoemu.Chip(FakeChip()).engine(0)
+        engine.load(image)
+        bad = dict(image, settings=dict(image["settings"], pin_line=7))
+        with self.assertRaises(ValueError):
+            engine.load(bad)
+
+    def test_host_library_refuses_pins_out_of_range(self):
+        """A pin register keeps 5 bits, so 32 or more would wrap onto a real pin: the host library allows 0..18 and 31."""
+        engine = protoemu.Chip(FakeChip()).engine(0)
+        image = image_of("uart_tx", "pin_line=P11")
+        engine.load(image)
+        for name, value in (("pin_line", 33), ("pin_in", 19), ("pin_sck", -1)):
+            with self.assertRaises(ValueError, msg=name):
+                engine.load(dict(image, settings=dict(image["settings"], **{name: value})))
+        engine.load(dict(image, settings=dict(image["settings"], pin_in=31)))
+
     def test_command_line(self):
         with tempfile.TemporaryDirectory() as folder:
             out = os.path.join(folder, "uart.json")

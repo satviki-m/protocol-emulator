@@ -86,7 +86,7 @@ other property, so a wrong one makes the job fail.
 | `ps2_rx` | parity and stop checks and the byte read; recovery to idle for any waveform | proved | for bytes: a device within the protocol's clock timing | **no** | 3 |
 | `lin_tx` | break, delimiter and 8N1 bytes for every command and data byte, host timing and tick pattern | proved | reset first | yes | 5 |
 | `dmx_tx` | break, mark after break and 8N2 slots, likewise | proved | reset first | yes | 5 |
-| `swd_master` | SWCLK, the bits written and read, for any target | proved | reset first; input 2 is `line` through two flip-flops | yes | 4 |
+| `swd_master` | SWCLK, the bits written and read, SWDIO driven only while bits are written, for any target | proved | reset first | yes | 6 |
 | `i2s_rx` | bit clock, word select, the bytes read, for any tick pattern and data | proved | reset first | yes | 3 |
 | `midi_tx`, `midi_rx` | the compiled tables are identical to `uart_tx` and `uart_rx`, so those proofs apply | comparison | those of the UART proofs | as UART | as UART |
 | `i2c_master` | every command against the I2C pin rules, including ACK, NACK, clock stretching and minimum clock times, for any behaviour of the bus | proved, depth 4 | reset first | yes | 5 |

@@ -66,6 +66,8 @@ for edit in \
   's/{a2\[ABITS\],     a0/{1'"'"'b0,          a0/' \
   's/{a2\[ABITS + 1\], a1/{a2[ABITS],     a1/' \
   's/stuff_error_seen, rx_crc_ok}/rx_crc_ok, stuff_error_seen}/' \
+  's/drive\[0\] <= (nw_pline != 2.d3);/drive[0] <= 1'"'"'b1;/' \
+  's/w0\[3\*AW+4 +: 2\] != 2.d3, w0\[3\*AW+2/w0[3*AW+4 +: 2] != 2'"'"'d2, w0[3*AW+2/' \
   's/(((rx ^ match_byte) \& match_mask) == 8'"'"'d0)/((rx \& match_mask) == match_byte)/' \
   's/dwell_cnt <= cur_half;/dwell_cnt <= cur_dwell;/' \
   's/if (!(is_recv_op \&\& !rx_valid)) c0/c0/' \

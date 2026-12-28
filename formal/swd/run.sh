@@ -12,9 +12,13 @@ compile $PROG
 prove
 cover 60
 
-# Mutants: written MSB first, a written bit not counted, the direction bit inverted, read bits not sampled.
+# Mutants: written MSB first, a written bit not counted, the direction decision inverted (in D1, in D0), read bits not sampled,
+# SWDIO never driven for a write, SWDIO left driven after a write.
 mutant 's/shift_out;/shift_out_msb;/' "-DTXV=8'h01"
 mutant '/state WH/s/c1--;/ /' "-DTXV=8'h01"
-mutant 's/on in2_high -> RDS;  else -> WW/on in2_high -> WW;  else -> RDS/' "-DTXV=8'h01"
+mutant 's/on arb_lost -> WW;  else -> RDS/on arb_lost -> RDS;  else -> WW/' "-DTXV=8'h81"   # D1: needs rx[0] = 1, left by a read
+mutant 's/on arb_lost -> RDS;  else -> WW/on arb_lost -> WW;  else -> RDS/' "-DTXV=8'h01"   # D0
 mutant '/state RH/s/sample;//' "-DTXV=8'h83"
+mutant 's/pins sck=0 line=0; shift_out;/pins sck=0; shift_out;/' "-DTXV=8'h01"
+mutant 's/pins sck=0 line=z;/pins sck=0;/' "-DTXV=8'h01"
 clean_mutants

@@ -116,6 +116,7 @@ module tt_um_protocol_emulator (
   // ---- engines ----
   wire [N*2-1:0] eng_in;                          // two input values per engine
   wire [N-1:0] eng_line, eng_sck, eng_cs_n;
+  wire [N*3-1:0] out_drv;                         // per engine {cs_n, sck, line}: 0 = released
   genvar e;
   generate
     for (e = 0; e < N; e = e + 1) begin : engines
@@ -130,7 +131,8 @@ module tt_um_protocol_emulator (
           .tx_push(tx_push[e] || (e == 1 && auto_move)), .tx_byte((e == 1 && auto_move) ? auto_byte : tx_byte),
           .rx_pop((rx_pop[e] && rx_had[e]) || (e == 0 && (auto_move || auto_take))), .fifo_clear(fifo_clear[e]), .irq_level(irq_level[e*4 +: 4]), .rx_irq(rx_irq[e]),
           .busy(busy[e]), .rx_head(rx_head[e*8 +: 8]), .fifo_flags(fifo_flags[e*5 +: 5]),
-          .pin_in(eng_in[e*2]), .pin_in2(eng_in[e*2+1]), .line(eng_line[e]), .sck(eng_sck[e]), .cs_n(eng_cs_n[e]));
+          .pin_in(eng_in[e*2]), .pin_in2(eng_in[e*2+1]), .line(eng_line[e]), .sck(eng_sck[e]), .cs_n(eng_cs_n[e]),
+          .drive(out_drv[e*3 +: 3]));
     end
   endgenerate
 
@@ -143,7 +145,7 @@ module tt_um_protocol_emulator (
   endgenerate
   wire [5:0] pins_p5_p10;
   pin_matrix #(.N(N)) pins (
-      .out_pin(out_pin), .out_val(out_val), .out_en(enable), .out_od(open_drain), .in_pin(in_pin), .in_val(eng_in),
+      .out_pin(out_pin), .out_val(out_val), .out_drv(out_drv), .out_en(enable), .out_od(open_drain), .in_pin(in_pin), .in_val(eng_in),
       .pins_in_low(ui_in[7:3]), .uio_in(uio_in), .pins_out_mid(pins_p5_p10), .uio_out(matrix_uio_out), .uio_oe(matrix_uio_oe));
 
   // While the detector is on, P6..P8 report: loaded, signature matched, bytes lost. (P5 is its UART, via the matrix.)

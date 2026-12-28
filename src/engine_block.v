@@ -1,5 +1,5 @@
 // engine_block: one complete engine = tick generator + state table + transmit/receive FIFOs + the engine itself.
-// The host configures it through host_regs; the pin side is three output signals and one input.
+// The host configures it through host_regs; the pin side is three output signals and two inputs.
 // While `enable` is 0 the engine is held in reset (table writes are only accepted then).
 `default_nettype none
 module engine_block #(
@@ -38,7 +38,8 @@ module engine_block #(
     input  wire          pin_in2,                      // second input (USB: the other data line)
     output wire          line,
     output wire          sck,
-    output wire          cs_n
+    output wire          cs_n,
+    output wire [2:0]    drive                         // {cs_n, sck, line}: 0 = released (pin action 3)
 );
   wire engine_rst_n = rst_n && enable;
 
@@ -83,7 +84,7 @@ module engine_block #(
       .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx),
       .match_byte(match_cfg[7:0]), .match_mask(match_cfg[15:8]),
       .pop(pop), .bit_sent(), .rx_push(rx_push), .rx_data(rx_data),
-      .line(line), .sck(sck), .cs_n(cs_n),
+      .line(line), .sck(sck), .cs_n(cs_n), .drive(drive),
       .state(state), .c0(), .c1(), .dwell_o(), .sh_o(), .rx_o(), .rx_state_o(), .tx_state_o());
   /* verilator lint_on PINCONNECTEMPTY */
 

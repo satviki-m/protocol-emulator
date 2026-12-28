@@ -42,6 +42,7 @@ compiler rejects a missing target or an unreachable state.
 | Action | Effect |
 |--------|--------|
 | `pins line=0 sck=1 cs=1` | set any of the outputs; the others hold |
+| `pins line=z` (or `sck=z`, `cs=z`) | release the output: the engine stops driving it and keeps its value; `0` or `1` drives it again. Ops that change `line` (`shift_out`, `send_*`) change only its value |
 | `c0 = N`, `c1 = N` | load 0 to 15 (both in one state only with the same value) |
 | `c0--`, `c0++`, `c1--`, `c1++` | count |
 | `c1 = rx`, `c1 = sh` | load the low 4 bits of the received byte, or of the byte to send: variable lengths |
@@ -100,11 +101,16 @@ R/W bit is not compared).
 | Number | Chip pins | Direction |
 |--------|-----------|-----------|
 | `P0` to `P4` | `ui_in[3..7]` | input |
-| `P5` to `P10` | `uo_out[2..7]` | output; an input may also read it, which links the two engines |
+| `P5` to `P10` | `uo_out[2..7]` | output; an input may also read it, which links the two engines (it reads 0 while no signal drives it) |
 | `P11` to `P18` | `uio[0..7]` | both; open drain works here |
 
 31 means not connected (an unconnected input reads 1). If two signals choose one pin, engine 0 wins, then `line`, `sck`,
 `cs`.
+
+A released output (`pins line=z`) keeps its pin. On `P11` to `P18` the pin's output is turned off, so a pull-up or
+another device sets the level. `P5` to `P10` cannot be turned off: there the pin keeps the last value driven (**pending
+the owner's confirmation**). The image tool and the host library refuse to put a signal that the program releases on
+`P5` to `P10`.
 
 ## Word layout
 
@@ -117,7 +123,7 @@ Least significant bit first:
 | 23, 24 | bit 4 of the first and of the second `on` arc's condition (conditions are 5 bits: codes 0 to 31) |
 | 25, 26 | unused (0) |
 | 27 to 28 | `c0`: none, load, count down, count up |
-| 29 to 34 | `line`, `sck`, `cs`, 2 bits each: hold, low, high |
+| 29 to 34 | `line`, `sck`, `cs`, 2 bits each: hold, low, high, release |
 | 35 to 38 | data action |
 | 39 to 43 | dwell |
 | 44 to 47 | value to load |

@@ -161,9 +161,15 @@ def build(text, overrides=(), presets=True):
     errors = smc.check(order, states)
     if errors:
         raise smc.CompileError("; ".join(errors))
+    released = smc.releases(states)
+    for sig in released:
+        pin = settings.get("pin_" + sig, NO_PIN)
+        if 5 <= pin <= 10:
+            raise smc.CompileError("the program releases %s, which only works on P11..P18 (P%d cannot stop driving)"
+                                   % (sig, pin))
     _, words = smc.encode(order, states, ABITS)
     table = [[(word >> (8 * i)) & 0xFF for i in range(WORD_BYTES)] for word in words]
-    return {"name": name, "states": order, "table": table, "settings": settings,
+    return {"name": name, "states": order, "table": table, "settings": settings, "releases": released,
             "engine": engine, "clock": clock, "bit_rate": rate, "warnings": smc.reset_warnings(order, states)}
 
 

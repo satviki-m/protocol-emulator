@@ -39,6 +39,7 @@ module engine_slice #(
     output reg             line,
     output reg             sck,
     output reg             cs_n,
+    output reg  [2:0]      drive,      // {cs_n, sck, line}: 1 = driven, 0 = released by pin action 3 (the value is kept)
     output reg  [ABITS-1:0] state,
     output reg  [3:0]      c0,
     output reg  [3:0]      c1,         // second counter (variable-length fields: set from a received length, counts bytes)
@@ -134,6 +135,9 @@ module engine_slice #(
   wire         r_line = (w0[3*AW+2 +: 2] == 2'd1) ? 1'b0 : 1'b1;
   wire         r_sck  = (w0[3*AW+4 +: 2] == 2'd2) ? 1'b1 : 1'b0;
   wire         r_cs   = (w0[3*AW+6 +: 2] == 2'd1) ? 1'b0 : 1'b1;
+  // Pin action 3 releases a signal: the engine stops driving it and the pin matrix turns its output off (P11..P18).
+  // Actions 1 and 2 drive it again. Ops that change `line` (shift_out, send_*) change its value only.
+  wire [2:0]   r_drive = {w0[3*AW+6 +: 2] != 2'd3, w0[3*AW+4 +: 2] != 2'd3, w0[3*AW+2 +: 2] != 2'd3};
 
   wire evaluate = tick && (dwell_cnt == 0);
 
@@ -191,7 +195,7 @@ module engine_slice #(
   wire resync_now      = resync_en && edge_now && cur_is_recv && !evaluate;
 
   initial begin
-    state = 0; line = 1; sck = 0; cs_n = 1; c0 = 0; c1 = 0; dwell_cnt = 0; sh = 0; sh_count = 0; rx = 0; edge_seen = 0; timer = 0; width = 0;
+    state = 0; line = 1; sck = 0; cs_n = 1; drive = 3'b111; c0 = 0; c1 = 0; dwell_cnt = 0; sh = 0; sh_count = 0; rx = 0; edge_seen = 0; timer = 0; width = 0;
   end
 
   always @(posedge clk) begin
@@ -201,6 +205,7 @@ module engine_slice #(
       line      <= r_line;
       sck       <= r_sck;
       cs_n      <= r_cs;
+      drive     <= r_drive;
       c0        <= 0;
       c1        <= 0;
       sh        <= 0;
@@ -217,6 +222,9 @@ module engine_slice #(
         if (nw_pline == 2'd1) line <= 1'b0; else if (nw_pline == 2'd2) line <= 1'b1;
         if (nw_psck  == 2'd1) sck  <= 1'b0; else if (nw_psck  == 2'd2) sck  <= 1'b1;
         if (nw_pcs   == 2'd1) cs_n <= 1'b0; else if (nw_pcs   == 2'd2) cs_n <= 1'b1;
+        if (nw_pline != 2'd0) drive[0] <= (nw_pline != 2'd3);
+        if (nw_psck  != 2'd0) drive[1] <= (nw_psck  != 2'd3);
+        if (nw_pcs   != 2'd0) drive[2] <= (nw_pcs   != 2'd3);
         case (nw_blk)
           4'd1: begin sh <= tx_data; sh_count <= 4'd8; end
           4'd2: begin line <= sh[0]; sh <= {1'b0, sh[7:1]}; end        // LSB first

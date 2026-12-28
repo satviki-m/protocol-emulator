@@ -56,8 +56,8 @@ for edit in 's/c0 = 8;/c0 = 7;/' '/state START/s/dwell 2/dwell 3/' 's/on in_low 
             's/on in_high -> PUSH;  else -> ERR/on in_high -> PUSH;  else -> PUSH/'; do
   sed "$edit" $PROG > mutant.sm
   if cmp -s mutant.sm $PROG; then echo "mutation did not apply: $edit"; exit 1; fi
-  # the last mutant leaves ERR unreachable, which smc.py rejects: drop that state too
-  case "$edit" in *"else -> PUSH/") sed -i '/state ERR/,$d' mutant.sm ;; esac
+  # the last mutant leaves ERR unreachable, which smc.py rejects: drop that state too (no sed -i: it differs on macOS)
+  case "$edit" in *"else -> PUSH/") sed '/state ERR/,$d' mutant.sm > mutant.cut && mv mutant.cut mutant.sm ;; esac
   compile mutant.sm
   if job mutant prove 4 uart_rx_proof; then echo "mutant was proved: $edit"; exit 1; fi
   grep -q "DONE (FAIL\|DONE (UNKNOWN" mutant.log || { echo "mutant run did not finish: $edit"; exit 1; }

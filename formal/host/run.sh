@@ -67,4 +67,5 @@ mutant regs host_regs 's/A_PIN_IN2:  pin_in2\[s\]  <= /A_PIN_IN2:  pin_in[s]   <
 mutant regs host_regs 's/mask_v\[i\] <= 8.hFF;/mask_v[i] <= 8'"'"'h00;/'                      # MASK resets to 0x00
 mutant pins pin_matrix 's/for (k = K - 1; k >= 0; k = k - 1)/for (k = 0; k < K; k = k + 1)/'
 mutant pins pin_matrix 's/ \&\& (k % 3 != 2)//'
+mutant pins pin_matrix 's/assign uio_oe\[p-11\]  = drive \&\& driven \&\&/assign uio_oe[p-11]  = drive \&\&/'   # release ignored
 rm -rf mutant mutant_run mutant_run.sby

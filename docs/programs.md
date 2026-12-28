@@ -153,7 +153,11 @@ The details of the wiring and of the host bytes are in each file's header.
 
 **SWD host** (`swd_master.sm`)
 * Supported (**tested** against a model target): any sequence of bit writes and reads up to the host's needs: line reset,
-  the switch from JTAG, DP and AP transfers. Needs one resistor between `line` and SWDIO.
+  the switch from JTAG, DP and AP transfers. SWDIO is wired straight to a pin of P11..P18, with a pull-up (most targets
+  have one): the engine drives it only while it writes bits and releases it (`pins line=z`) otherwise, so the target
+  can answer without a fight (**proved** at the pins, and in the test no clock has both driving). A resistor of about
+  1 k between `line` and SWDIO is optional now: it only limits the current if host software ever writes while the
+  target drives. (The earlier version drove SWDIO all the time and needed that resistor.)
 * Not supported: whole transfers in hardware (they need about 49 states, more than the 32 there are), so acknowledge,
   parity and retries are host software and each piece costs an SPI round trip.
 

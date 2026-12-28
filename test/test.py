@@ -2020,16 +2020,22 @@ async def test_manchester_rx(dut):
 
 
 class SwdTarget:
-    """An SWD target on SWCLK = uio[1], SWDIO: the host's drive (uio[0]) through a resistor, seen on uio[2]. It takes a bit
-    on each rising clock edge and changes its own output just after one."""
+    """An SWD target on SWCLK = uio[1] and SWDIO = uio[0], wired straight to the chip, with a pull-up. It takes a bit on
+    each rising clock edge and changes its own output just after one. `clashes` counts the clocks in which the chip and
+    the target both drove SWDIO."""
 
     def __init__(self, dut):
-        self.dut, self.drive = dut, None            # None: not driving, the host's level is on the wire
+        self.dut, self.drive = dut, None            # None: the target is not driving
         self.registers = {(0, 0): 0x2BA01477}       # DP IDCODE
-        self.acks, self.ones, self.resets, self.seen = [], 0, 0, []
+        self.acks, self.ones, self.resets, self.seen, self.clashes = [], 0, 0, [], 0
 
     def bus(self):
-        return (int(self.dut.uio_out.value) & 1) if self.drive is None else self.drive
+        chip = int(self.dut.uio_oe.value) & 1
+        if chip and self.drive is not None:
+            self.clashes += 1
+        if chip:
+            return int(self.dut.uio_out.value) & 1
+        return 1 if self.drive is None else self.drive          # the pull-up when nobody drives
 
     async def clock(self):
         """Wait for a rising SWCLK edge; return the bit on the wire at that moment."""
@@ -2037,7 +2043,7 @@ class SwdTarget:
             last = int(self.dut.uio_out.value) >> 1 & 1
             await RisingEdge(self.dut.clk)
             bit = self.bus()
-            self.dut.uio_in.value = 0xFA | bit << 2 | int(self.dut.uio_out.value) & 1    # the pin itself loops back
+            self.dut.uio_in.value = 0xFE | bit
             if int(self.dut.uio_out.value) >> 1 & 1 and not last:
                 return bit
 
@@ -2076,11 +2082,12 @@ class SwdTarget:
 
 @cocotb.test()
 async def test_swd_master(dut):
-    """Engine 0 resets a model SWD target, reads its IDCODE, writes and reads back a register, and sees a WAIT reply."""
+    """Engine 0 resets a model SWD target, reads its IDCODE, writes and reads back a register, and sees a WAIT reply.
+    SWDIO is wired straight to the target: the engine releases it whenever the target may drive, so they never fight."""
     host = await start(dut)
     await host.load_program(0, "swd_master")
     await host.write(SEL, 0)
-    for register, pin in ((PIN_LINE, 11), (PIN_SCK, 12), (PIN_IN, 13), (PIN_IN2, 11)):
+    for register, pin in ((PIN_LINE, 11), (PIN_SCK, 12), (PIN_IN, 11)):
         await host.write(register, pin)
     await host.write(PER_LO, 3)
     target = SwdTarget(dut)
@@ -2125,6 +2132,7 @@ async def test_swd_master(dut):
     target.acks = [2]
     assert await transfer(1, 1, 0xC) == (2, None), "WAIT"
     assert (await transfer(0, 1, 0x0))[1] == 0x2BA01477, "in step again after WAIT"
+    assert target.clashes == 0, f"the chip and the target both drove SWDIO for {target.clashes} clocks"
 
 
 @cocotb.test()

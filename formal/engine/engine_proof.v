@@ -34,6 +34,7 @@ module engine_proof #(
   (* anyseq *) wire [7:0]    match_byte, match_mask;      // MATCH and MASK: also writable at any time
 
   wire             pop, bit_sent, rx_push, line, sck, cs_n;
+  wire [2:0]       drive;
   wire [7:0]       rx_data, sh_o, rx_o;
   wire [ABITS-1:0] state;
   wire [3:0]       c0, c1;
@@ -47,7 +48,7 @@ module engine_proof #(
       .crc_width(width), .crc_poly(poly), .crc_init(init), .crc_residue(residue), .crc_invert(crc_invert),
       .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx),
       .match_byte(match_byte), .match_mask(match_mask),
-      .pop(pop), .bit_sent(bit_sent), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .cs_n(cs_n),
+      .pop(pop), .bit_sent(bit_sent), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .cs_n(cs_n), .drive(drive),
       .state(state), .c0(c0), .c1(c1), .dwell_o(dwell_o), .sh_o(sh_o), .rx_o(rx_o), .rx_state_o(rx_state_o),
       .tx_state_o(tx_state_o));
 
@@ -61,6 +62,7 @@ module engine_proof #(
   reg [ABITS-1:0] m_state;
   reg [4:0]       m_dwell;                      // ticks still to wait before the arcs are looked at
   reg             m_line, m_sck, m_cs;
+  reg [2:0]       m_drv;                // {cs, sck, line}: 0 after pin action 3 (release), 1 after 1 or 2
   reg [3:0]       m_c0, m_c1;
   reg [7:0]       m_sh, m_rx;
   reg [3:0]       m_left;                       // bits of m_sh still to be sent by send_raw / send_data
@@ -162,6 +164,7 @@ module engine_proof #(
       m_line  <= (zero[3*AW+2 +: 2] != 2'd1);
       m_sck   <= (zero[3*AW+4 +: 2] == 2'd2);
       m_cs    <= (zero[3*AW+6 +: 2] != 2'd1);
+      m_drv   <= {zero[3*AW+6 +: 2] != 2'd3, zero[3*AW+4 +: 2] != 2'd3, zero[3*AW+2 +: 2] != 2'd3};
       m_c0 <= 0; m_c1 <= 0; m_sh <= 0; m_left <= 0; m_rx <= 0;
       t_crc <= init & mask; t_run <= 0; t_last <= 0; t_prev <= 1;
       x_crc <= init & mask; x_run <= 0; x_last <= 0; x_prev <= 1; x_err <= 0;
@@ -181,6 +184,9 @@ module engine_proof #(
         if (e_psck  == 2'd2) m_sck  <= 1'b1;
         if (e_pcs   == 2'd1) m_cs   <= 1'b0;
         if (e_pcs   == 2'd2) m_cs   <= 1'b1;
+        if (e_pline == 2'd3) m_drv[0] <= 1'b0; else if (e_pline != 2'd0) m_drv[0] <= 1'b1;
+        if (e_psck  == 2'd3) m_drv[1] <= 1'b0; else if (e_psck  != 2'd0) m_drv[1] <= 1'b1;
+        if (e_pcs   == 2'd3) m_drv[2] <= 1'b0; else if (e_pcs   != 2'd0) m_drv[2] <= 1'b1;
 
         // block operation
         if (e_op == 4'd1) begin                                     // pull: new byte, new frame
@@ -242,6 +248,7 @@ module engine_proof #(
     assert (state == m_state);
     assert (dwell_o == m_dwell);
     assert (line == m_line && sck == m_sck && cs_n == m_cs);
+    assert (drive == m_drv);
     assert (c0 == m_c0);
     assert (c1 == m_c1);
     assert (sh_o == m_sh);
@@ -266,6 +273,8 @@ module engine_proof #(
     cover (pop && refill);                                  // the shifter refills itself from the host
     cover (enter && e_op == 4'd11 && t_due);                // a stuff bit is sent when due
     cover (enter && e_op == 4'd10 && nrzi_en);              // a CRC bit goes out through NRZI
+    cover (enter && e_pline == 2'd3 && e_op == 4'd2 && m_sh[0] != m_line);   // released, and shift_out changes the value
+    cover (enter && !m_drv[1] && e_psck == 2'd2);           // a released sck is driven again
     cover (rx_push && e_op == 4'd15 && x_err);              // a stuffing error reaches the host
     cover (resync && m_dwell > 5'd4);                       // an edge pulls the sample point in
     cover (state != 0 && c1 == 4'd5);

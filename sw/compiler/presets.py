@@ -273,8 +273,8 @@ print("sent")
         "Receive Manchester code (DALI): data bytes, then 8 at the end of each frame.", {"pin_in": "signal"},
         _LISTEN, ticks=16, rate=1200),
     "swd_master": _preset(
-        "Talk SWD to an ARM chip. SWDIO is driven through a 1 k resistor.",
-        {"pin_sck": "SWCLK", "pin_line": "SWDIO through a resistor", "pin_in": "SWDIO"},
+        "Talk SWD to an ARM chip. SWDIO is wired straight to P11..P18 (the engine lets go of it while the target talks).",
+        {"pin_sck": "SWCLK", "pin_line": "SWDIO"},
         """def write(value, n):                          # n bits, LSB first
     for i in range(0, n, 8):
         engine.send(bytes([min(8, n - i), value >> i & 0xFF]))
@@ -298,7 +298,7 @@ for i in range(4):
 read(1)                                       # parity
 read(1)                                       # turnaround
 print("acknowledge", ack, "ID code", hex(value))
-""", ticks=4, rate=1000000, same={"pin_in2": "pin_line"}, master=True),
+""", ticks=4, rate=1000000, same={"pin_in": "pin_line"}, master=True),
     "i2s_tx": _preset(
         "Play a tone as I2S audio.", {"pin_line": "SD", "pin_sck": "BCK", "pin_cs": "WS"},
         """frame = bytes([0x20, 0, 0x20, 0, 0xE0, 0, 0xE0, 0])     # two stereo samples: high, then low

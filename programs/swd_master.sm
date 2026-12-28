@@ -1,28 +1,38 @@
-# SWD (ARM Serial Wire Debug) HOST, as a bit shifter that the host software sequences. `sck` = SWCLK. `line` drives SWDIO
-# through a resistor (about 1 k), input pin 1 reads SWDIO itself, input pin 2 = the same pin as `line` (the engine reads
-# its own command bit back). Tick period 2 or more; SWCLK is 1 / (4 ticks).
-# Host bytes: a command, 0x00 | n = write the low n bits (1..8) of the next byte, LSB first; 0x80 | n = release SWDIO
-# and read n bits (the result byte has the first bit read in bit n-1, the last in bit 0; bits above are old).
+# SWD (ARM Serial Wire Debug) HOST, as a bit shifter that the host software sequences. `sck` = SWCLK. `line` drives
+# SWDIO directly (P11..P18) and input pin 1 reads it: the engine drives SWDIO only while it writes bits and releases it
+# (`pins line=z`) the rest of the time, so the target can drive it in the read phases without a fight. SWDIO needs a
+# pull-up (most targets have one). Tick period 2 or more; SWCLK is 1 / (4 ticks).
+# Host bytes: a command, 0x00 | n = write the low n bits (1..8) of the next byte, LSB first; 0x80 | n = read n bits
+# (the result byte has the first bit read in bit n-1, the last in bit 0; bits above are old).
 # Everything else is host software: line reset and the JTAG-to-SWD sequence are writes; a transaction is write 8
 # (request), read 1 (turnaround), read 3 (acknowledge), then either read 32 + 1 (data, parity) and read 1, or read 1,
 # write 32 + 1; WAIT and FAULT handling and parity included.
+# Optional: a resistor (about 1 k) between `line` and SWDIO still limits the current if host software ever writes while
+# the target drives. (Before pin release existed, this program drove SWDIO all the time and relied on that resistor,
+# reading its own command bit back through input pin 2.)
 program swd_master
-  state IDLE  { dwell 0; pins sck=0;
+  state IDLE  { dwell 0; pins sck=0 line=z;
                 on tx_nonempty -> CMD;  else -> IDLE }
   state CMD   { dwell 0; pull;
                 else -> DIR }
-  # c1 = the number of bits (from sh as pulled); bit 7 goes out on `line` and is read back to choose the direction
-  state DIR   { dwell 2; c1 = sh; shift_out_msb;
-                on in2_high -> RDS;  else -> WW }
+  # c1 = the number of bits (from sh as pulled); bit 7 goes into `line`, which stays released, and is decided on next:
+  # arb_lost is rx[0] != line, so with rx_lsb it tells the value of `line` without driving or reading the pin
+  state DIR   { dwell 1; c1 = sh; shift_out_msb;
+                on rx_lsb -> D1;  else -> D0 }
+  state D1    { dwell 0;
+                on arb_lost -> WW;  else -> RDS }               # rx[0] = 1: line = 0 is a write
+  state D0    { dwell 0;
+                on arb_lost -> RDS;  else -> WW }               # rx[0] = 0: line = 1 is a read
   state WW    { dwell 0;
                 on tx_nonempty -> WP;  else -> WW }
   state WP    { dwell 0; pull;
                 else -> WL }
-  state WL    { dwell 1; pins sck=0; shift_out;
+  # driven from here: `pins line=0` takes the pin, shift_out sets the bit
+  state WL    { dwell 1; pins sck=0 line=0; shift_out;
                 else -> WH }
   state WH    { dwell 1; pins sck=1; c1--;
                 on c1_zero -> IDLE;  else -> WL }
-  state RDS   { dwell 0; pins line=1;
+  state RDS   { dwell 0; pins line=z;
                 else -> RL }
   state RL    { dwell 1; pins sck=0;
                 else -> RH }

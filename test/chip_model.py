@@ -53,11 +53,11 @@ def goals():
     g["block op x nrzi_en"] = [f"{BLOCK_OPS[o]}/nrzi={s}" for o in (8, 9, 10, 11, 12, 13) for s in (0, 1)]
     g["counter op"] = ["c0 none", "c0 load", "c0 dec", "c0 inc", "c0 dec skipped on a stuff bit"] + \
                       [f"c1 {n}" for n in C1_OPS]
-    g["pin action"] = [f"{p} {a}" for p in ("line", "sck", "cs") for a in ("hold", "low", "high", "code3")]
+    g["pin action"] = [f"{p} {a}" for p in ("line", "sck", "cs") for a in ("hold", "low", "high", "release")]
     g["state number entered"] = [str(i) for i in range(NS)]
     g["engine events"] = ["resync", "stuff error seen", "crc ok pushed", "crc bad pushed", "refill from fifo",
                           "pull from empty fifo", "tx overflow (push when full)", "rx overflow",
-                          "rx fifo full", "tx fifo full", "irq raised", "pin conflict", "open drain releases a pin",
+                          "rx fifo full", "tx fifo full", "irq raised", "pin conflict", "open drain releases a pin", "released signal on a pin",
                           "read own chip output", "dwell 0", "dwell 31", "reset while running"]
     g["register read"] = [n for a, (n, m) in sorted(REGISTERS.items()) if "r" in m] + ["unmapped"]
     g["register write"] = [n for a, (n, m) in sorted(REGISTERS.items()) if "w" in m] + ["unmapped", "read-only"]
@@ -156,6 +156,7 @@ class Engine:
         self.cur = 0
         self.state = self.dwell = self.c0 = self.c1 = self.sh = self.left = self.rxr = 0
         self.line, self.sck, self.cs = 1, 0, 1
+        self.drv = [1, 1, 1]                    # line, sck, cs: 0 after pin action 3 (released)
         self.t_crc = self.x_crc = 0
         self.t_stuff, self.x_stuff = Stuff(), Stuff()
         self.t_prev = self.x_prev = 1
@@ -240,7 +241,7 @@ class Engine:
             cov.hit("counter op", ("c0 none", "c0 load", "c0 dec", "c0 inc")[f_ctr])
             cov.hit("counter op", f"c1 {C1_OPS[f_c1]}")
             for name, a in (("line", f_line), ("sck", f_sck), ("cs", f_cs)):
-                cov.hit("pin action", f"{name} {('hold', 'low', 'high', 'code3')[a]}")
+                cov.hit("pin action", f"{name} {('hold', 'low', 'high', 'release')[a]}")
             cov.hit("state number entered", str(nxt))
             if f_ctr == 2 and op in (12, 13) and not valid:
                 cov.hit("counter op", "c0 dec skipped on a stuff bit")
@@ -326,6 +327,7 @@ class Engine:
             self.line = 0 if field(word0, 3 * AW + 2, 2) == 1 else 1
             self.sck = 1 if field(word0, 3 * AW + 4, 2) == 2 else 0
             self.cs = 0 if field(word0, 3 * AW + 6, 2) == 1 else 1
+            self.drv = [int(field(word0, 3 * AW + 2 + 2 * i, 2) != 3) for i in range(3)]
             self.c0 = self.c1 = self.sh = self.left = self.rxr = 0
             self.dwell = field(word0, 3 * AW + 12, 5)
             return
@@ -342,6 +344,9 @@ class Engine:
                     self.sck = f_sck - 1
                 if f_cs in (1, 2):
                     self.cs = f_cs - 1
+                for i, a in enumerate((f_line, f_sck, f_cs)):
+                    if a:
+                        self.drv[i] = int(a != 3)
                 if op == 1:
                     self.sh, self.left = tx_data, 8
                 elif op == 2:
@@ -464,13 +469,13 @@ class Chip:
         sck_i, csn_i, mosi_i = ui_in & 1, ui_in >> 1 & 1, ui_in >> 2 & 1
 
         # ---- pins (combinational) ----
-        outs = []                                   # (engine, is cs, pin, value) in priority order
+        outs = []                                   # (engine, is cs, pin, value, driven) in priority order
         for i, (c, e) in enumerate(zip(self.cfg, self.engines)):
             if c.ctrl & 1:
-                for is_cs, pin, val in ((0, c.line, e.line), (0, c.sck, e.sck), (1, c.cs, e.cs)):
-                    outs.append((i, is_cs, pin, val))
+                for is_cs, pin, val, drv in ((0, c.line, e.line, e.drv[0]), (0, c.sck, e.sck, e.drv[1]), (1, c.cs, e.cs, e.drv[2])):
+                    outs.append((i, is_cs, pin, val, drv))
         mid, uio_out, uio_oe, seen = 0, 0, 0, set()
-        for i, is_cs, pin, val in outs:
+        for i, is_cs, pin, val, drv in outs:
             if not 5 <= pin <= 18:
                 continue
             if pin in seen:
@@ -478,11 +483,13 @@ class Chip:
                 continue
             seen.add(pin)
             od = (self.cfg[i].ctrl >> 3 & 1) and not is_cs
+            if not drv:
+                cov.hit("engine events", "released signal on a pin")
             if pin <= 10:
-                mid |= val << (pin - 5)
+                mid |= val << (pin - 5)                  # released: the last value stays
             else:
-                uio_out |= (val and not od) << (pin - 11)
-                uio_oe |= (not (od and val)) << (pin - 11)
+                uio_out |= (drv and val and not od) << (pin - 11)
+                uio_oe |= (drv and not (od and val)) << (pin - 11)
                 if od and val:
                     cov.hit("engine events", "open drain releases a pin")
         pins = (ui_in >> 3) | (mid << 5) | (uio_in << 11)

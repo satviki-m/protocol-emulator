@@ -10,7 +10,8 @@ Word layout (LSB first), AW = 4 + ABITS. Must match src/engine_slice.v:
                           conditions are 5 bits: arc0's bit 4 is arc2's cond bit 0, arc1's bit 4 is arc2's cond bit 1;
                           arc2 is the default, so it has no condition of its own (its cond bits 2, 3 are unused)
   ctr_op  [2]  0 none, 1 load ctr_val (`c0 = N`), 2 dec, 3 inc
-  pin_act [6]  line[1:0], sck[3:2], cs[5:4]; each 0 hold, 1 low, 2 high
+  pin_act [6]  line[1:0], sck[3:2], cs[5:4]; each 0 hold, 1 low, 2 high, 3 release (`pins line=z`: stop driving,
+               keep the value; works on P11..P18 only, see releases())
   blk_op  [4]  0 none, 1 pull, 2 shift_out (LSB first), 3 shift_out_msb, 4 sample (MISO into rx), 5 push (rx to host), 6 push_c0 (the counter value, as a result code), 7 push_time (last pulse width),
                8 send_raw, 9 send_data, 10 send_crc, 11 send_stuff  (through the CRC / stuffing / NRZI pipeline),
                12 recv_raw, 13 recv_data, 14 rx_start, 15 push_status  (receive pipeline)
@@ -33,6 +34,12 @@ class CompileError(Exception):
     pass
 
 
+def releases(states):
+    """The output signals the program releases somewhere (pin action 3), in the order line, sck, cs."""
+    return [sig for sh, sig in ((0, "line"), (2, "sck"), (4, "cs"))
+            if any((st["pin"] >> sh) & 3 == 3 for st in states.values())]
+
+
 def parse(text):
     states = {}
     order = []
@@ -46,13 +53,14 @@ def parse(text):
                 st["dwell"] = int(m.group(1))
             elif item.startswith("pins "):
                 for tok in item.split()[1:]:
-                    m = re.fullmatch(r"(line|sck|cs)=([01])", tok)
+                    m = re.fullmatch(r"(line|sck|cs)=([01z])", tok)
                     if not m:
                         raise CompileError(f"{name}: bad pin action '{tok}'")
                     sh = {"line": 0, "sck": 2, "cs": 4}[m.group(1)]
-                    if st["pin"] >> sh & 3 not in (0, 1 if m.group(2) == "0" else 2):
-                        raise CompileError(f"{name}: {m.group(1)} is set both low and high")
-                    st["pin"] |= (1 if m.group(2) == "0" else 2) << sh
+                    act = {"0": 1, "1": 2, "z": 3}[m.group(2)]
+                    if st["pin"] >> sh & 3 not in (0, act):
+                        raise CompileError(f"{name}: {m.group(1)} is given two different pin actions")
+                    st["pin"] |= act << sh
             elif item in BLK:
                 st["blk"] = BLK[item]
             elif m := re.fullmatch(r"c0\s*=\s*(\d+)", item):

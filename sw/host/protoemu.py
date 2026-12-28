@@ -204,6 +204,7 @@ class Engine:
         self.chip = chip
         self.number = number
         self.settings = reset_settings(number)
+        self.releases = ()                             # signals the loaded program releases (pin action 3)
 
     def _select(self):
         self.chip.write(SEL, self.number)
@@ -225,6 +226,7 @@ class Engine:
                 raise ValueError("unknown setting " + name)
             settings[name] = value
         self.settings = settings
+        self.releases = tuple(image.get("releases", ()))
         self.stop()                                    # the chip ignores table writes while the engine is enabled
         self.load_table(image["table"])
         self.configure()
@@ -243,8 +245,17 @@ class Engine:
 
     def configure(self):
         """Write self.settings to the registers. (The mode flags go into CTRL with start() and stop().)"""
-        self._select()
         s = self.settings
+        for name in ("pin_line", "pin_sck", "pin_cs", "pin_in", "pin_in2"):
+            if not (0 <= s[name] <= 18 or s[name] == 31):
+                # the register keeps only 5 bits, so 32 or more would wrap onto a real pin
+                raise ValueError("%s = %d: a pin is 0..18, or 31 for none" % (name, s[name]))
+        for signal in self.releases:
+            pin = s["pin_" + signal]
+            if 5 <= pin <= 10:
+                # P5..P10 are output-only pads: they cannot stop driving, so a release would leave the last value there
+                raise ValueError("the program releases %s, which only works on P11..P18, not P%d" % (signal, pin))
+        self._select()
         write = self.chip.write
         for addr, name in ((PIN_LINE, "pin_line"), (PIN_SCK, "pin_sck"), (PIN_CS, "pin_cs"),
                            (PIN_IN, "pin_in"), (PIN_IN2, "pin_in2"), (IRQ_LEVEL, "irq_level"),
