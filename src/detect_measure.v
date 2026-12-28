@@ -35,10 +35,11 @@ module detect_measure (
     output reg         can_shape,
     output wire        line_coded,
     output reg  [2:0]  lead,            // {presence, 1-Wire reset, NEC leader}
+    output reg         short_low,       // a low under 15 us was seen: 1-Wire has them, a UART slow enough to mimic it not
     output wire        confirmed        // 31 good frames in a row
 );
   localparam [19:0] SAT = 20'hFFFFF;
-  localparam [8:0]  DECIDE_EDGES = 9'd500;
+  localparam [7:0]  DECIDE_EDGES = 8'd255;       // on one input: all that its counter holds
   localparam [7:0]  MIN_EDGES = 8'd8, LEARN_EDGES = 8'd12;
   localparam [6:0]  PAUSE_UNITS = 7'd11;
   localparam [3:0]  FRAMES_NEEDED = 4'd12;
@@ -83,7 +84,7 @@ module detect_measure (
       wire [19:0] new_short  = (shorter && !watch) ? w : shortest[p];
       // a pulse shorter than the shortest is neither, so `shortest` serves as well as `new_short` in both
       wire        gap        = long_pulse[p];
-      wire        odd_len    = {1'b0, w} > {1'b0, shortest[p]} + {2'b00, shortest[p][19:1]};
+      wire        odd_len    = {1'b0, w} > {shortest[p], 1'b0} - {4'd0, shortest[p][19:3]};   // 1 7/8, for jitter
       wire        gap_seen   = chg[p] && judging && (watch || edges[p] != 0) && gap;    // a burst ended at this edge
       wire        end_cut    = run && decide && long_pulse[p];                         // or is cut off by silence
       wire        ended      = (gap_seen || end_cut) && (burst[p] != 0);
@@ -145,7 +146,7 @@ module detect_measure (
   // ---- the decision condition ----
   wire [8:0] total  = {1'b0, edges[0]} + {1'b0, edges[1]};
   wire       silent = (width[0] == SAT) && (width[1] == SAT);
-  assign decide = (total >= DECIDE_EDGES) || (silent && total >= {1'b0, MIN_EDGES});
+  assign decide = edges[0] == DECIDE_EDGES || edges[1] == DECIDE_EDGES || (silent && total >= {1'b0, MIN_EDGES});
 
   // ---- which input is a clock ----
   wire [1:0] candidate = {is_clock[1] && edges[0] >= 8'd2, is_clock[0] && edges[1] >= 8'd2};
@@ -161,26 +162,29 @@ module detect_measure (
   assign nine_bits         = !not9[clock_is_b] && not8[clock_is_b];
   assign clock_half        = shortest[clock_is_b];
 
-  // ---- the first pulses of input A ----
-  reg  [1:0]  lows_seen;
-  reg         release_ok;              // the line was high for 10 to 70 us after the first low pulse
+  // ---- the long low pulses of input A: an NEC leader, or a 1-Wire reset and presence, wherever they fall ----
+  reg         release_ok;              // the latest high pulse lasted 10 to 70 us
+  reg         wide_low;                // a low of 240 to 440 us was seen: not 1-Wire, whose lows never are (a UART's can be)
   wire        edge_a_now = step && chg[0];
   wire        pulse_a    = listen && chg[0] && (edges[0] != 0);  // a complete pulse of input A ends in this clock
   wire [19:0] wa         = width[0];
 
   always @(posedge clk) begin
     if (clear) begin
-      lows_seen <= 0;  lead <= 0;  release_ok <= 1'b0;
+      lead <= 3'b000;  release_ok <= 1'b0;  wide_low <= 1'b0;  short_low <= 1'b0;
     end else if (pulse_a) begin
-      if (!level[0]) begin
-        if (lows_seen != 2'd3) lows_seen <= lows_seen + 2'd1;
-        if (lows_seen == 2'd0) begin
-          if (wa >= 20'd480000 && wa <= 20'd600000)    lead <= 3'b001;      // 8 to 10 ms at 60 MHz
-          else if (wa >= 20'd26400 && wa <= 20'd57600) lead <= 3'b010;      // 440 to 960 us
-        end else if (lows_seen == 2'd1 && lead == 3'b010 && wa >= 20'd3600 && wa <= 20'd14400 && release_ok)
-          lead <= 3'b110;                                                   // then 60 to 240 us low after 10 to 70 us
-      end else if (lows_seen == 2'd1)
+      if (!level[0] && wa < 20'd900) short_low <= 1'b1;
+      if (level[0])
         release_ok <= wa >= 20'd600 && wa <= 20'd4200;
+      else if (!lead[0] && wa > 20'd14400 && wa < 20'd26400) begin
+        wide_low <= 1'b1;  lead <= 3'b000;
+      end else if (!lead[0] && !lead[2]) begin                              // neither found yet
+        if (lead[1] && wa >= 20'd3600 && wa <= 20'd14400 && release_ok)
+          lead <= 3'b110;                                                   // reset, then 60 to 240 us low: presence
+        else if (wa >= 20'd480000 && wa <= 20'd600000) lead <= 3'b001;      // 8 to 10 ms at 60 MHz
+        else if (wa >= 20'd26400 && wa <= 20'd57600 && !wide_low) lead <= 3'b010;      // 440 to 960 us
+        else                                           lead <= 3'b000;
+      end
     end
   end
 
@@ -276,7 +280,7 @@ module detect_measure (
   end
 
   // a burst long enough, in which no level lasted over 5 units, is what bit stuffing leaves behind
-  // The decision falls in the first clock that allows it: on the 500th edge (nothing has been quiet) or on silence, when
+  // The decision falls in the first clock that allows it: on an input's 255th edge (nothing has been quiet) or on silence, when
   // both inputs have been quiet for the full 20 bits. So "quiet for 11 units" is silence and 11 units fitting in that.
   wire        long_quiet = silent && unit_r <= 20'd95325;
   always @(posedge clk)
@@ -302,7 +306,8 @@ module detect_measure (
 
   reg  [3:0] best;                     // the longest run of good frames of any length ...
   reg  [2:0] best_index;               // ... and the shortest length that had it
-  wire [5:0] beats, ties;
+  wire [5:0] beats, ties, reaches;
+  reg         has10, has11;             // lengths 10 and 11 have had that run too
   wire       stop_good = level[0] == line_idle;                // the middle of the stop bit (no edge in this clock)
 
   genvar f;
@@ -318,7 +323,8 @@ module detect_measure (
 
       assign at_end[f] = running && judging && strobe && bits == LAST;
       assign beats[f]  = good && streak == best && best != 4'hF;
-      assign ties[f]   = good && more == best && INDEX < best_index;
+      assign reaches[f] = good && more == best;
+      assign ties[f]   = reaches[f] && INDEX < best_index;
 
       always @(posedge clk) begin
         if (clear || watch_start) begin
@@ -345,13 +351,21 @@ module detect_measure (
 
   always @(posedge clk) begin
     if (forget) begin
-      if (!watch_start) begin best <= 0;  best_index <= 0; end       // the report keeps what was found
+      if (!watch_start) begin best <= 0;  best_index <= 0;  has10 <= 1'b0;  has11 <= 1'b0; end   // the report keeps them
     end else if (listen) begin
-      if (beats != 0)     begin best <= best + 4'd1;  best_index <= first(beats); end
-      else if (ties != 0) best_index <= first(ties);
+      if (beats != 0) begin
+        best <= best + 4'd1;  best_index <= first(beats);  has10 <= beats[3];  has11 <= beats[4];
+      end else begin
+        if (ties != 0)  best_index <= first(ties);
+        if (reaches[3]) has10 <= 1'b1;
+        if (reaches[4]) has11 <= 1'b1;
+      end
     end
   end
-  assign frame_length = (best >= FRAMES_NEEDED) ? {1'b0, best_index} + 4'd7 : 4'd0;
+  // On a tie the shortest length, with one exception: 8E1 frames (11) also pass as shorter ones, which would be received
+  // wrongly. So a tie with 11 is 11, which nothing receives, unless 10, what nearly every sender uses, is in it too.
+  wire [3:0] length = (has11 && !has10) ? 4'd11 : {1'b0, best_index} + 4'd7;
+  assign frame_length = (best >= FRAMES_NEEDED) ? length : 4'd0;
 
   // ---- good frames in a row, for the transmit gate ----
   reg [4:0] count;
@@ -363,6 +377,8 @@ module detect_measure (
 
   always @(posedge clk) begin
     if (clear || watch_start) begin
+      count <= 0;  bad <= 1'b1;
+    end else if (silent) begin             // 17 ms with nothing: the sender may be gone, confirm it again
       count <= 0;  bad <= 1'b1;
     end else if (uart_off) begin
       count <= 0;

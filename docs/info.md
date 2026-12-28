@@ -32,7 +32,7 @@ and always drive, so do not wire them to the unknown device. See `docs/autodetec
 ## How to test
 
 Run the chip at 60 MHz. The host talks to it over SPI mode 0, MSB first, one register per chip-select
-(SCK at most a quarter of the chip clock):
+(SCK at most a sixth of the chip clock):
 
 - write: byte 1 = `1AAAAAAA` (address), byte 2 = data
 - read: byte 1 = `0AAAAAAA` (address), byte 2 = dummy; the value comes back during byte 2

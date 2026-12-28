@@ -18,7 +18,7 @@ import smc  # noqa: E402
 
 SAT = (1 << 20) - 1            # timers are 20 bits: 17 ms at 60 MHz
 LEARN_EDGES = 12               # edges of pin A used to find the unit (shortest pulse) before measuring
-DECIDE_EDGES = 500             # enough edges to decide without waiting for silence
+DECIDE_EDGES = 255             # edges on one pin (all its counter holds): enough to decide without silence
 MIN_EDGES = 8                  # fewer than this and the detector keeps listening
 LISTEN_PINS = (11, 12)       # P11 and P12: inputs until something is allowed to pull them low
 CONFIRM_FRAMES = 31          # good frames in a row before sending is possible
@@ -26,6 +26,7 @@ MIN_HALF_PERIOD = 8          # clocks: the generic clocked receiver needs about 
 PAUSE_UNITS = 11               # an idle pulse this long is a pause (8 data bits and parity of 0 are 10 units)
 FRAME_LENGTHS = (7, 8, 9, 10, 11, 12)   # start + 5..10 bits + stop, tried side by side
 FRAMES_NEEDED = 12             # good frames in a row before a frame length is believed
+SLOW_FILTER_CLOCKS = 64    # every second attempt after an "unknown" one: longer spikes are ignored
 FILTER_CLOCKS = 4              # the glitch filter: a new level is believed once it has lasted this long
 
 # ---- feature bits ----
@@ -44,7 +45,7 @@ def _sig(name, ones, zeros, program):
 _SPI = CLOCKED
 SIGNATURES = (                                                     # tried in order, the first match wins
     _sig("NEC infrared", LEAD_NEC, CLOCKED, None),
-    _sig("1-Wire", LEAD_1WIRE | PRESENCE, CLOCKED, None),
+    _sig("1-Wire", LEAD_1WIRE | PRESENCE, CLOCKED | ON_GRID, None),
     _sig("I2C", CLOCKED | IDLE_CLOCK | CHANGES_HIGH | CHANGES_LOW | NINE_BITS, 0, "clocked_rx9"),
     _sig("SPI mode 0", _SPI | CHANGES_LOW, IDLE_CLOCK | CHANGES_HIGH | NINE_BITS, "clocked_rx"),
     _sig("SPI mode 1", _SPI | CHANGES_HIGH, IDLE_CLOCK | CHANGES_LOW | NINE_BITS, "clocked_rx"),
@@ -119,7 +120,7 @@ class Pin:
                 if self.edges >= 3:
                     self.irregular[self.level] = 1
             self.shortest = min(self.shortest, w)
-            if w > self.shortest + (self.shortest >> 1):   # longer than a half period
+            if w > 2 * self.shortest - (self.shortest >> 3):   # longer than a half period, with room for jitter
                 self.irregular[self.level] = sat(self.irregular[self.level] + 1, 15)
                 self.idle = self.level                     # a clock stretches only where it rests
                 if w >= self.shortest << 2:                # a gap: a burst of pulses has ended
@@ -189,10 +190,11 @@ class Detector:
         self.pins = [Pin(levels[0]), Pin(levels[1])]
         self.done = False
         self.quiet = 0
-        # first pulses of pin A, against absolute times
-        self.lows_seen = 0
+        # long low pulses of pin A, against absolute times
         self.lead = 0
-        self.release = 0             # how long the line was high after the first low pulse
+        self.release = 0             # how long the latest high pulse of pin A lasted
+        self.wide_low = False        # a low between 240 and 440 us has been seen: not 1-Wire, whose lows never are
+        self.short_low = False       # a low under 15 us has been seen: 1-Wire has them, a UART slow enough to mimic it not
         # asynchronous measurement of pin A
         self.unit = SAT
         self.line_idle = 1          # input A's level in its latest pause; high until one is seen
@@ -239,7 +241,7 @@ class Detector:
         self.quiet = sat(self.quiet + n)
         self.run_units(n)
         total = self.pins[0].edges + self.pins[1].edges
-        if total >= DECIDE_EDGES or (self.quiet == SAT and total >= MIN_EDGES):
+        if DECIDE_EDGES in (self.pins[0].edges, self.pins[1].edges) or (self.quiet == SAT and total >= MIN_EDGES):
             self.finish()
 
     def count_changes(self, changed):
@@ -271,8 +273,8 @@ class Detector:
         ended, width = pin.level, pin.width
         if pin.edges:                                      # a complete pulse ended
             if ended == 0:
-                self.first_lows(width)
-            elif self.lows_seen == 1:
+                self.long_lows(width)
+            else:
                 self.release = width
             if pin.edges <= LEARN_EDGES:
                 self.unit = min(self.unit, width)
@@ -312,16 +314,24 @@ class Detector:
         else:
             self.max_low = max(self.max_low, min(rounded, 15))
 
-    def first_lows(self, width):
-        self.lows_seen = sat(self.lows_seen + 1, 3)
-        if self.lows_seen == 1:
-            if self.us(8000) <= width <= self.us(10000):
-                self.lead = LEAD_NEC
-            elif self.us(440) <= width <= self.us(960):
-                self.lead = LEAD_1WIRE
-        elif self.lows_seen == 2 and self.lead == LEAD_1WIRE and self.us(60) <= width <= self.us(240) \
-                and self.us(10) <= self.release <= self.us(70):
+    def long_lows(self, width):
+        """An NEC leader or a 1-Wire reset and presence pulse, wherever it falls: listening may start mid-message."""
+        if width < self.us(15):
+            self.short_low = True
+        if self.lead & LEAD_NEC:
+            return
+        if self.us(240) < width < self.us(440):
+            self.wide_low, self.lead = True, 0
+        if self.lead & PRESENCE:
+            return
+        if self.lead and self.us(60) <= width <= self.us(240) and self.us(10) <= self.release <= self.us(70):
             self.lead |= PRESENCE
+        elif self.us(8000) <= width <= self.us(10000):
+            self.lead = LEAD_NEC
+        elif self.us(440) <= width <= self.us(960) and not self.wide_low:
+            self.lead = LEAD_1WIRE
+        else:
+            self.lead = 0
 
     # ---- the decision ----
 
@@ -337,12 +347,14 @@ class Detector:
 
     def frame_length(self):
         """The length with the longest unbroken run of good frames, the shortest of them on a tie."""
-        best = max(self.frames, key=lambda f: f.best)             # max() keeps the first of equals
-        return best.length if best.best >= FRAMES_NEEDED else 0
+        best = max(self.frames, key=lambda f: f.best)             # max() keeps the first of equals: the shortest
+        reached = {f.length for f in self.frames if f.best == best.best}
+        length = 11 if 11 in reached and 10 not in reached else best.length   # 8E1 (11) also passes as shorter frames
+        return length if best.best >= FRAMES_NEEDED else 0
 
     def features(self):
         clock = self.clock_pin()
-        f = self.lead
+        f = self.lead if self.short_low else self.lead & ~PRESENCE
         if clock is not None:
             clk, data = self.pins[clock], self.pins[1 - clock]
             f |= CLOCKED | (IDLE_CLOCK if clk.idle else 0)
@@ -546,6 +558,8 @@ class TxGate:
                     self.edge(i, level)
                 self.levels[i], self.widths[i] = level, 0
             self.widths[i] = sat(self.widths[i] + n)
+        if self.widths[0] == SAT and self.widths[1] == SAT:    # 17 ms with nothing: the sender may be gone
+            self.count, self.bad = 0, True
         if self.protocol == "UART" and not driving:
             good = self.frame.strobe(mid_bits(self.sub, n, self.p["unit"]), a, 1)
             self.sub += n

@@ -24,8 +24,10 @@ stop it with Ctrl+C.
 | `spi_master_mode0` | SPI master: send a byte and read the answer |
 | `spi_peripheral_mode0` | SPI peripheral, without chip select |
 | `i2c_master_write1`, `i2c_master_arb` | I2C master writing one byte; `_arb` backs off if another master wins |
+| `i2c_target` | I2C target (slave): receives the bytes a master writes to its address |
 | `can_frame_tx` | Send a CAN frame |
 | `can_frame_rx`, `can_frame_rx_var` | Receive CAN frames with one data byte, or with 0 to 8 |
+| `can_frame_rx_ack` | Receive CAN frames with 0 to 8 data bytes and acknowledge the good ones |
 | `can_error_frame` | Watch for CAN error frames, or send one |
 | `usb_ls_token_tx`, `usb_ls_token_tx_eop` | Send a USB low-speed token; `_eop` adds the end of packet |
 | `usb_ls_packet_tx` | Send a USB low-speed handshake or data packet |
@@ -78,7 +80,7 @@ python -m mpremote cp sw/host/protoemu.py sw/host/board.py uart_tx.json : + run 
 ```
 
 On another board, make the transport yourself: `protoemu.Chip(protoemu.SPITransport(spi, cs_pin))`. The host SPI is
-`ui_in[0]` = SCK, `ui_in[1]` = CS_N, `ui_in[2]` = MOSI, `uo_out[0]` = MISO, mode 0, well below a quarter of the chip clock.
+`ui_in[0]` = SCK, `ui_in[1]` = CS_N, `ui_in[2]` = MOSI, `uo_out[0]` = MISO, mode 0, at most a sixth of the chip clock.
 
 Things to know:
 

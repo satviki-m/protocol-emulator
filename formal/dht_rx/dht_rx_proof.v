@@ -35,7 +35,7 @@ module dht_rx_proof (
       .clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE), .tx_valid(tx_valid), .tx_data(tx_data), .miso(miso), .miso2(1'b1),
       .stuff_en(1'b0), .nrzi_en(1'b0), .resync_en(1'b0), .stuff_limit(4'd5), .stuff_only_ones(1'b0),
       .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0),
-      .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(1'b1),
+      .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(1'b1), .match_byte(8'h00), .match_mask(8'hFF),
       .pop(pop), .line(line), .rx_push(rx_push), .rx_data(rx_data), .state(state), .c0(c0), .c1(c1), .rx_o(rx),
       .dwell_o(dwell));
 

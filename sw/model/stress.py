@@ -308,10 +308,11 @@ CONDITIONS = {
     "short: 24 edges": {"edges": 24},
     "short: 60 edges": {"edges": 60},
     "short: 150 edges": {"edges": 150},
+    "never pauses": {"repeat": 8},           # the device sends the same traffic over and over, 1 ms apart
 }
 
 
-def make_case(kind, condition, seed, filter_clocks):
+def make_case(kind, condition, seed):
     rng = random.Random("%s|%s|%d" % (kind, condition, seed))
     options = CONDITIONS[condition]
     wave, truth, unit = TRAFFIC[kind](rng)
@@ -320,18 +321,48 @@ def make_case(kind, condition, seed, filter_clocks):
                    edges=whole_messages(wave, options["edges"], unit) if "edges" in options else None)
     if "spikes" in options:
         runs = add_spikes(runs, rng, *options["spikes"], every=25)
-    return autodetect.deglitch(runs, filter_clocks), truth
+    if "repeat" in options:
+        runs = [list(r) for _ in range(options["repeat"]) for r in runs[:-1] + [runs[-1][:2] + [1000 * US]]]
+    return runs, truth                      # as on the pins: detect() filters them
 
 
-def detect(runs):
+def attempt(runs):
+    """One attempt on filtered runs: (result, clocks listened to)."""
     detector = autodetect.Detector(CLOCK, levels=(runs[0][0], runs[0][1]))
+    used = 0
     for a, b, n in runs:
         detector.segment(a, b, n)
+        used += n
         if detector.done:
             break
-    if not detector.done:
-        detector.finish()
-    return detector.result()
+    if not detector.done:                   # the traffic ran out first: the chip is still listening
+        return {"protocol": "unknown", "known": False, "program": None, "parameters": {}}, used
+    return detector.result(), used
+
+
+def skip(runs, clocks):
+    """What is left of `runs` after `clocks`."""
+    out = []
+    for a, b, n in runs:
+        if clocks < n:
+            out.append([a, b, n - clocks])
+        clocks = max(0, clocks - n)
+    return out
+
+
+ATTEMPTS = 12                               # the chip never stops trying; the test waves are used up before this
+
+
+def detect(runs, filters=(autodetect.FILTER_CLOCKS, autodetect.SLOW_FILTER_CLOCKS) * (ATTEMPTS // 2)):
+    """Like the chip: an attempt that ends in "unknown" is followed by one with the other filter, on what comes next."""
+    for filter_clocks in filters:
+        result, used = attempt(autodetect.deglitch(runs, filter_clocks))
+        if result["known"] or result["program"]:
+            break
+        runs = skip(runs, used)
+        if not runs:
+            break
+    return result
 
 
 def settings_fit(result, truth):
@@ -366,17 +397,15 @@ OUTCOMES = ("right", "unknown", "guess", "LIE")
 
 
 def one_cell(job):
-    kind, condition, seeds, filter_clocks = job
+    kind, condition, seeds = job
     return (kind, condition), collections.Counter(
         score(detect(runs), truth) for runs, truth in
-        (make_case(kind, condition, seed, filter_clocks) for seed in seeds))
+        (make_case(kind, condition, seed) for seed in seeds))
 
 
-def measure(cases=100, first_seed=0, filter_clocks=None):
+def measure(cases=100, first_seed=0):
     """{(traffic, condition): Counter of outcomes}."""
-    if filter_clocks is None:
-        filter_clocks = autodetect.FILTER_CLOCKS
-    jobs = [(kind, condition, range(first_seed, first_seed + cases), filter_clocks) for condition in CONDITIONS for kind in TRAFFIC]
+    jobs = [(kind, condition, range(first_seed, first_seed + cases)) for condition in CONDITIONS for kind in TRAFFIC]
     with multiprocessing.Pool() as pool:
         return dict(pool.map(one_cell, jobs, chunksize=1))
 

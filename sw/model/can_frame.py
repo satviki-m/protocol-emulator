@@ -27,6 +27,11 @@ def frame(identifier, data, rtr=0, dlc=None):
     for byte in data:
         bits += msb_first(byte, 8)
     bits += msb_first(crc15(bits), 15)
+    return bits, stuff(bits)
+
+
+def stuff(bits):
+    """The bits as sent on the bus, with a stuff bit after every 5 equal bits."""
     wire, last, run = [], None, 0
     for b in bits:
         wire.append(b)
@@ -35,7 +40,7 @@ def frame(identifier, data, rtr=0, dlc=None):
         if run == 5:
             wire.append(1 - b)
             last, run = 1 - b, 1
-    return bits, wire
+    return wire
 
 
 def pack_bytes(bits):

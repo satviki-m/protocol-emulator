@@ -28,8 +28,6 @@ a pad, the observed bus included, could be driven. Simulation does not show it (
 
 ### 3. The longest logic path of the chip ran through the detector
 
-**Not committed yet:** waiting for a side-by-side comparison with the previous detector.
-
 Measuring a pulse (subtract, round, compare), refining the bit time (23-bit add), then the mid-bit strobe and the six
 frame trials, all in one clock: **90 gate levels**.
 
@@ -38,19 +36,26 @@ frame trials, all in one clock: **90 gate levels**.
 * **Fix (`detect_measure.v`):** compare against the registered bit time. The longest path is now 57 levels, and the chip
   is about 230 cells smaller.
 
-## Open
+## Since fixed
 
-| # | Finding | Evidence and failing case | Proposed fix |
-|---|---|---|---|
-| 4 | **Reset release is not synchronised.** `rst_n` comes from the board and is used directly by every flip-flop. | Released close to a clock edge, some flip-flops leave reset one clock before others. | Two flip-flops in `project.v`: assert at once, release on the clock. |
-| 5 | **The open gate does not notice that the sender has gone.** The count of good frames stays at 31 through any silence. | Confirm a UART, unplug it, connect something else that is quiet: with `P2` high the chip may still pull `P12`. Bad frames from the new device close the gate, silence does not. | Clear the count when both inputs have been quiet for the 17 ms that already saturate the width counters. Changes the model too. |
-| 6 | **Host accesses while the detector loads an engine** (about 620 clocks) go wrong. | The detector owns the register bus, address included: any read, `AUTO` too, returns another register; writes other than `AUTO` are dropped; `SEL` is left changed. | Give `host_regs` a separate read address for the host. Until then: document that the host re-reads until stable and sets `SEL` afterwards. |
-| 7 | **Stopping the detector hands the pads to the engines at once**, without safeguards. | An engine set up to reply on `P12` with a byte queued: write `AUTO=0` and it is sent. By design ("transparent when off"). | Say so in the docs: disable the engines before stopping the detector. |
-| 8 | **The host and the detector share FIFOs.** | While bytes are passed to `P5`, a host read of engine 0's `RX_DATA` takes some of them; a host write to engine 1 in the clock of a move is lost. | Document. Writing an engine's `CTRL` already stops the passing. |
-| 9 | **A stream with no pause is never received.** | The receiver is enabled only after 11 bit times of quiet, so back-to-back traffic waits in that state for ever. As in the model. | Time out and enable on the next idle-level edge, or document. |
-| 10 | **One busy wire never reaches the 500-edge decision.** | Each pin's count stops at 255; the decision waits for 17 ms of silence. As in the model. | Count to 511, in model and RTL together, or keep the documented behaviour. |
-| 11 | **Host SPI:** a read pops at the address byte, and `SCK` has no glitch filter. | A read aborted after the address byte loses that byte. A ringing `SCK` edge shifts the frame until `CS_N` rises. | Document. |
-| 12 | **Fixed. The detector's measurements had no reset.** | Registers `0x2C` to `0x2E` (bit time) read anything until a detection had started, and unknown in gate-level simulation. | Done: reset clears them; the bit time reads all ones, "none yet". Engine tables still have no reset. |
+| # | Finding | Fix |
+|---|---|---|
+| 4 | Reset release was not synchronised. | `project.v`: two flip-flops; the chip takes and leaves reset on a clock edge. |
+| 5 | The open gate did not notice that the sender had gone. | 17 ms of silence clears the count of good frames. |
+| 6 | Host reads while the detector loaded an engine returned another register. | `host_regs` has its own read address. Writes are still dropped, and the loader leaves `SEL` at 0. |
+| 10 | One busy wire never reached the decision. | Decide at 255 edges on either input. |
+| 11 | A host read popped at the address byte, so an aborted read lost a byte. | Pop after the data byte. |
+| 13 | A read latched while the detector had the bus could pop a byte the host never got. | Pop only if the value was a FIFO byte when taken. |
+| 14 | The loader overwrote engine 1's stuffing and CRC reset values. | It writes them for engine 0 only. |
+
+## Open, by design or left
+
+| # | Finding | Why it is left |
+|---|---|---|
+| 7 | Stopping the detector hands the pads to the engines at once. | "Transparent when off". Disable the engines first. |
+| 8 | The host and the detector share FIFOs. | Documented in [autodetect.md](autodetect.md). |
+| 9 | A stream with no idle time is identified but not passed on. | Enabling mid-frame would pass wrong bytes. |
+| 11 | `SCK` has no glitch filter. | A filter adds a clock of delay and would lower the highest SCK rate. |
 
 ## Looked at, nothing found
 

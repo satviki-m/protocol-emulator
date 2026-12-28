@@ -2,8 +2,8 @@
 
 A chip that is told its protocol after it is made. Entry for the
 [Jane Street protocol-emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/)
-(Tiny Tapeout, IHP 130 nm CMOS5L, 8x4 tiles). **Not yet manufactured.** The present design has **not** been through the
-layout flow, so whether it fits and runs at 60 MHz is not known ([status](#status)).
+(Tiny Tapeout, IHP 130 nm CMOS5L, 8x4 tiles). **Not yet manufactured.** Commit `f7bdec4` passed layout, precheck and the
+gate-level test and met 60 MHz; the changes since have not been through the layout flow ([status](#status)).
 
 ## What it is
 
@@ -48,7 +48,7 @@ The full language, the word layout and the timing rules are in [docs/isa.md](doc
 
 ## Protocols
 
-38 programs are in [`programs/`](programs/). Many cover only part of their protocol: [docs/programs.md](docs/programs.md)
+40 programs are in [`programs/`](programs/). Many cover only part of their protocol: [docs/programs.md](docs/programs.md)
 says what each does not do.
 
 | Family | Programs |
@@ -60,7 +60,7 @@ says what each does not do.
 | Audio and expansion | I2S in and out, 74HC595 and 74HC165 shift registers |
 
 Required by the competition: UART, SPI and I2C. Not covered: SPI modes 1 to 3, SPI with chip select as a peripheral, an
-I2C target, a complete USB exchange, Ethernet.
+I2C target that can be read (writes only so far), a complete USB exchange, Ethernet.
 
 ## Three demos
 
@@ -82,8 +82,9 @@ Details, assumptions and gaps: [docs/verification.md](docs/verification.md).
 | The engine does what a second, simpler description of it does | **any program table**, including ones nobody has written |
 | The receive path delivers what a reference receiver does | any program table, 4-state engine |
 | The host side works: SPI slave, registers, byte FIFOs, pin matrix | block by block |
-| Programs behave as their protocol requires on the wire, in the parts stated | **28 of the 38** (two because their tables are identical to the UART ones); one more has a bounded check; 9 have neither |
-| The detector cannot drive the observed bus unless every safeguard holds | the transmit gate only |
+| Programs behave as their protocol requires on the wire, in the parts stated | **28 of the 40** (two because their tables are identical to the UART ones); one more has a bounded check; 11 have neither |
+| The detector cannot drive the observed bus unless every safeguard holds | the transmit gate |
+| The detector's controller behaves, and its measurements stay in range | not that recognition is correct |
 
 The golden models and monitors were written inside the project, mostly by AI agents, so agreement with them is not
 independent confirmation.
@@ -102,11 +103,11 @@ independent confirmation.
 | Measure | Result | Read it as |
 |---------|--------|------------|
 | Random whole-chip test against a Python model | 81 of 81 sessions agree, 256 of 256 coverage bins | simulation; the model was written from the RTL, detector included |
-| Detector, 10,800 synthetic cases | 74.8 % right, 24.4 % "unknown", 0.7 % wrong guess (flagged), 0.09 % wrong but "known" | the Python model on simulated waveforms |
-| Detector, 11,800 harder cases | 77.3 % right, 21.1 % unknown, 1.5 % guess, 0.13 % wrong-known | the same |
-| Size | about 57 % of the 8x4 core | **estimate** from 21,126 generic Yosys cells |
-| Last layout with a timing result (commit `ef7188e`) | DRC, LVS, antenna clean, about 39 % full; **60 MHz missed by 2.6 ns** | older, smaller design |
-| Later layout (commit `b4e4820`) | built; precheck and gate-level test passed | as reported from CI; timing not read |
+| Detector, 12,000 synthetic cases | 83.4 % right, 16.3 % "unknown", 0.17 % wrong guess (flagged), 0.10 % wrong but "known" | the Python model on simulated waveforms |
+| the same, without heavy jitter, long spikes or short captures (6,000) | 97.2 % right | the same |
+| Detector, 11,800 harder cases | 79.1 % right, 20.3 % "unknown", 0.58 % wrong guess, 0.06 % wrong but "known" | the same |
+| Size | 52 % of the 8x4 core | layout of commit `f7bdec4` |
+| Timing | 60 MHz met with 0.11 ns to spare at the slow corner | the same |
 
 Nothing has run on an FPGA board or silicon, or against a real device.
 

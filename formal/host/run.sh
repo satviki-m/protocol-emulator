@@ -58,12 +58,13 @@ mutant fifo byte_fifo 's/if (pop \&\& !empty)/if (pop)/'
 mutant fifo byte_fifo 's/overflow <= 1.b1;/overflow <= 1'"'"'b0;/'
 mutant spi host_spi_slave 's/4.d15 \&\& is_write)/4'"'"'d15 \&\& (is_write || addr[0]))/'      # some reads also write
 mutant spi host_spi_slave 's/sck_fall \&\& bit_count/sck_rise \&\& bit_count/'
-mutant spi host_spi_slave 's/rd_pulse     <= 1.b1;//'
+mutant spi host_spi_slave "s/rd_pulse <= 1.b1;/rd_pulse <= 1'b0;/"
 mutant regs host_regs 's/ \&\& !ctrl\[e\]\[0\];   \/\/ only while disabled/;/'
 mutant regs host_regs 's/rx_pop\[e\]     = rd_pulse/rx_pop[e]     = wr_pulse/'
 mutant regs host_regs 's/A_MODE:          mode\[s\]        <= wdata\[0\];//'      # MODE cannot be written
 mutant regs host_regs 's/idle_at\[i\] <= 8.hFF;/idle_at[i] <= 8'"'"'h00;/'                    # wrong reset value
 mutant regs host_regs 's/A_PIN_IN2:  pin_in2\[s\]  <= /A_PIN_IN2:  pin_in[s]   <= /'
+mutant regs host_regs 's/mask_v\[i\] <= 8.hFF;/mask_v[i] <= 8'"'"'h00;/'                      # MASK resets to 0x00
 mutant pins pin_matrix 's/for (k = K - 1; k >= 0; k = k - 1)/for (k = 0; k < K; k = k + 1)/'
 mutant pins pin_matrix 's/ \&\& (k % 3 != 2)//'
 rm -rf mutant mutant_run mutant_run.sby

@@ -367,6 +367,7 @@ class ModelTest(unittest.TestCase):
 def watch(result, wave, pins, enable=1, gate=None):
     """Run the transmit gate over a waveform, with the enable pin low first and then at `enable`."""
     runs = wave.segments(pins + (None,) * (2 - len(pins)), CLOCK)
+    runs[-1] = runs[-1][:2] + (min(runs[-1][2], CLOCK // 1000),)          # 1 ms of quiet at the end, not the 30
     if gate is None:
         gate = autodetect.TxGate(result, levels=runs[0][:2])
         gate.segment(runs[0][0], runs[0][1], 0, 1)
@@ -405,6 +406,13 @@ class TransmitSafeguardTest(unittest.TestCase):
                 # 3: lowering it stops at once
                 gate = watch(result, wave, pins)
                 gate.segment(1, 1, 0, 1)
+                self.assertFalse(gate.allowed)
+
+    def test_a_sender_that_falls_silent_loses_the_permission(self):
+        for name, wave, pins in traffic():
+            with self.subTest(name):
+                gate = watch(detect(wave, *pins), wave, pins)
+                gate.segment(1, 1, 1, autodetect.SAT)
                 self.assertFalse(gate.allowed)
 
     def test_2_many_frames_in_a_row(self):
@@ -484,7 +492,7 @@ class StressFindingsTest(unittest.TestCase):
     def test_random_traffic_is_rarely_flagged_known_and_wrong(self):
         import stress
         outcomes = [stress.score(stress.detect(runs), truth) for runs, truth in
-                    (stress.make_case(kind, "clean", seed, autodetect.FILTER_CLOCKS)
+                    (stress.make_case(kind, "clean", seed)
                      for kind in stress.TRAFFIC for seed in range(3))]
         self.assertNotIn("LIE", outcomes)
         self.assertGreaterEqual(outcomes.count("right"), 0.9 * len(outcomes))

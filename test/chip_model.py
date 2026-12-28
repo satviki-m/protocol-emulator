@@ -18,7 +18,8 @@ AW = 4 + AB
 W = 3 * AW + 24
 
 CONDITIONS = ["always", "c0_zero", "tx_nonempty", "never", "rx_lsb", "arb_lost", "stuff_due", "in_low", "in_high",
-              "c1_zero", "se0", "in2_low", "in2_high", "edge", "long_pulse", "timeout"]
+              "c1_zero", "se0", "in2_low", "in2_high", "edge", "long_pulse", "timeout", "crc_ok", "stuff_error",
+              "rx_match"]
 BLOCK_OPS = ["none", "pull", "shift_out", "shift_out_msb", "sample", "push", "push_c0", "push_time", "send_raw",
              "send_data", "send_crc", "send_stuff", "recv_raw", "recv_data", "rx_start", "push_status"]
 C1_OPS = ["none", "load", "dec", "inc", "from_rx", "from_sh", "unused6", "unused7"]
@@ -35,6 +36,7 @@ REGISTERS = {
     0x1C: ("CRC_INIT_HI", "rw"), 0x1D: ("CRC_RES_LO", "rw"), 0x1E: ("CRC_RES_HI", "rw"),
     0x1F: ("CRC_INVERT", "rw"), 0x20: ("STUFF", "rw"), 0x21: ("IRQ_LEVEL", "rw"),
     0x22: ("PULSE_LONG", "rw"), 0x23: ("PULSE_TIMEOUT", "rw"), 0x24: ("MODE", "rw"),
+    0x25: ("MATCH", "rw"), 0x26: ("MASK", "rw"),
     0x28: ("AUTO", "rw"), 0x29: ("AUTO_ENTRY", "r"), 0x2A: ("AUTO_FEAT_LO", "r"), 0x2B: ("AUTO_FEAT_HI", "r"),
     0x2C: ("AUTO_UNIT0", "r"), 0x2D: ("AUTO_UNIT1", "r"), 0x2E: ("AUTO_UNIT2", "r"), 0x2F: ("AUTO_FRAME", "r"),
 }
@@ -178,10 +180,14 @@ class Engine:
         t_due = stuff_en and due
         cv = [1, self.c0 == 0, not self.tx.empty, 0, self.rxr & 1, (self.rxr & 1) != self.line, t_due,
               not miso, miso, self.c1 == 0, not miso and not miso2, not miso2, miso2,
-              self.seen, self.pulse >= cfg.long, self.timer >= cfg.timeout]
+              self.seen, self.pulse >= cfg.long, self.timer >= cfg.timeout,
+              self.x_crc == (residue & mask), self.x_err, ((self.rxr ^ cfg.match) & cfg.mask) == 0]
+        cv += [0] * (32 - len(cv))                                          # codes with no condition: never true
         edge = miso != self.miso_q
         level_in = int(self.pulse >= cfg.long) if cfg.mode else miso        # what `sample` and recv_* take
-        arcs = [(field(self.cur, i * AW + AB, 4), field(self.cur, i * AW, AB)) for i in range(3)]
+        # 5-bit conditions: bit 4 of arc 0's and arc 1's is in the default arc's spare condition bits
+        arcs = [(field(self.cur, i * AW + AB, 4) | (field(self.cur, 2 * AW + AB + i, 1) << 4 if i < 2 else 0),
+                 field(self.cur, i * AW, AB)) for i in range(3)]
         taken = 0 if cv[arcs[0][0]] else 1 if cv[arcs[1][0]] else 2
         nxt = arcs[taken][1]
         nw = self.table[nxt]
@@ -223,7 +229,8 @@ class Engine:
 
         if erst and evaluate:
             for i in range(taken + 1 if taken < 2 else 2):
-                cov.hit("condition seen true" if cv[arcs[i][0]] else "condition seen false", CONDITIONS[arcs[i][0]])
+                name = CONDITIONS[arcs[i][0]] if arcs[i][0] < len(CONDITIONS) else f"code {arcs[i][0]}"
+                cov.hit("condition seen true" if cv[arcs[i][0]] else "condition seen false", name)
             cov.hit("arc taken", ("arc0", "arc1", "default")[taken])
             cov.arcs.add((self.index, self.state, taken))
             cov.hit("block op executed", BLOCK_OPS[op])
@@ -382,6 +389,7 @@ class Config:
         usb = self.index & 1
         self.ctrl, self.period, self.irq = 0, 1, 1
         self.long, self.timeout, self.mode = 255, 255, 0
+        self.match, self.mask = 0x00, 0xFF
         self.stuff = 0x16 if usb else 0x05
         self.width, self.poly, self.init, self.residue, self.invert = \
             (5, 0x0005, 0x001F, 0x000C, 1) if usb else (15, 0x4599, 0, 0, 0)
@@ -394,7 +402,8 @@ PER_ENGINE = {0x03: ("ctrl", 0, 5), 0x04: ("period", 0, 8), 0x05: ("period", 8, 
               0x18: ("width", 0, 5), 0x19: ("poly", 0, 8), 0x1A: ("poly", 8, 8), 0x1B: ("init", 0, 8),
               0x1C: ("init", 8, 8), 0x1D: ("residue", 0, 8), 0x1E: ("residue", 8, 8), 0x1F: ("invert", 0, 1),
               0x20: ("stuff", 0, 5), 0x21: ("irq", 0, 4),
-              0x22: ("long", 0, 8), 0x23: ("timeout", 0, 8), 0x24: ("mode", 0, 1)}
+              0x22: ("long", 0, 8), 0x23: ("timeout", 0, 8), 0x24: ("mode", 0, 1),
+              0x25: ("match", 0, 8), 0x26: ("mask", 0, 8)}
 PIN_REGS = (0x0E, 0x0F, 0x10, 0x11, 0x17)
 
 
@@ -413,6 +422,7 @@ class Chip:
         self.auto = detector_model.Detector()
         self.gate = detector_model.Gate()
         self.auto_report = [0] * 8
+        self.rst_sync = [0, 0]      # src/project.v: the two flip-flops the board's rst_n passes through
 
     def read_register(self, a):
         ok = self.sel < N
@@ -446,8 +456,11 @@ class Chip:
             return (getattr(self.cfg[self.sel], name) >> shift) & ((1 << bits) - 1)
         return 0
 
-    def cycle(self, rst_n, ui_in, uio_in):
+    def cycle(self, rst_n_pin, ui_in, uio_in):
         cov = self.cov
+        # The chip sees the board's reset two clocks late (src/project.v, rst_n_sync); only the pad enables use it directly.
+        rst_n = self.rst_sync[1]
+        self.rst_sync = [rst_n_pin, self.rst_sync[0]]
         sck_i, csn_i, mosi_i = ui_in & 1, ui_in >> 1 & 1, ui_in >> 2 & 1
 
         # ---- pins (combinational) ----
@@ -495,7 +508,7 @@ class Chip:
         uo_mid = mid
         if active:
             uo_mid = mid & ~0b1110 | (det.lost << 3 | int(bool(det.known and det.loaded)) << 2 | det.loaded << 1)
-        out = (uo_mid << 2 | irq << 1 | self.miso, uio_out, uio_oe if rst_n else 0)     # no pad driven in reset
+        out = (uo_mid << 2 | irq << 1 | self.miso, uio_out, uio_oe if rst_n_pin else 0)     # no pad driven while the button is held
 
         # ---- host SPI and register bus, values during this cycle ----
         spi_wr, spi_rd, spi_a, spi_d = self.wr, self.rd, self.addr, self.wdata
@@ -537,8 +550,8 @@ class Chip:
             cov.hit("detector result", "nothing loadable")
 
         ok = self.sel < N
-        rdata = self.read_register(a)
-        name = REGISTERS.get(a)
+        rdata = self.read_register(spi_a)
+        name, read_name = REGISTERS.get(a), REGISTERS.get(spi_a)
         if rst_n and wr:
             cov.hit("register write", "unmapped" if not name else name[0] if "w" in name[1] else "read-only")
             if not ok:
@@ -546,12 +559,16 @@ class Chip:
             if a == 0x0D and ok:
                 cov.hit("table write", "refused: engine enabled" if self.cfg[self.sel].ctrl & 1 else "accepted")
         if rst_n and rd:
-            cov.hit("register read", name[0] if name and "r" in name[1] else "unmapped")
+            cov.hit("register read", read_name[0] if read_name and "r" in read_name[1] else "unmapped")
             if not ok:
                 cov.hit("register access, no engine selected", "read")
 
         # ---- engines ----
-        had = [not e.rx.empty for e in self.engines]   # seen by a host read in the next clock
+        had = self.rx_had                             # was there a byte when the host's value was taken?
+        if self.load_pending:
+            had = [not e.rx.empty and not busy for e in self.engines]
+        if move or take:
+            had = [False] + had[1:]
         for i, (c, e) in enumerate(zip(self.cfg, self.engines)):
             mine = ok and self.sel == i
             e.step(rst_n, c, inputs[2 * i], inputs[2 * i + 1],
@@ -559,7 +576,7 @@ class Chip:
                    wdata=self.staging & ((1 << W) - 1),
                    tx_push=(wr and mine and a == 0x12) or (i == 1 and move),
                    tx_byte=move_byte if i == 1 and move else d,
-                   rx_pop=(rd and mine and a == 0x13 and self.rx_had[i]) or (i == 0 and (move or take)),
+                   rx_pop=(rd and mine and spi_a == 0x13 and self.rx_had[i]) or (i == 0 and (move or take)),
                    clear=wr and mine and a == 0x15)
 
         self.rx_had = had
@@ -604,9 +621,10 @@ class Chip:
                 if count == 15 and is_write:
                     self.wdata = byte_in
                     self.wr = 1
+                if count == 15 and not is_write:
+                    self.rd = 1
             if loading:
                 self.out_shift = rdata
-                self.rd = 1
                 self.load_pending = 0
             if fall and count >= 8:
                 self.miso = shift_out >> 7

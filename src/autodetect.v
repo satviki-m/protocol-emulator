@@ -56,19 +56,24 @@ module autodetect (
 
   // ---- inputs: two flip-flops, then the glitch filter: a new level counts once it has lasted 4 clocks ----
   reg [1:0] sync_a, sync_b, sync_s, sync_c;
-  reg [1:0] held_a, held_b;                    // for how long the input has differed from the level believed
+  reg [5:0] held_a, held_b;                    // for how long the input has differed from the level believed
+  // After an attempt that ends in "unknown" the next one asks for 64 clocks instead of 4, then 4 again, and so on:
+  // spikes too long for the short filter do not get through the long one, and fast signals only through the short one.
+  reg       slow;
+  wire      full_a = slow ? held_a == 6'd63 : held_a >= 6'd3;
+  wire      full_b = slow ? held_b == 6'd63 : held_b >= 6'd3;
   reg       a, b;
   always @(posedge clk) begin
     sync_a <= {sync_a[0], pin_a};
     sync_b <= {sync_b[0], pin_b};
     sync_s <= {sync_s[0], pin_start};
     sync_c <= {sync_c[0], pin_calibrate};
-    held_a <= (sync_a[1] == a) ? 2'd0 : held_a + 2'd1;
-    held_b <= (sync_b[1] == b) ? 2'd0 : held_b + 2'd1;
-    if (sync_a[1] != a && held_a == 2'd3) a <= sync_a[1];
-    if (sync_b[1] != b && held_b == 2'd3) b <= sync_b[1];
+    held_a <= (sync_a[1] == a || full_a) ? 6'd0 : held_a + 6'd1;
+    held_b <= (sync_b[1] == b || full_b) ? 6'd0 : held_b + 6'd1;
+    if (sync_a[1] != a && full_a) a <= sync_a[1];
+    if (sync_b[1] != b && full_b) b <= sync_b[1];
     if (!rst_n) begin
-      a <= 1'b1;  b <= 1'b1;  held_a <= 2'd0;  held_b <= 2'd0;
+      a <= 1'b1;  b <= 1'b1;  held_a <= 6'd0;  held_b <= 6'd0;
     end
   end
 
@@ -82,6 +87,7 @@ module autodetect (
   wire      nine_bits, on_grid, low_le9, can_shape, line_coded;
   wire [19:0] clock_half;
   wire [2:0]  lead;
+  wire        short_low;
 
   wire      line_idle, watch_start, judge;
   wire [1:0] kind;
@@ -95,14 +101,16 @@ module autodetect (
       .data_changes_high(changes_high), .data_changes_low(changes_low), .data_falling(data_falling),
       .data_edges_ge4(data_ge4), .nine_bits(nine_bits), .clock_half(clock_half), .unit(unit),
       .frame_length(found_length), .on_grid(on_grid), .low_le9(low_le9), .can_shape(can_shape),
-      .line_coded(line_coded), .lead(lead));
+      .line_coded(line_coded), .lead(lead), .short_low(short_low));
+  // a 1-Wire presence counts only on a signal that also has very short lows
+  wire [2:0] lead_ok = {lead[2] && short_low, lead[1:0]};
 
   // ---- the feature word ----
   reg uart_rate, can_rate;
   wire idle_clock = clock_is_b ? idle_b : idle_a;
   wire [15:0] found = clocked ?
-      {nine_bits, 4'd0, lead, 3'd0, changes_low, changes_high, idle_clock, 1'b0, 1'b1} :
-      {1'b0, line_coded, can_shape, uart_rate, can_rate, lead, (found_length == 4'd10), low_le9, on_grid,
+      {nine_bits, 4'd0, lead_ok, 3'd0, changes_low, changes_high, idle_clock, 1'b0, 1'b1} :
+      {1'b0, line_coded, can_shape, uart_rate, can_rate, lead_ok, (found_length == 4'd10), low_le9, on_grid,
        3'd0, line_idle, 1'b0};
 
   wire [19:0] rate_lowest, rate_highest;
@@ -157,10 +165,11 @@ module autodetect (
 
   // patches to the ROM word, as sw/model/autodetect.py does: swap a pair of condition codes, set the data-bit count
   localparam AB = 5, AW = 4 + AB;
-  function [3:0] swapped(input [3:0] c, input fall, input inv);
-    if (fall && (c == 4'd11 || c == 4'd12))     swapped = c ^ 4'b0111;       // in2_low <-> in2_high
-    else if (inv && (c == 4'd7 || c == 4'd8))   swapped = c ^ 4'b1111;       // in_low <-> in_high
-    else                                        swapped = c;
+  // `hi` is the condition's bit 4 (kept in the default arc's spare bits): codes 16..31 are never swapped
+  function [3:0] swapped(input [3:0] c, input hi, input fall, input inv);
+    if (!hi && fall && (c == 4'd11 || c == 4'd12))     swapped = c ^ 4'b0111;       // in2_low <-> in2_high
+    else if (!hi && inv && (c == 4'd7 || c == 4'd8))   swapped = c ^ 4'b1111;       // in_low <-> in_high
+    else                                               swapped = c;
   endfunction
   wire swap_in2 = !which && falling;
   wire swap_in  = !which && inverted;
@@ -168,8 +177,8 @@ module autodetect (
   reg [55:0] word;
   always @* begin
     word = rom_word;
-    word[0*AW+AB +: 4] = swapped(rom_word[0*AW+AB +: 4], swap_in2, swap_in);
-    word[1*AW+AB +: 4] = swapped(rom_word[1*AW+AB +: 4], swap_in2, swap_in);
+    word[0*AW+AB +: 4] = swapped(rom_word[0*AW+AB +: 4], rom_word[2*AW+AB],     swap_in2, swap_in);
+    word[1*AW+AB +: 4] = swapped(rom_word[1*AW+AB +: 4], rom_word[2*AW+AB + 1], swap_in2, swap_in);
     if (set_bits) word[3*AW+17 +: 4] = data_bits;
   end
 
@@ -217,7 +226,11 @@ module autodetect (
             bus_addr  = (byte_no == 3'd6) ? 7'h16 : 7'h07 + {4'd0, byte_no};
             bus_wdata = word[{byte_no, 3'b000} +: 8];
           end
-        L_SETUP: begin bus_addr = setup_addr; bus_wdata = setup_data; end
+        L_SETUP: begin
+          bus_addr = setup_addr; bus_wdata = setup_data;
+          // engine 1 only sends serial: its stuffing and CRC registers are left as they are
+          if (which && step >= 5'd7 && step <= 5'd15) bus_wr = 1'b0;
+        end
         default:                                                                       // start the transmitter
           if (step != 0) begin bus_addr = 7'h03; bus_wdata = 8'd1; end
       endcase
@@ -272,11 +285,11 @@ module autodetect (
   always @(posedge clk) begin
     if (!rst_n) begin
       state <= S_BOOT; step <= 0; known <= 1'b0; lost <= 1'b0; entry <= 0; features <= 0; prog <= P_NONE;
-      frame_length <= 0;
+      frame_length <= 0;  slow <= 1'b0;
     end else if (host_stop) begin
       state <= S_OFF;
     end else if (host_start) begin
-      state <= S_CLEAR; known <= 1'b0; lost <= 1'b0; prog <= P_NONE;
+      state <= S_CLEAR; known <= 1'b0; lost <= 1'b0; prog <= P_NONE; slow <= 1'b0;
     end else begin
       case (state)
         S_BOOT: begin                                    // wait for the synchronizers, then look at P4
@@ -310,7 +323,10 @@ module autodetect (
             inverted  <= wanted == P_UART_RX && !line_idle;
             data_is_b <= clocked_prog && !clock_is_b;
             data_bits <= found_length - 4'd2;
-          end else state <= S_CLEAR;                     // unknown, or beyond the receivers: listen again
+          end else begin                                 // unknown, or beyond the receivers: listen again
+            state <= S_CLEAR;
+            slow  <= !slow;
+          end
         end
         S_LOAD: begin
           step <= step + 5'd1;

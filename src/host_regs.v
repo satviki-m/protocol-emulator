@@ -21,6 +21,8 @@
 //  0x22 PULSE_LONG  RW      input pulses of at least this many ticks count as long (reset 255)
 //  0x23 PULSE_TIMEOUT RW    `timeout` holds after this many ticks without an input edge (reset 255)
 //  0x24 MODE        RW      bit0 receive pulse widths: recv_* and `sample` take "was the last pulse long?"
+//  0x25 MATCH       RW      condition `rx_match` holds when the received byte equals MATCH in the bits set in MASK (reset 0x00)
+//  0x26 MASK        RW      ... (reset 0xFF: all 8 bits compared)
 //  0x28 AUTO        RW      protocol detector. Write bit0: 1 start, 0 stop. Read: bit0 on, 1 loaded, 2 known,
 //                           3 bytes lost, 4 transmit gate open
 //  0x29 AUTO_ENTRY  R       signature that matched; 0x2A/0x2B features, 0x2C..0x2E bit time in clocks, 0x2F frame length
@@ -38,7 +40,8 @@ module host_regs #(
     input  wire         clk,
     input  wire         rst_n,
     // bus from the SPI slave
-    input  wire [6:0]   addr,
+    input  wire [6:0]   addr,           // of a write
+    input  wire [6:0]   raddr,          // of the host's read: the detector's writes do not disturb it
     input  wire [7:0]   wdata,
     input  wire         wr_pulse,
     input  wire         rd_pulse,
@@ -55,6 +58,7 @@ module host_regs #(
     output wire [N*8-1:0]   pulse_long,
     output wire [N*8-1:0]   pulse_timeout,
     output wire [N-1:0]     pulse_rx,
+    output wire [N*16-1:0]  match_cfg,      // per engine: {mask[7:0], match[7:0]}
     output wire [N*54-1:0]  crc_cfg,        // per engine: {invert, residue[15:0], init[15:0], poly[15:0], width[4:0]}
     output wire [N*3*5-1:0] out_pin,
     output wire [N*10-1:0]  in_pin,         // per engine: input pin 1 (low 5 bits), input pin 2
@@ -79,7 +83,8 @@ module host_regs #(
                    A_PIN_LINE = 7'h0E, A_PIN_SCK = 7'h0F, A_PIN_CS = 7'h10, A_PIN_IN = 7'h11,
                    A_TX = 7'h12, A_RX = 7'h13, A_FIFO_STATUS = 7'h14, A_FIFO_CLEAR = 7'h15, A_TBL_B6 = 7'h16, A_PIN_IN2 = 7'h17,
                    A_CRC_WIDTH = 7'h18, A_CRC_POLY = 7'h19, A_CRC_INIT = 7'h1B, A_CRC_RESIDUE = 7'h1D, A_CRC_INVERT = 7'h1F, A_STUFF = 7'h20, A_IRQ_LEVEL = 7'h21,
-                   A_PULSE_LONG = 7'h22, A_PULSE_TIMEOUT = 7'h23, A_MODE = 7'h24;
+                   A_PULSE_LONG = 7'h22, A_PULSE_TIMEOUT = 7'h23, A_MODE = 7'h24, A_MATCH = 7'h25, A_MASK = 7'h26,
+                   A_AUTO = 7'h28, A_AUTO_ENTRY = 7'h29, A_AUTO_FEAT = 7'h2A, A_AUTO_UNIT = 7'h2C, A_AUTO_FRAME = 7'h2F;
 
   reg [4:0]  ctrl      [0:N-1];
   reg [15:0] per       [0:N-1];
@@ -94,6 +99,8 @@ module host_regs #(
   reg [7:0]  long_at   [0:N-1];
   reg [7:0]  idle_at   [0:N-1];
   reg        mode      [0:N-1];
+  reg [7:0]  match_v   [0:N-1];
+  reg [7:0]  mask_v    [0:N-1];
   reg [7:0]  sel;
   reg [AB-1:0] tbl_state;
   reg [55:0] staging;
@@ -113,6 +120,7 @@ module host_regs #(
         ctrl[i] <= 5'd0;  per[i] <= 16'd1;
         irq_at[i] <= 4'd1;                                // interrupt as soon as one byte waits
         long_at[i] <= 8'hFF;  idle_at[i] <= 8'hFF;  mode[i] <= 1'b0;
+        match_v[i] <= 8'h00;  mask_v[i] <= 8'hFF;          // rx_match: rx == 0x00
         stuff[i] <= (i % 2 == 0) ? 5'h05 : 5'h16;     // CAN: limit 5, either value; USB: limit 6, ones only
         // CRC at reset: even engines CAN-15, odd engines USB-5 (so the shipped programs work without any setup)
         crc[i] <= (i % 2 == 0) ? {1'b0, 16'h0000, 16'h0000, 16'h4599, 5'd15}
@@ -146,6 +154,8 @@ module host_regs #(
         A_PULSE_LONG:    long_at[s]     <= wdata;
         A_PULSE_TIMEOUT: idle_at[s]     <= wdata;
         A_MODE:          mode[s]        <= wdata[0];
+        A_MATCH:         match_v[s]     <= wdata;
+        A_MASK:          mask_v[s]      <= wdata;
         A_CRC_WIDTH:     crc[s][4:0]    <= wdata[4:0];
         A_CRC_POLY:      crc[s][12:5]   <= wdata;
         A_CRC_POLY + 1:  crc[s][20:13]  <= wdata;
@@ -175,6 +185,7 @@ module host_regs #(
       assign pulse_long[e*8 +: 8] = long_at[e];
       assign pulse_timeout[e*8 +: 8] = idle_at[e];
       assign pulse_rx[e] = mode[e];
+      assign match_cfg[e*16 +: 16] = {mask_v[e], match_v[e]};
       assign irq_level[e*4 +: 4] = irq_at[e];
       assign out_pin[(e*3+0)*5 +: 5] = pin_line[e];
       assign out_pin[(e*3+1)*5 +: 5] = pin_sck[e];
@@ -183,7 +194,7 @@ module host_regs #(
       assign in_pin[e*10+5 +: 5]     = pin_in2[e];
       assign tbl_we[e]     = wr_pulse && mine && (addr == A_TBL_COMMIT) && !ctrl[e][0];   // only while disabled
       assign tx_push[e]    = wr_pulse && mine && (addr == A_TX);
-      assign rx_pop[e]     = rd_pulse && mine && (addr == A_RX);
+      assign rx_pop[e]     = rd_pulse && mine && (raddr == A_RX);
       assign fifo_clear[e] = wr_pulse && mine && (addr == A_FIFO_CLEAR);
     end
   endgenerate
@@ -198,7 +209,7 @@ module host_regs #(
   wire [53:0] sel_crc = sel_ok ? crc[s] : 54'd0;
   wire [4:0] sel_flags = sel_ok ? fifo_flags[s*5 +: 5] : 5'b00101;
   always @* begin
-    case (addr)
+    case (raddr)
       A_ID:         rdata = 8'h5E;
       A_STATUS:     rdata = {{(8-N){1'b0}}, busy};
       A_SEL:        rdata = sel;
@@ -223,6 +234,8 @@ module host_regs #(
       A_PULSE_LONG:    rdata = sel_ok ? long_at[s] : 8'd0;
       A_PULSE_TIMEOUT: rdata = sel_ok ? idle_at[s] : 8'd0;
       A_MODE:          rdata = {7'd0, sel_ok ? mode[s] : 1'b0};
+      A_MATCH:         rdata = sel_ok ? match_v[s] : 8'd0;
+      A_MASK:          rdata = sel_ok ? mask_v[s] : 8'd0;
       A_CRC_WIDTH:     rdata = {3'd0, sel_crc[4:0]};
       A_CRC_POLY:      rdata = sel_crc[12:5];
       A_CRC_POLY + 1:  rdata = sel_crc[20:13];
@@ -231,14 +244,14 @@ module host_regs #(
       A_CRC_RESIDUE:   rdata = sel_crc[44:37];
       A_CRC_RESIDUE + 1: rdata = sel_crc[52:45];
       A_CRC_INVERT:    rdata = {7'd0, sel_crc[53]};
-      7'h28: rdata = {3'd0, auto_report[4:0]};
-      7'h29: rdata = {4'd0, auto_report[8:5]};
-      7'h2A: rdata = auto_report[16:9];
-      7'h2B: rdata = auto_report[24:17];
-      7'h2C: rdata = auto_report[32:25];
-      7'h2D: rdata = auto_report[40:33];
-      7'h2E: rdata = {4'd0, auto_report[44:41]};
-      7'h2F: rdata = {4'd0, auto_report[48:45]};
+      A_AUTO:             rdata = {3'd0, auto_report[4:0]};
+      A_AUTO_ENTRY:       rdata = {4'd0, auto_report[8:5]};
+      A_AUTO_FEAT:        rdata = auto_report[16:9];
+      A_AUTO_FEAT + 7'd1: rdata = auto_report[24:17];
+      A_AUTO_UNIT:        rdata = auto_report[32:25];
+      A_AUTO_UNIT + 7'd1: rdata = auto_report[40:33];
+      A_AUTO_UNIT + 7'd2: rdata = {4'd0, auto_report[44:41]};
+      A_AUTO_FRAME:       rdata = {4'd0, auto_report[48:45]};
       A_RX:         rdata = sel_flags[2] ? 8'd0 : sel_rx;      // flags[2] = rx empty
       A_FIFO_STATUS: rdata = {3'd0, sel_flags};
       default:      rdata = 8'd0;
