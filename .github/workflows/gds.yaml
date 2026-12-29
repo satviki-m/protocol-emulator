@@ -52,6 +52,12 @@ jobs:
         with:
           pdk: ihp-sg13cmos5l # or ihp-sg13g2
 
+      # the slowest paths, so that a timing failure can be traced from the log alone
+      - name: Slowest paths
+        if: always()
+        run: |
+          find runs -path '*stapostpnr*nom_slow*' -name 'max.rpt' -exec head -n 400 {} \;
+
   precheck:
     needs: gds
     runs-on: ubuntu-26.04

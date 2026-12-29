@@ -20,20 +20,31 @@ module crc_serial (
     input  wire [4:0]  width,     // 1..16
     input  wire [15:0] poly,
     input  wire [15:0] init,
-    output reg  [15:0] crc
+    output reg  [15:0] crc,
+    output wire [15:0] crc_next   // what `crc` holds after this clock
 );
-  wire [15:0] mask    = 16'hFFFF >> (5'd16 - width);        // the low `width` bits
-  wire [3:0]  msb     = width[3:0] - 4'd1;                   // width 16 wraps to bit 15
-  wire        top     = crc[msb];
+  wire [15:0] mask_now = 16'hFFFF >> (5'd16 - width);       // the low `width` bits
+  wire [3:0]  msb      = width[3:0] - 4'd1;                  // width 16 wraps to bit 15
+  // What shifting needs from `width`, kept in flip-flops: decoding it in front of the feedback was too long a path for one
+  // clock (60 MHz). The width is a setting that does not change during a frame.
+  reg  [15:0] mask, top_bit;
+  always @(posedge clk) begin
+    mask    <= mask_now;
+    top_bit <= 16'h0001 << msb;
+  end
+  wire        top     = |(crc & top_bit);
   wire        feedback = top ^ bit_in;
   wire [15:0] shifted = {crc[14:0], 1'b0} & mask;
 
-  always @(posedge clk) begin
-    if (!rst_n || restart)
-      crc <= init & mask;
-    else if (drain)
-      crc <= shifted;
-    else if (step)
-      crc <= shifted ^ (feedback ? (poly & mask) : 16'd0);
-  end
+  assign crc_next = (!rst_n || restart) ? init & mask_now :
+                    drain               ? shifted :
+                    step                ? shifted ^ (feedback ? (poly & mask) : 16'd0) : crc;
+
+  always @(posedge clk) crc <= crc_next;
+`ifdef FORMAL
+  reg       f_past = 1'b0;
+  reg [4:0] f_width;
+  always @(posedge clk) begin f_past <= 1'b1; f_width <= width; end
+  always @(posedge clk) if (f_past && width == f_width) assert (mask == mask_now && top_bit == 16'h0001 << msb);
+`endif
 endmodule

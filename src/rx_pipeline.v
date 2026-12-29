@@ -46,11 +46,23 @@ module rx_pipeline (
   assign stuff_error = error;
 
   // 3. CRC over every valid bit
-  wire [15:0] crc;
+  wire [15:0] crc, crc_next;
   crc_serial crc_unit (
       .clk(clk), .rst_n(rst_n), .restart(restart), .drain(1'b0),
       .step(data_valid && crc_en), .bit_in(data_bit),
-      .width(crc_width), .poly(crc_poly), .init(crc_init), .crc(crc));
+      .width(crc_width), .poly(crc_poly), .init(crc_init), .crc(crc), .crc_next(crc_next));
   assign state_o = {crc, run, last, nrzi_prev};
-  assign crc_ok = (crc == (crc_residue & (16'hFFFF >> (5'd16 - crc_width))));
+  // Registered, from the value the CRC is about to take: decoding the width and comparing 16 bits in front of the
+  // engine's next-state logic was too long a path for one clock (60 MHz). It follows the CRC register exactly; only a
+  // change of the settings themselves shows a clock later.
+  wire [15:0] good = crc_residue & (16'hFFFF >> (5'd16 - crc_width));
+  reg         ok;
+  always @(posedge clk) ok <= crc_next == good;
+  assign crc_ok = ok;
+`ifdef FORMAL
+  reg        f_past = 1'b0;
+  reg [15:0] f_good;
+  always @(posedge clk) begin f_past <= 1'b1; f_good <= good; end
+  always @(posedge clk) if (f_past && good == f_good) assert (ok == (crc == good));
+`endif
 endmodule
