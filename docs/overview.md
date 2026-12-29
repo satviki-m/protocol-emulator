@@ -17,8 +17,8 @@ flowchart LR
         direction TB
         table[State table<br/>32 words] --> sm[State machine<br/>timers, counters,<br/>shift registers]
         tick[Tick generator] --> sm
-        txf[Send FIFO<br/>8 bytes] --> sm
-        sm --> rxf[Receive FIFO<br/>8 bytes]
+        txf[Send queue<br/>2048 or 8 bytes] --> sm
+        sm --> rxf[Receive queue<br/>16 bytes]
         sm <--> blocks[Stream blocks<br/>bit stuffing, NRZI, CRC]
     end
 
@@ -42,7 +42,8 @@ receive a bit through the stream blocks), and which state comes next on which co
 |---|---|
 | Engines | 2, each with 3 outputs and 2 inputs on any pins |
 | Helpers in hardware | bit stuffing, NRZI, CRC of 1 to 16 bits, receive resynchronisation, arbitration and open drain |
-| Programs | 48 in `programs/`, many covering only part of their protocol ([programs.md](programs.md)) |
+| Queues | 2048 bytes to send in engine 0 (an SRAM block), 8 in engine 1; 16 received bytes in each |
+| Programs | 56 in `programs/`, many covering only part of their protocol ([programs.md](programs.md)) |
 | Detector | recognizes UART, SPI, I2C and CAN timing, or infers a simple receiver; only listens unless four safeguards hold |
 | Host software | compiler, upload image builder, MicroPython library, a local web page |
 
@@ -50,7 +51,7 @@ receive a bit through the stream blocks), and which state comes next on which co
 
 * **For any table**, including ones not written yet, the engine is proved equal to a second description of it
   (k-induction).
-* **34 of the 48 programs** have proofs about their wire behaviour, two of them because their tables are identical to the
+* **42 of the 56 programs** have proofs about their wire behaviour, two of them because their tables are identical to the
   UART ones; one more has a bounded check.
 * The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved.
 * The detector's **transmit gate is proved**: the chip cannot drive the observed bus without every safeguard. Its controller and

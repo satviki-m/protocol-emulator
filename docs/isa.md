@@ -10,7 +10,7 @@ and this page differ, they are right.
 |------|------|
 | state table | 32 words of 51 bits |
 | counters `c0`, `c1` | 4 bits each |
-| transmit and receive shift registers | 8 bits each, with an 8-byte FIFO to and from the host |
+| transmit and receive shift registers | 8 bits each. Queue from the host: 2048 bytes in engine 0, 8 in engine 1. Queue to the host: 16 bytes |
 | outputs `line`, `sck`, `cs` | each on a pin of its own choice |
 | inputs | two, each on a pin of its own choice |
 | tick | one every `period` chip clocks (0 or 1: every clock) |
@@ -46,7 +46,14 @@ compiler rejects a missing target or an unreachable state.
 | `c0--`, `c0++`, `c1--`, `c1++` | count |
 | `c1 = rx`, `c1 = sh` | load the low 4 bits of the received byte, or of the byte to send: variable lengths |
 
-and at most **one** data action per state:
+| `keep` | mark the byte that this state's `pull` takes |
+| `rewind` | go back to the marked byte: the queue gives it and all bytes after it again |
+
+`keep` and `rewind` cannot be in a state that also changes `c1`. After `rewind`, leave 3 clocks before the next `pull`. A
+byte stays in the queue until a later `keep`, or until the engine is in state 0, where nothing is kept. Only engine 0 can go
+back; in engine 1 `rewind` empties the send queue instead.
+
+And at most **one** data action per state:
 
 | Data action | Effect |
 |-------------|--------|
@@ -121,7 +128,7 @@ Least significant bit first:
 | 35 to 38 | data action |
 | 39 to 43 | dwell |
 | 44 to 47 | value to load |
-| 48 to 50 | `c1`: none, load, down, up, `rx`, `sh` |
+| 48 to 50 | `c1`: none, load, down, up, `rx`, `sh`; 6 is `rewind`, 7 is `keep` |
 
 ## Loading
 

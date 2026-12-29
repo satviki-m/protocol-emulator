@@ -15,7 +15,8 @@ SPI, so the chip can run protocols it was not designed for.
 There are two identical engines. Each one has:
 
 - a state machine of up to 32 states, with timed states, conditional transitions and two 4-bit counters;
-- 8-bit transmit and receive shift registers with 8-byte FIFOs to and from the host;
+- 8-bit transmit and receive shift registers with queues to and from the host: 16 received bytes, and 2048 bytes to send
+  in engine 0 (an SRAM block) or 8 in engine 1;
 - optional line-coding blocks: bit stuffing, NRZI, a CRC of 1 to 16 bits, and receive resynchronisation;
 - three output signals (`line`, `sck`, `cs_n`) and two inputs, each assigned to any protocol pin by a pin matrix,
   with open drain on the bidirectional pins.

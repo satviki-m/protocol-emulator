@@ -10,9 +10,10 @@ older claim table is in [history.md, section 9.4](history.md#94-what-is-proved-a
 | **tested** | simulation with chosen or random stimulus |
 | **not checked** | nothing in the repository checks it |
 
-Updated for `main` at `324dae7` (the same files as `479c304`), where the CI proof, test and layout jobs ran.
+Updated for the version with the 2048-byte send queue. The layout results (section 5) and code coverage are still those of
+commit `479c304`, before it.
 
-**Short version.** The engine is proved equal to a second description of it for any program table; 34 of the 48 programs
+**Short version.** The engine is proved equal to a second description of it for any program table; 42 of the 56 programs
 have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 13 have
 neither. The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved block by block. Of the protocol detector,
 **the transmit gate, the controller and parts of the measurement are proved**; recognition itself is tested only. Nothing has run on an FPGA board or silicon, or against a real
@@ -37,7 +38,7 @@ The table is an unconstrained constant, so these cover programs nobody has writt
 
 | Job | Claim | Kind | Assumptions | Shown not to be empty by |
 |-----|-------|------|-------------|--------------------------|
-| `engine` | `engine_slice` matches a golden model: state, dwell, counters, pins, shift registers, both pipelines, host handshakes, pulse-width timer | **proved**, depth 4, at 4 and 32 states (the chip has 32) | reset first; CRC width 1 to 16 | cover trace (4 states); five broken engines rejected |
+| `engine` | `engine_slice` matches a golden model: state, dwell, counters, pins, shift registers, both pipelines, host handshakes, pulse-width timer | **proved**, depth 4, at 4 and 32 states (the chip has 32) | reset first; CRC width 1 to 16 | cover trace (4 states); 17 broken engines rejected |
 | `rx_engine` | received byte, stuff error, CRC, bytes pushed and bit count match a reference receiver written from the protocol rules | **proved**, depth 4, 4 states | reset first; CRC width 1 to 16 | cover trace |
 | `blocks` stuffing, destuffing, NRZI | no run over the limit on the wire; round trip returns the data; violations flagged | **proved**, depth 4 to 6, CAN and USB limits | reset first | no cover or mutant |
 | `blocks` whole frame | a frame through both pipelines comes back with the same data and a good CRC | **bounded**: all data, 11 bits (USB) and 12 bits (CAN) only | zero-delay link | no cover or mutant |
@@ -52,6 +53,7 @@ Not covered by `engine`: table memory, tick generator, input synchronizers. The 
 | `host`: pin matrix | routes as its header says, for every assignment | **proved** (combinational) | | 2 broken copies |
 | `host`, `byte_fifo`: FIFO | level, empty, full, oldest byte, sticky overflow, after any history | **proved** | | cover with wrapped pointers; broken copies |
 | `byte_fifo` with `deep` | order of the data | **bounded**, 20 cycles; not in CI | | |
+| `sram_fifo` | the 2048-byte send queue delivers every byte once and in order, never overflows, and `rewind` gives the marked byte and all after it again | **proved** | the SRAM block behaves as its simulation model (one access a clock) | cover; 12 broken copies |
 | `tx_gate` | the detector's two bus pads never drive high, and pull only when a signature matched, frames are confirmed, the enable pin is high and was low since reset, and the bus has been quiet; transparent with the detector off | **proved** | the block alone: its inputs are free, so not what the detector reports on them | cover; 6 broken copies |
 | `autodetect` | the detector's controller: off unless asked; a host stop holds; writes only the registers it needs, only to a stopped engine, never open drain; pads pulled only for a matched I2C, CAN or UART signature; bytes move safely | **proved** | the measurement is left free; that the states after a program load are reachable is not checked | 2 broken copies |
 | `detect_measure` | a bit time is at least 4 clocks and its counter stays below it; sampling is in mid-bit; frame length 0 or 7 to 12, and none under 12 good frames; transmit confirmation only after 31; no verdict on under 8 changes | **proved** | inputs as the glitch filter leaves them, controller sequence assumed | 4 broken copies |
@@ -72,7 +74,7 @@ other property, so a wrong one makes the job fail.
 | `spi_peripheral_mode0` | both directions against a mode 0 controller | proved, depth 4 | each SCK level lasts 4 ticks or more; a reply is queued 8 ticks ahead; whole bytes only (no chip select) | yes | 4 |
 | `i2c_master_write1` | start, data, ACK or NACK, stop | proved, depth 8 | the target pulls SDA only in the ACK slot; no clock stretching | yes | one, in the workflow |
 | `i2c_master_arb` | the same, plus releasing the bus on lost arbitration | proved, depth 8 | another master acts only inside the address, data and ACK window | yes | none |
-| `can_frame_tx` | every bit from start of frame to the last CRC bit, stuff bits, arbitration, result byte | proved, depth 4 | reset first | a whole frame | 2 |
+| `can_frame_tx` | every bit from start of frame to the last CRC bit, stuff bits, arbitration, result byte; starts only after 11 recessive bits; goes back to the first byte after a lost arbitration | proved, depth 4 | reset first | a whole frame | 4 |
 | `can_frame_rx_var` | after which data bit each byte is delivered, any waveform and length, remote frames and DLC 9 to 15 included | proved, depth 4 | reset first | a whole frame | 3 |
 | `usb_ls_token_rx`, `_eop` | after which data bit each byte is delivered, its contents, CRC-5 and stuff status | proved, depth 4 | reset first | yes | 2 and 3 |
 | `ws2812_tx`, `sk6812_tx` | the line, for every byte sequence, host timing and tick pattern: high, data and low phases of a bit, MSB first, otherwise low | proved, depth 4 | reset first | yes | 3 each |
@@ -91,6 +93,10 @@ other property, so a wrong one makes the job fail.
 | `i2s_rx` | bit clock, word select, the bytes read, for any tick pattern and data | proved | reset first | yes | 3 |
 | `midi_tx`, `midi_rx` | the compiled tables are identical to `uart_tx` and `uart_rx`, so those proofs apply | comparison | those of the UART proofs | as UART | as UART |
 | `i2c_master` | every command against the I2C pin rules, including ACK, NACK, clock stretching and minimum clock times, for any behaviour of the bus | proved, depth 4 | reset first | yes | 5 |
+| `uart_tx_parity`, `uart_tx_2stop` | the line is the frame with its parity bit, or with two stop bits, for every byte sequence, host timing and tick pattern | proved, depth 4 | reset first | yes | 7 together |
+| `uart_rx_parity` | delivered exactly when the parity and the stop bit are right, even and odd; any waveform | proved, depth 4 | reset first | yes | 4 |
+| `spi_master_long_mode0` to `3` | chip select, clock edges, bits out and bytes in, for messages of any length | proved, depth 4 | the FIFO holds its byte | yes | 5 each |
+| `ps2_tx` | both lines at every tick, every bit, the acknowledge | proved, depth 4 | the device holds each clock level for 8 ticks (16 us) or more | yes | 5 |
 | `usb_ls_token_tx` | line levels equal `sw/model/usb_token.py` | **bounded**: six tokens, every cycle a tick | the host offers the four bytes in order | n/a | 1 |
 
 The receive proofs say what is delivered for whatever arrives. They do **not** say the sample points sit inside each bit
@@ -98,7 +104,7 @@ of a real waveform; that is tested only.
 
 ## 4. Simulation
 
-**Directed tests** (`test/test.py`, 56 tests, and `test/test_detect.py`, 2, in CI): each protocol against a Python model
+**Directed tests** (`test/test.py`, 64 tests, and `test/test_detect.py`, 2, in CI): each protocol against a Python model
 of the other side, the host interface, FIFO overflow flag from reset, interrupt level, two engines watching each other,
 clock skew for USB, error frames. The two detector tests go through the chip's pins only: a UART and a made-up protocol
 are found, reported on `P5`, and `P12` is pulled only when the safeguards hold. They are skipped on the gate netlist. No
@@ -109,9 +115,9 @@ cycle-accurate Python model (`test/chip_model.py`), every output pin on every cl
 and SPI host traffic, and each shipped program. It prints a functional coverage report. `test/mutate_random.py` breaks
 single lines of the RTL and expects the random test to notice each. The model was written from the RTL, so this finds
 disagreement between two descriptions, not a wrong intention. The model includes the pulse timer, the protocol detector
-and its transmit gate (`test/detector_model.py`, written to follow the RTL clock by clock). On the
-hardware of `479c304` with all 48 programs: **95 of 95 sessions** (6.7 million clocks) agree and all 266 functional
-coverage bins are hit; 16 of 16 planted bugs are caught. The detector's part is a comparison with a second description of
+and its transmit gate (`test/detector_model.py`, written to follow the RTL clock by clock). With
+all 56 programs: **104 of 104 sessions** (7.3 million clocks) agree and all 266 functional coverage bins are hit; 19 of 19
+planted bugs are caught. The detector's part is a comparison with a second description of
 the same RTL, not with the Python model of section 4a.
 
 **Coverage** (Verilator, `coverage.yaml`, commit `479c304`, directed and random cocotb tests): **97.6 % of lines** (525 of
@@ -121,7 +127,9 @@ all lines and branches covered; what is missing is in the detector (`detect_meas
 **New program tests.** Besides the plain exchange they check the rules of the bus: `test_spi_master_modes` the set-up and
 hold time at every sampling edge; `test_i2c_fast_mode` every fast-mode time limit at 390 kHz; `test_usb_host_transactions`
 the turnaround times, the published CRC5 and CRC16, and that a NAK, a damaged packet and silence are **not** acknowledged;
-`test_ethernet_tx` every half bit, the preamble, the end-of-frame pulse and the CRC-32 of whole frames.
+`test_ethernet_tx` every half bit, the preamble, the end-of-frame pulse and the CRC-32 of whole frames, up to 1500 data
+bytes; `test_can_tx_retries_after_arbitration` that a frame that lost the bus is sent again, unchanged, with no help from
+the host.
 
 **Host software** (`sw/tests/`, in CI): compiler and upload images, the MicroPython library and web page against a fake
 chip. Never on a board. `test_bringup.py` runs the demos of [bringup.md](bringup.md) on the whole-chip model; it is skipped
@@ -171,7 +179,10 @@ answers into "unknown". None of this says how a real wire behaves.
 | the same run | 1.27 ns of slack at the slow corner (about 65 MHz); 49 % of the 8x4 core, 39,899 cells without fill |
 
 Earlier runs missed 60 MHz at the slow corner (53.7 to 56.0 MHz); the fixes moved decisions into flip-flops and are
-covered by the proofs and the random test.  No netlist equivalence
+covered by the proofs and the random test. The first layout with the SRAM block routed without violations but stopped at
+the IR drop report, which takes the gap between two supply pins in the block's outline for metal, and missed 60 MHz by 0.56 ns
+at the slow corner. That report is now off (LVS still compares the power connections) and slow signal edges are limited.
+No netlist equivalence
 check of the whole chip beyond the gate-level test. No silicon, pad speed or jitter data.
 
 ## 6. Known defects and gaps
@@ -182,6 +193,8 @@ check of the whole chip beyond the gate-level test. No silicon, pad speed or jit
   one bit late.
   `board.py` uses 1 MHz.
 * The byte FIFO's `full` flag was wrong after its pointers wrapped, so bytes were overwritten. **Fixed**, and proved.
+* The CAN proof found that a frame could start in the very clock in which a dominant pulse of more than 11 bits ended.
+  **Fixed** with one more state.
 
 **Holes in the proofs**
 
@@ -200,7 +213,7 @@ check of the whole chip beyond the gate-level test. No silicon, pad speed or jit
   tested. Nor whether the gate's inputs mean what their names say.
 * Table memory, tick generator, input synchronizers, `engine_block` and the top level as formal properties.
 * Two engines together: pins shared, one reading the other.
-* 13 of the 48 programs have no formal result at all (`usb_ls_host` and `eth_10base_t_tx` among them), and one has only the bounded check.
+* 13 of the 56 programs have no formal result at all (`usb_ls_host` and `eth_10base_t_tx` among them), and one has only the bounded check.
 * `explore/` holds checks of design variants. CI runs none of them, and they are not claims about `src/`.
 
 **Limits of the method**

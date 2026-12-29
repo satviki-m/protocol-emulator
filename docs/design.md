@@ -2,7 +2,7 @@
 
 One document for what the chip does, how it is built, how it was checked and how it meets the
 [competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) requirements. Details are in the linked
-pages. State of the hardware described: `main` at `324dae7`. **Not yet manufactured.**
+pages. The hardware described has the 2048-byte send queue; the last finished layout (section 7) is of the version before it. **Not yet manufactured.**
 
 Contents: [1 Summary](#1-summary) · [2 Architecture](#2-architecture) · [3 Programming it](#3-programming-it) ·
 [4 Protocols](#4-protocols) · [5 Protocol detector](#5-protocol-detector) · [6 Verification](#6-verification) ·
@@ -23,10 +23,10 @@ safeguards all hold.
 |---|---|
 | Process | IHP 130 nm CMOS5L, Tiny Tapeout, 8x4 tiles |
 | Clock | 60 MHz |
-| Engines | 2, each with 32 states, 3 outputs, 2 inputs, 8-byte FIFOs each way |
+| Engines | 2, each with 32 states, 3 outputs, 2 inputs and a 16-byte receive queue. Send queue: 2048 bytes in engine 0 (SRAM), 8 in engine 1 |
 | Protocol pins | 19 (5 inputs, 6 outputs, 8 bidirectional), plus host SPI and an interrupt |
-| Example programs | 48 |
-| Source | 20 Verilog files, about 2,350 lines |
+| Example programs | 56 |
+| Source | 24 Verilog files, about 2,500 lines |
 
 ## 2. Architecture
 
@@ -38,8 +38,8 @@ flowchart LR
         direction TB
         table[State table<br/>32 words] --> sm[State machine<br/>timers, counters,<br/>shift registers]
         tick[Tick generator] --> sm
-        txf[Send FIFO<br/>8 bytes] --> sm
-        sm --> rxf[Receive FIFO<br/>8 bytes]
+        txf[Send queue<br/>2048 or 8 bytes] --> sm
+        sm --> rxf[Receive queue<br/>16 bytes]
         sm <--> blocks[Stream blocks<br/>stuffing, NRZI, CRC]
     end
 
@@ -59,7 +59,8 @@ flowchart LR
 | Host link | `host_spi_slave.v`, `host_regs.v` | SPI mode 0 slave and the register map |
 | Engine wrapper | `engine_block.v` | one engine with its table, tick, FIFOs and input synchronizers |
 | State machine | `engine_slice.v` | runs the table: dwell, actions, two `on` arcs and an `else` per state |
-| Table, tick, FIFOs | `table_mem.v`, `tick_gen.v`, `byte_fifo.v` | 32 words of 51 bits; 16-bit tick period; 8-byte queues |
+| Table, tick, FIFOs | `table_mem.v`, `tick_gen.v`, `byte_fifo.v` | 32 words of 51 bits; 16-bit tick period; 8 or 16-byte queues |
+| Long send queue | `sram_fifo.v`, `queue_sram.v` | engine 0: 2048 bytes in one SRAM block of the PDK, behind an 8-byte queue; can go back to a marked byte |
 | Send path | `tx_pipeline.v`, `nrzi_encoder.v` | CRC, stuffing and line coding of outgoing bits |
 | Receive path | `rx_pipeline.v`, `nrzi_decoder.v`, `bit_destuffer.v` | line decoding, stuff-bit removal, CRC check |
 | Shared helpers | `crc_serial.v`, `stuff_tracker.v`, `bit_stuffer.v` | CRC of 1 to 16 bits; run counting. `bit_stuffer.v` is used only by proofs |
@@ -75,7 +76,10 @@ Design choices and why:
 * **One engine design, twice**, so two independent channels run at once, or one sends while the other receives.
 * **Timing cuts for 60 MHz** keep behaviour: the detector compares against registered values, and the CRC width, CRC-good
   flag and "stuff bit due" are decided into flip-flops. Changed CRC or stuffing settings take effect one clock later.
-* No SRAM macro: the tables and FIFOs are flip-flops.
+* **One SRAM block** (`RM_IHPSG13_1P_1024x16_c2_bm_bist`, 236.8 x 336.5 um) for engine 0's send queue. The host link is slower
+  than Ethernet's wire, and a MicroPython host slower than USB's, so a whole frame has to be in the chip before it starts. The same queue lets an engine
+  send a frame **again** without the host: the actions `keep` and `rewind`, which CAN uses after a lost arbitration. The
+  tables and the other queues are flip-flops.
 
 ## 3. Programming it
 
@@ -111,14 +115,14 @@ clock must be a sixth of the chip clock or slower. Tables are loaded again after
 
 | Family | Programs | Speed in the presets |
 |--------|----------|----------------------|
-| UART | send, receive; MIDI, DMX512, LIN master | 115200 (MIDI 31250, DMX 250k) |
-| SPI | master and peripheral, modes 0 to 3 | 1 MHz master, peripheral up to 3.75 MHz |
+| UART | send, receive; with even or odd parity; two stop bits; MIDI, DMX512, LIN master | 115200 (MIDI 31250, DMX 250k) |
+| SPI | master (single bytes, or messages of any length under one chip select) and peripheral, modes 0 to 3 | 1 MHz master, peripheral up to 3.75 MHz |
 | I2C | master (write, read, repeated START, stretching), arbitration, write-only target | 100 kHz; master up to 390 kHz and target at 400 kHz within the fast-mode limits |
-| CAN | send, receive 0 to 8 bytes, acknowledge, error frames | 500 kbit/s |
+| CAN | send (waits for a quiet bus, sends again after a lost arbitration), receive 0 to 8 bytes, acknowledge, error frames | 500 kbit/s |
 | USB low speed | host: whole SETUP, OUT and IN transactions with automatic ACK; separate token and packet programs | 1.5 Mbit/s |
-| Ethernet | 10BASE-T transmit: link pulses and frames | 10 Mbit/s |
+| Ethernet | 10BASE-T transmit: link pulses and whole frames, 46 to 1500 data bytes | 10 Mbit/s |
 | Debug | JTAG, SWD host | host choice |
-| Devices | PS/2, 1-Wire, DHT, NEC infrared, servo, 74HC595, 74HC165 | per device |
+| Devices | PS/2 (receive and send), 1-Wire, DHT, NEC infrared, servo, 74HC595, 74HC165 | per device |
 | Lights and audio | WS2812, SK6812, DALI, Manchester receive, I2S in and out | per standard |
 
 Speeds are set by the tick period, so others are possible within the engine's limits. What each program does **not** do:
@@ -150,30 +154,36 @@ Five layers. Full claim tables, assumptions and gaps: [verification.md](verifica
 
 | Layer | What | Result on this hardware |
 |-------|------|-------------------------|
-| Formal proof (SymbiYosys, k-induction) | 36 proof sets in `formal/` | all pass |
-| Non-vacuity | `formal/vacuity.sh`: each program suite must fail for a program that does nothing | 33 of 33 |
-| Random whole-chip simulation | every output pin on every clock against a cycle-accurate Python model, random tables and host traffic | 95 of 95 sessions, 6.7 million clocks, 266 of 266 coverage bins |
-| Mutation testing | `test/mutate_random.py` plants bugs in the RTL; the random test must notice each | 16 of 16 caught |
-| Directed simulation (cocotb) and host tests | protocols against models of the other side; software against a fake chip | 56 protocol tests and 2 detector tests; pass |
-| Gate level | the layout netlist under the cocotb tests (detector tests skipped) | pass |
+| Formal proof (SymbiYosys, k-induction) | 41 proof sets in `formal/` | all pass |
+| Non-vacuity | `formal/vacuity.sh`: each program suite must fail for a program that does nothing | 41 of 41 |
+| Random whole-chip simulation | every output pin on every clock against a cycle-accurate Python model, random tables and host traffic | 104 of 104 sessions, 7.3 million clocks, 266 of 266 coverage bins |
+| Mutation testing | `test/mutate_random.py` plants bugs in the RTL; the random test must notice each | 19 of 19 caught |
+| Directed simulation (cocotb) and host tests | protocols against models of the other side; software against a fake chip | 64 protocol tests and 2 detector tests; pass |
+| Gate level | the layout netlist under the cocotb tests (detector tests skipped) | pass on the last finished layout |
 
 The main formal results:
 
 * **The engine equals a second, simpler description of it for any program table**, including tables nobody has written.
 * The receive path delivers what a reference receiver written from the protocol rules does, for any table (4 states).
 * The host side (SPI slave, registers, FIFOs, pin matrix) is proved block by block.
-* **34 of the 48 programs** have proofs about their wire behaviour (two through an identical table), one more has a
+* **42 of the 56 programs** have proofs about their wire behaviour (two through an identical table), one more has a
   bounded check, 13 have neither.
 * **The transmit gate is proved**: the chip cannot drive the observed bus without every safeguard. The detector's
   controller and parts of its measurement are proved; that it *recognizes* correctly is tested only.
 
-Code coverage, measured with Verilator in CI on this hardware: **97.6 % of lines, 97.9 % of branches, 92.9 % of signal
+* **The long send queue is proved** to deliver every byte once and in order, and to return to the marked byte.
+
+Code coverage, measured with Verilator in CI on the version before the SRAM block: **97.6 % of lines, 97.9 % of branches, 92.9 % of signal
 toggles**. Most of what is missing is in the detector (rare rates and constant bits).
 
 What this does not show: the models, monitors and RTL were written in the same project, largely by AI agents, so their
 agreement is not independent confirmation. Nothing has run on an FPGA board or silicon, or against a real device.
 
 ## 7. Physical results
+
+These are of commit `479c304`, **before** the SRAM block and the longer queues. The first layout of the new version routed
+without violations but stopped at a power report that misreads the SRAM block's outline, and missed 60 MHz by 0.56 ns at
+the slow corner; both are being corrected. The block takes 6.6 % of the core.
 
 | Measure | Result |
 |---------|--------|
@@ -200,7 +210,7 @@ The slowest path is inside engine 1, from the saved branch condition of the curr
 | Open source, public repository | Apache 2.0 | met |
 | RTL, tests | `src/`, `test/`, `formal/`, `sw/tests/` | met |
 | Documentation of architecture and instruction set | this page, [isa.md](isa.md) | met |
-| Assembler or toolchain with example programs | section 3, 48 programs | met |
+| Assembler or toolchain with example programs | section 3, 56 programs | met |
 | Write-up of the verification approach | section 6, [verification.md](verification.md) | met |
 | Description of AI tool use | to be written by the team | **open** |
 | Submit by 18 January 2027, 23:59 AoE | the form link is emailed to people signed up on the competition page | **open** |
@@ -210,9 +220,9 @@ Suggested and stretch goals:
 | Goal | State |
 |------|-------|
 | Low-speed USB | host side: complete transactions, tested against a model device. No device side |
-| 10 Mbit Ethernet | transmit: link pulses and frames, bit-exact. Up to 8 free data bytes a frame, the rest is filler. No receive |
-| JTAG, SWD, PS/2, CAN | programs for all four, with the limits in [programs.md](programs.md) |
-| SPI modes 0 to 3 | all four, both roles, each proved |
+| 10 Mbit Ethernet | transmit: link pulses and whole frames up to 1518 bytes, bit-exact. No receive |
+| JTAG, SWD, PS/2, CAN | programs for all four, PS/2 and CAN in both directions, with the limits in [programs.md](programs.md) |
+| SPI modes 0 to 3 | all four, both roles, each proved; the master also with long messages |
 | I2C 100 and 400 kHz | both; the master's SCL is 99 or 390 kHz |
 | Protocols at the same time; controller and target roles | two engines; SPI and I2C have both roles, I2C target writes only |
 | A unique capability | the on-chip protocol detector with its proved transmit gate |
@@ -226,10 +236,13 @@ hardware. **Not shown:** a protocol chosen after the hardware was frozen.
 
 * 32 states a table (`i2c_master` uses all of them; a whole SWD transfer would need about 49).
 * Three outputs and two inputs per engine; two engines; no complemented output for a differential pair.
-* 8-byte FIFOs, which the host must keep up with.
+* A 16-byte receive queue, and an 8-byte send queue in engine 1, which the host must keep up with. Only engine 0 has the
+  long send queue, so only it can send whole Ethernet frames, queued USB transactions and a CAN frame again.
+* CAN is not a fully compliant node: no error counters, no error-passive or bus-off states, and no error flag raised by
+  itself.
 * A bit needs several 60 MHz clocks: 10 Mbit/s Ethernet, at 6 clocks a bit, is the limit.
-* The host link carries at most about 5 Mbit/s of data. USB packets over 8 bytes and Ethernet frames need a host that
-  writes at 5 and 10 MHz SCK without pauses; the MicroPython library is slower than that.
+* The host link carries at most about 5 Mbit/s of data. Ethernet needs 10 on
+  the wire, and the MicroPython library is slower than USB's 1.5, so those frames are queued in engine 0 first.
 * The detector does not load 1 Mbit/s receivers, does not receive frames of 11 bit times or more, and cannot know bit
   order, inversion or meaning from listening.
 * CAN and USB need a transceiver or other outside circuit.

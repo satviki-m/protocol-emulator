@@ -21,24 +21,27 @@ stop it with Ctrl+C.
 | Program | What it does |
 |---------|--------------|
 | `uart_tx`, `uart_rx` | Send, or receive, serial data (8N1) |
+| `uart_tx_parity`, `uart_rx_parity` | The same with an even or odd parity bit |
+| `uart_tx_2stop` | Send serial data with two stop bits |
 | `spi_master_mode0` to `spi_master_mode3` | SPI master: send a byte and read the answer |
+| `spi_master_long_mode0` to `spi_master_long_mode3` | SPI master: messages of any length, chip select low throughout |
 | `spi_peripheral_mode0` to `spi_peripheral_mode3` | SPI peripheral, without chip select |
 | `i2c_master_write1`, `i2c_master_arb` | I2C master writing one byte; `_arb` backs off if another master wins |
 | `i2c_target` | I2C target (slave): receives the bytes a master writes to its address |
-| `can_frame_tx` | Send a CAN frame |
+| `can_frame_tx` | Send CAN frames: waits for a quiet bus, and on engine 0 sends again after losing it |
 | `can_frame_rx`, `can_frame_rx_var` | Receive CAN frames with one data byte, or with 0 to 8 |
 | `can_frame_rx_ack` | Receive CAN frames with 0 to 8 data bytes and acknowledge the good ones |
 | `can_error_frame` | Watch for CAN error frames, or send one |
 | `usb_ls_token_tx`, `usb_ls_token_tx_eop` | Send a USB low-speed token; `_eop` adds the end of packet |
-| `usb_ls_host` | USB low-speed host: whole transactions |
-| `eth_10base_t_tx` | 10BASE-T Ethernet: link pulses and frames |
+| `usb_ls_host` | USB low-speed host: whole transactions (engine 0) |
+| `eth_10base_t_tx` | 10BASE-T Ethernet: link pulses, and whole frames on engine 0 (`sw/host/ethernet.py` makes the bytes) |
 | `usb_ls_packet_tx` | Send a USB low-speed handshake or data packet |
 | `usb_ls_token_rx`, `usb_ls_token_rx_eop` | Receive USB low-speed tokens; `_eop` waits for the end of packet |
 | `ws2812_tx` | Drive WS2812 (NeoPixel) LEDs |
 | `flag_watch` | Report every time a signal falls |
 | `i2c_master` | I2C master with reads, repeated START and clock stretching |
 | `onewire_master` | 1-Wire master |
-| `ps2_rx` | Receive from a PS/2 keyboard or mouse |
+| `ps2_rx`, `ps2_tx` | Receive from a PS/2 keyboard or mouse; send it a command |
 | `midi_tx`, `midi_rx` | MIDI out and in |
 | `dmx_tx` | Send DMX512 |
 | `dali_tx` | Send DALI |
@@ -70,7 +73,7 @@ chip = board.connect()          # selects the design, starts a 60 MHz clock, res
 engine = chip.engine(0)         # the chip has engines 0 and 1
 engine.load(protoemu.load_image("uart_tx.json"))     # stops the engine, uploads, empties the FIFOs
 engine.start()
-engine.send(b"hello\r\n")       # waits while the 8-byte transmit FIFO is full
+engine.send(b"hello\r\n")       # waits while the send queue is full
 print(engine.status())          # enabled, busy, FIFO flags, rx_overflow
 engine.stop()
 ```
@@ -86,10 +89,12 @@ On another board, make the transport yourself: `protoemu.Chip(protoemu.SPITransp
 
 Things to know:
 
-* **CAN, USB and WS2812 transmit:** `send()` the whole frame *before* `start()`, or the engine runs out of bytes mid-frame.
-  For the next frame, `stop()`, `send()`, `start()`. Before `start()` at most 8 bytes fit.
+* **Queues:** engine 0 holds 2048 bytes to send, engine 1 only 8.
+* **USB, Ethernet and WS2812 transmit:** `send()` the whole frame *before* `start()`, or the engine can run out of bytes
+  mid-frame. For the next frame, `stop()`, `send()`, `start()`. **CAN** frames can be queued on engine 0 at any time; on
+  engine 1 do as for USB.
 * **Receiving:** `engine.read(n, timeout_ms=1000)` returns up to `n` bytes, `engine.read_available()` what is waiting
-  now. The receive FIFO holds 8 bytes and drops the rest: check `status()["rx_overflow"]`.
+  now. The receive queue holds 16 bytes and drops the rest: check `status()["rx_overflow"]`.
 * **Pins:** `P0`..`P4` are `ui_in[3..7]` (inputs), `P5`..`P10` are `uo_out[2..7]` (outputs), `P11`..`P18` are
   `uio[0..7]` (both). Open drain only works on `uio`.
 * What a program expects from the host (byte order, result bytes) is in the comment at the top of the program.

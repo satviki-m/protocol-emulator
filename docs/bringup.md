@@ -181,7 +181,7 @@ and no enumeration. **Do not plug these pins into a computer's USB port.**
 | nothing received | grounds, the pin table above, and that nothing else drives that input |
 | garbled text | baud rate at the other end; the FIFO fix (section 1) |
 | `send timed out` | the engine is not started, or the program is waiting for the bus (missing pull-up) |
-| bytes lost | `engine.status()["rx_overflow"]`: the 8-byte receive FIFO filled; read sooner |
+| bytes lost | `engine.status()["rx_overflow"]`: the 16-byte receive queue filled; read sooner |
 
 ## 6. Never run on hardware
 

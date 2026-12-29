@@ -2,15 +2,17 @@
 
 A chip that is told its protocol after it is made. Entry for the
 [Jane Street protocol-emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/)
-(Tiny Tapeout, IHP 130 nm CMOS5L, 8x4 tiles). **Not yet manufactured.** The design passes layout, precheck and the gate-level
-test and meets 60 MHz at the slow corner ([status](#status)).
+(Tiny Tapeout, IHP 130 nm CMOS5L, 8x4 tiles). **Not yet manufactured.** The last version with a finished
+layout passes precheck and the gate-level test and meets 60 MHz at the slow corner; the current one, with an SRAM block for the
+send queue, is being laid out ([status](#status)).
 
 ## What it is
 
 A protocol is a finite flowchart plus some bit-level plumbing. So the chip has no UART or CAN block. It has:
 
 * **two engines**, each running a **state table** of up to 32 states that a host loads over SPI;
-* **plumbing in hardware** that a table can use: shift registers and FIFOs, bit stuffing, NRZI, a CRC of 1 to 16 bits,
+* **plumbing in hardware** that a table can use: shift registers and byte queues (2048 bytes to send in
+  engine 0, in an SRAM block), bit stuffing, NRZI, a CRC of 1 to 16 bits,
   receive resynchronisation, bus arbitration, open drain and a pulse-width timer;
 * a **pin matrix**: any engine signal on any suitable one of 19 pins;
 * a **protocol detector** that can listen to a wire with no host, work out what it is and set an engine up to receive it.
@@ -48,17 +50,17 @@ The full language, the word layout and the timing rules are in [docs/isa.md](doc
 
 ## Protocols
 
-48 programs are in [`programs/`](programs/). Many cover only part of their protocol: [docs/programs.md](docs/programs.md)
+56 programs are in [`programs/`](programs/). Many cover only part of their protocol: [docs/programs.md](docs/programs.md)
 says what each does not do.
 
 | Family | Programs |
 |--------|----------|
-| Serial | UART, MIDI, DMX512, LIN master |
-| Buses | SPI modes 0 to 3 (both ends), I2C master and target, 1-Wire master, CAN, USB low-speed host |
-| Debug and input | JTAG, SWD host, PS/2 receive |
+| Serial | UART (also with parity or two stop bits), MIDI, DMX512, LIN master |
+| Buses | SPI modes 0 to 3 (both ends; master messages of any length), I2C master and target, 1-Wire master, CAN, USB low-speed host |
+| Debug and input | JTAG, SWD host, PS/2 in both directions |
 | Pulses and light | WS2812, SK6812, servo in and out, NEC infrared, DHT sensors, DALI, Manchester receive |
 | Audio and expansion | I2S in and out, 74HC595 and 74HC165 shift registers |
-| Network | 10BASE-T Ethernet, transmit only |
+| Network | 10BASE-T Ethernet, transmit only, whole frames up to 1518 bytes |
 
 Required by the competition: UART, SPI and I2C. Not covered: SPI with chip select as a peripheral, an I2C target that can
 be read (writes only so far), a USB device, receiving Ethernet.
@@ -83,7 +85,7 @@ Details, assumptions and gaps: [docs/verification.md](docs/verification.md).
 | The engine does what a second, simpler description of it does | **any program table**, including ones nobody has written |
 | The receive path delivers what a reference receiver does | any program table, 4-state engine |
 | The host side works: SPI slave, registers, byte FIFOs, pin matrix | block by block |
-| Programs behave as their protocol requires on the wire, in the parts stated | **34 of the 48** (two because their tables are identical to the UART ones); one more has a bounded check; 13 have neither |
+| Programs behave as their protocol requires on the wire, in the parts stated | **42 of the 56** (two because their tables are identical to the UART ones); one more has a bounded check; 13 have neither |
 | The detector cannot drive the observed bus unless every safeguard holds | the transmit gate |
 | The detector's controller behaves, and its measurements stay in range | not that recognition is correct |
 
@@ -96,18 +98,18 @@ independent confirmation.
 * **Not shown: a protocol chosen after the hardware was frozen.** The hardware was still changing while programs were
   written; the pulse-width timer, for one, was added so that pulse protocols could be received.
 * Limits a new protocol can hit: 32 states (`i2c_master` uses all of them; a whole SWD transfer would need about 49);
-  three outputs and two inputs per engine; two engines; no complemented output for a differential pair; 8-byte FIFOs that
-  the host must keep up with; a bit needs several 60 MHz clocks, and 10 Mbit/s Ethernet, at 6 clocks a bit, is the limit.
+  three outputs and two inputs per engine; two engines; no complemented output for a differential pair; 16-byte receive queues, and an 8-byte
+  send queue in engine 1, that the host must keep up with; a bit needs several 60 MHz clocks, and 10 Mbit/s Ethernet, at 6 clocks a bit, is the limit.
 
 ## Status
 
 | Measure | Result | Read it as |
 |---------|--------|------------|
-| Random whole-chip test against a Python model | 95 of 95 sessions agree, 266 of 266 coverage bins | simulation; the model was written from the RTL, detector included |
+| Random whole-chip test against a Python model | 104 of 104 sessions agree, 266 of 266 coverage bins | simulation; the model was written from the RTL, detector included |
 | Detector, 12,000 synthetic cases | 83.4 % right, 16.3 % "unknown", 0.17 % wrong guess (flagged), 0.10 % wrong but "known" | the Python model on simulated waveforms |
 | the same, without heavy jitter, long spikes or short captures (6,000) | 97.2 % right | the same |
 | Detector, 11,800 harder cases | 79.1 % right, 20.3 % "unknown", 0.58 % wrong guess, 0.06 % wrong but "known" | the same |
-| Size | 49 % of the 8x4 core | layout of commit `479c304` |
+| Size | 49 % of the 8x4 core | layout of commit `479c304`, before the SRAM block (6.6 % of the core more) and the longer queues |
 | Timing | 60 MHz met with 1.27 ns to spare at the slow corner (about 65 MHz) | the same |
 
 Nothing has run on an FPGA board or silicon, or against a real device.

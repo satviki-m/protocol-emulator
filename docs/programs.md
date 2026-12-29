@@ -21,18 +21,35 @@ the engine RTL (**proved**): UART receive and the SPI peripheral ([verification.
 * `formal/i2s_rx`: the bit clock, word select and bytes read, for every data waveform.
 A broken copy of the program counts as caught only with a counterexample from reset (`formal/progkit`).
 * `formal/spi_modes`: SPI modes 1 to 3, master and peripheral, each against the rules of its mode.
-CI runs these seventeen in the `program-proofs` job of `formal.yaml`. The other programs have no proof.
+* `formal/uart_tx_frames`: the parity and the two-stop-bit frames for every byte sequence, host timing and tick pattern.
+* `formal/uart_rx_parity`: which bytes are delivered and which are dropped, for every waveform, even and odd parity.
+* `formal/spi_long`: chip select, clock and data of messages of any length, in all four modes.
+* `formal/ps2_tx`: both lines, every bit and the acknowledge, for any device within the protocol's clock timing.
+
+CI runs these twenty-one in the `program-proofs` job of `formal.yaml`. The other programs have no proof.
 The details of the wiring and of the host bytes are in each file's header.
 
 **UART receive** (`uart_rx.sm`)
 * Supported (**tested**; the sampling instants and delivery are **proved**): 8N1, 8 ticks per bit, back-to-back frames, sender about 3 % fast or slow, short start glitches ignored.
   A bad stop bit drops the byte and pulls the `line` pin low until the next good start bit.
-* Not supported: parity, other word lengths, more than one sample per bit, an error report in the receive FIFO. Bytes
+* Not supported: other word lengths than 8, more than one sample per bit, an error report in the receive FIFO. Bytes
   arrive bit-reversed.
+
+**UART with parity or two stop bits** (`uart_tx_parity.sm`, `uart_rx_parity.sm`, `uart_tx_2stop.sm`)
+* Supported (**proved**, **tested**): 8 data bits with an even or odd parity bit, and 8 data bits with two stop bits (`uart_rx`
+  receives those). A byte with wrong parity or a bad stop bit is dropped and pulls the `line` pin low until the next good
+  start bit. The host chooses the parity with the CRC settings.
+* Not supported: parity together with two stop bits when sending, 7 or 9 data bits. The bytes for `uart_tx_parity` are given
+  bit-reversed.
 
 **SPI master** (`spi_master_mode0.sm` to `spi_master_mode3.sm`)
 * Supported (**proved**, **tested**): all four modes, 8 bits MSB first, full duplex, chip select around every byte.
-* Not supported: chip select held over several bytes, other word lengths.
+* Not supported: chip select held over several bytes (the next program does that), other word lengths.
+
+**SPI master, long messages** (`spi_master_long_mode0.sm` to `spi_master_long_mode3.sm`)
+* Supported (**proved**, **tested**): messages of any length with chip select low from the first byte to the end, full
+  duplex. The host sends them in pieces of 1 to 15 bytes; between pieces the clock rests.
+* Not supported: more than one chip select per engine. For several devices use outside wiring, or load other pins.
 
 **SPI peripheral** (`spi_peripheral_mode0.sm` to `spi_peripheral_mode3.sm`)
 * Supported (**proved** at the engine's inputs, **tested** at the pins): all four modes, one program each, 8 bits MSB first, full duplex (reply bytes
@@ -44,17 +61,16 @@ The details of the wiring and of the host bytes are in each file's header.
 * Supported (**tested** against a model device): whole SETUP, OUT and IN transactions on one engine. The host queues a
   transaction at once; the engine sends the packets, receives the reply and, after a good CRC16, sends the queued ACK 2 to
   7.5 bit times later. Nothing is acknowledged after a NAK, a damaged packet or silence (timeout after 18 bit times).
-  Keep-alive too. `sw/host/usb_ls.py` builds the commands and reads the replies.
-* Not supported: the device side, data toggle and retries (host software), detecting that a device was plugged in. A SETUP
-  is 19 bytes and the FIFO holds 8, so the host must write a byte every 5.3 us; the MicroPython library is too slow for
-  that, short transactions (IN) fit. The outputs need the same outside circuit as below.
+  Keep-alive too. On engine 0 a whole transaction fits the queue, and so do several IN transactions in a row; a SETUP or
+  OUT must be the last of its batch, because the engine stops after a handshake until the queue is empty. `sw/host/usb_ls.py` builds the commands and reads the replies.
+* Not supported: the device side, data toggle and retries (host software), detecting that a device was plugged in. On
+  engine 1, with its 8-byte queue, only an IN fits. The outputs need the same outside circuit as below.
 
-**10BASE-T Ethernet transmit** (`eth_10base_t_tx.sm`, 26 states)
+**10BASE-T Ethernet transmit** (`eth_10base_t_tx.sm`, 23 states)
 * Supported (**tested**, every half bit): link pulses, and frames with preamble, Manchester code at exactly 6 clocks a bit,
   and the end-of-frame pulse, on a complementary pair of pins. The host works out the CRC-32.
-* A frame is the 14-byte header, 48 bytes of filler from the table, 0 to 8 data bytes and the CRC: the host link is slower
-  than the wire. It needs SCK at 10 MHz without pauses, which the MicroPython library does not reach; link pulses do work
-  with it.
+* Whole frames, 46 to 1500 data bytes: the host stops engine 0, queues the frame and starts it, because the host link is
+  slower than the wire. `sw/host/ethernet.py` makes the bytes. Engine 1 can only send link pulses.
 * Not supported: receiving, collision detection, auto-negotiation. Never tried on a real transformer or switch.
 
 **USB low-speed transmit** (`usb_ls_packet_tx.sm`, `usb_ls_token_tx_eop.sm`)
@@ -66,8 +82,12 @@ The details of the wiring and of the host bytes are in each file's header.
   program means disabling the engine, so tokens and data packets are not available at the same time on one engine.
 
 **CAN transmit and receive** (`can_frame_tx.sm`, `can_frame_rx_var.sm`, `can_frame_rx_ack.sm`): limits found by the tests
-* The host queues a frame while the transmitter is disabled. The transmitter does not wait for an idle bus or keep the
-  intermission, and it does not retry by itself after losing arbitration.
+* **Not a fully compliant CAN node**: it has no error counters, no error-passive or bus-off state, and does not raise an
+  error flag by itself.
+* The transmitter (**proved**, **tested**) starts a frame only after 11 recessive bits. On engine 0, frames can be queued at
+  any time, and one that loses arbitration is reported (2) and sent again by itself until it gets through (0) or nobody
+  acknowledges it (1). A frame without an acknowledge is not repeated. On engine 1 a lost frame is thrown away and the host
+  queues it again; queue frames there while the engine is stopped.
 * The receiver flags a stuffing error in its status byte but does not abort the frame, so after such an error the bytes
   delivered can be wrong in content and number.
 * The receiver handles remote frames and DLC 9 to 15, and waits for 6 recessive bit times after each frame. It takes
@@ -118,7 +138,12 @@ The details of the wiring and of the host bytes are in each file's header.
 **PS/2 receive** (`ps2_rx.sm`)
 * Supported: frames from a keyboard or mouse at 10 to 16.7 kHz; a frame with wrong parity, a bad stop bit or a stopped
   clock is dropped and the receiver stays aligned.
-* Not supported: commands to the device (so no resend request), clock inhibit. Bytes arrive bit-reversed.
+* Not supported: clock inhibit. Bytes arrive bit-reversed.
+
+**PS/2 transmit** (`ps2_tx.sm`)
+* Supported (**proved**, **tested** against a model device): one command byte with its parity to a keyboard or mouse, and
+  whether the device acknowledged it. `ps2_rx` on the other engine receives the reply.
+* Not supported: a timeout. A device that never answers leaves the engine waiting: the host stops it.
 
 **DALI transmit, Manchester code** (`dali_tx.sm`)
 * Supported: 16-bit forward frames at 1200 bit/s with stop condition and settling time. Uses a second pin as a

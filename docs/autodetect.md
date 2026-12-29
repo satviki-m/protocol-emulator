@@ -163,7 +163,7 @@ Proposed for the RTL (pin and register numbers are suggestions):
   recognized but not receivable (it keeps listening). While the detector loads an engine, host reads return other
   registers, so read the report until two passes agree.
 * **Received bytes go out on a UART, `P5`, 115200 8N1:** engine 1 is loaded with `uart_tx` and a byte mover pops engine
-  0's RX FIFO into engine 1's TX FIFO. No host is involved. A source faster than 115200 overflows the 8-byte FIFOs on
+  0's RX FIFO into engine 1's TX FIFO. No host is involved. A source faster than 115200 overflows the queues (16 bytes, then 8) on
   anything long, which `P8` shows. A FIFO sends each byte as `uart_tx` does, so for a detected UART the mover should
   reverse the bits (`uart_rx` delivers them mirrored); this is wiring.
 * For frames shorter than 8 data bits, the word is in the **low bits** and the bits above it are left over from the
