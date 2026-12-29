@@ -43,6 +43,8 @@ jobs:
         run: sh formal/detect_measure/run.sh sby
       - name: Byte FIFO flags for any history (and the wrapped-pointer mutant)
         run: sh formal/byte_fifo/run.sh sby
+      - name: The long transmit queue in the SRAM is a queue (and seven mutants)
+        run: sh formal/sram_fifo/run.sh sby
       - name: Receive path vs a reference receiver, for any program table
         run: sh formal/rx_engine/run.sh sby
       - name: CAN variable-length receiver program proof (and two mutants)

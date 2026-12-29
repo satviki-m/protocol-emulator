@@ -325,7 +325,7 @@ def main():
     sim = os.path.join(run_random.BUILD, "cov.vvp")
     run_random.build(sim, src=work, extra=["-DCOVERAGE"])
     jobs = [(s, None) for s in range(args.seeds)] + [(500 + s, "stream") for s in range(4)] + \
-           [(700, "extremes"), (701, "edges")] + \
+           [(700, "extremes"), (701, "edges"), (702, "long queue")] + \
            [(1000 + i, p) for i, p in enumerate(stimulus.shipped_programs())]
     cycles = [c for s, p in jobs for c in stimulus.session(s, args.cycles, p)]
     cycles += [c for kind, seed, n in stimulus.DETECTOR_SESSIONS for c in stimulus.session(seed, n, f"detect-{kind}")]

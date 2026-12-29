@@ -4,8 +4,8 @@ TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
 PROJECT_SOURCES := $(shell sed -n 's/^PROJECT_SOURCES = //p' Makefile)
 SIM_BUILD = sim_build/random_cocotb
-VERILOG_SOURCES += $(PWD)/tb_vectors.v $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
-COMPILE_ARGS += -DEXTERNAL
+VERILOG_SOURCES += $(PWD)/tb_vectors.v $(PWD)/sram_model.v $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
+COMPILE_ARGS += -DEXTERNAL -DSIM
 COCOTB_TOPLEVEL = tb_vectors
 TOPLEVEL = tb_vectors
 COCOTB_TEST_MODULES = test_random

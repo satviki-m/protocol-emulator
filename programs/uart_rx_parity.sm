@@ -1,0 +1,32 @@
+# UART RECEIVER, 8 data bits, a PARITY bit, one stop bit (or two). One bit = 8 ticks; bits are sampled as in uart_rx.
+# The CRC unit does the counting: CRC width 1, polynomial 1, start 0. EVEN parity with residue 0, ODD parity with residue 1.
+# Each byte reaches the host BIT-REVERSED, as from uart_rx. A byte with wrong parity or a low stop bit is dropped; the
+# `line` pin, if connected, goes low then and stays low until the next good start bit.
+program uart_rx_parity
+  state IDLE  { dwell 0;
+                on in_low -> START;  else -> IDLE }
+  state START { dwell 2;
+                on in_low -> WAIT;  else -> IDLE }
+  state WAIT  { dwell 7; pins line=1; rx_start; c0 = 8;
+                else -> DATA }
+  state DATA  { dwell 7; recv_data; c0--;
+                on c0_zero -> COUNT;  else -> DATA }
+  # the parity bit is on the line: crc_ok says which value it must have
+  state COUNT { dwell 0;
+                on crc_ok -> ZERO;  else -> ONE }
+  state ZERO  { dwell 0;
+                on in_low -> GAP;  else -> BAD }
+  state ONE   { dwell 0;
+                on in_high -> GAP;  else -> BAD }
+  state GAP   { dwell 6;
+                else -> STOP }
+  state STOP  { dwell 0;
+                on in_high -> PUSH;  else -> ERR }
+  # the next start bit may already be there
+  state PUSH  { dwell 0; push;
+                on in_low -> START;  else -> IDLE }
+  # wrong parity: let the stop bit come, so that the rest of this byte is not taken for a start bit
+  state BAD   { dwell 6; pins line=0;
+                else -> ERR }
+  state ERR   { dwell 0; pins line=0;
+                on in_high -> IDLE;  else -> ERR }

@@ -34,6 +34,8 @@ MUTANTS = [
     ("autodetect.v", "if (calm && quiet >= needed) begin state <= S_ENABLE; step <= 0; end",
      "begin state <= S_ENABLE; step <= 0; end", "the receiver starts in the middle of a word"),
     ("autodetect.v", "if (host_takes_over) bridging <= 1'b0;", ";", "bytes still passed on after the host took over"),
+    ("sram_fifo.v", "{3'd0, arriving} < 4'd8;", "4'd0 < 4'd8;", "a byte arrives with no room for it"),
+    ("queue_sram.v", "16'hFF00 : 16'h00FF", "16'hFFFF : 16'h00FF", "a byte overwrites its neighbour in the SRAM"),
     ("detect_measure.v", "&& count == 5'd31;", "&& count >= 5'd30;", "the gate trusts one frame too few"),
 ]
 
@@ -46,7 +48,8 @@ def main():
     bug = original_fifo()
     work = os.path.join(run_random.BUILD, "mutant_src")
     sim = os.path.join(run_random.BUILD, "mutant.vvp")
-    sessions = [(f"random{s}", s, None) for s in range(6)] + [("stream0", 500, "stream"), ("edges", 701, "edges")] + \
+    sessions = [(f"random{s}", s, None) for s in range(6)] + [("stream0", 500, "stream"), ("edges", 701, "edges"),
+               ("long_queue", 702, "long queue")] + \
                stimulus.PULSE_SESSIONS + \
                [(p, 1000 + i, p) for i, p in enumerate(stimulus.shipped_programs())]
     detector = [(f"detect_{kind}", seed, f"detect-{kind}") for kind, seed, n in stimulus.DETECTOR_SESSIONS]

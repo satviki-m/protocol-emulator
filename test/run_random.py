@@ -37,8 +37,8 @@ def tool(name):
 
 def build(out, src=SRC, extra=()):
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    subprocess.run([tool("iverilog"), "-g2012", "-o", out, "-s", "tb_vectors", *[a for a in extra],
-                    os.path.join(HERE, "tb_vectors.v"), *sources(src)], check=True)
+    subprocess.run([tool("iverilog"), "-g2012", "-o", out, "-s", "tb_vectors", "-DSIM", *[a for a in extra],
+                    os.path.join(HERE, "tb_vectors.v"), os.path.join(HERE, "sram_model.v"), *sources(src)], check=True)
 
 
 def run(sim, name, cycles, fifo_bug=False, extra_modules=()):
@@ -72,7 +72,7 @@ def plan(seeds, cycles):
     """(name, seed, cycles, program) of every session of a full run."""
     jobs = [(f"random{s}", s, cycles, None) for s in range(seeds)]
     jobs += [(f"stream{s}", 500 + s, cycles, "stream") for s in range(4)]
-    jobs += [("extremes", 700, cycles, "extremes"), ("edges", 701, cycles, "edges")]
+    jobs += [("extremes", 700, cycles, "extremes"), ("edges", 701, cycles, "edges"), ("long_queue", 702, cycles, "long queue")]
     jobs += [(f"detect_{kind}", seed, n, f"detect-{kind}") for kind, seed, n in stimulus.DETECTOR_SESSIONS]
     jobs += [(name, seed, cycles, program) for name, seed, program in stimulus.PULSE_SESSIONS]
     jobs += [(p, 1000 + i, cycles, p) for i, p in enumerate(stimulus.shipped_programs())]

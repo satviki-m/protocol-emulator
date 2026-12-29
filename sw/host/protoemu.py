@@ -275,9 +275,9 @@ class Engine:
     # ---- bytes ----
 
     def send(self, data, timeout_ms=1000):
-        """Queue bytes for transmission, waiting while the 8-byte FIFO is full.
+        """Queue bytes for transmission, waiting while the transmit queue is full.
 
-        Before start() only 8 bytes fit. Raises OSError on timeout; earlier bytes of `data` stay queued.
+        The queue holds 2048 bytes in engine 0 and 8 in engine 1: more than that does not fit before start(). Raises OSError on timeout; earlier bytes of `data` stay queued.
         """
         self._select()
         for count, byte in enumerate(data):
@@ -288,7 +288,7 @@ class Engine:
     def read(self, count, timeout_ms=1000):
         """Return `count` received bytes, or fewer if no new byte arrives for `timeout_ms`.
 
-        The receive FIFO holds 8 bytes and the chip drops what does not fit: read while a long frame arrives,
+        The receive FIFO holds 16 bytes and the chip drops what does not fit: read while a long frame arrives,
         and check status()["rx_overflow"].
         """
         self._select()
@@ -301,7 +301,7 @@ class Engine:
         """Return the bytes waiting now, without waiting (at most one FIFO's worth)."""
         self._select()
         received = bytearray()
-        while len(received) < 8 and not self.chip.read(FIFO_STATUS) & RX_EMPTY:
+        while len(received) < 16 and not self.chip.read(FIFO_STATUS) & RX_EMPTY:
             received.append(self.chip.read(RX))
         return bytes(received)
 

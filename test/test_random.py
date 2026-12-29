@@ -17,7 +17,8 @@ async def test_random_against_model(dut):
     seeds = int(os.environ.get("RANDOM_SEEDS", "6"))
     cycles = int(os.environ.get("RANDOM_CYCLES", "30000"))
     model = chip_model.Chip(fifo_bug=os.environ.get("ALLOW_FIFO_BUG") == "1")
-    jobs = [(f"random{s}", s, None) for s in range(seeds)] + [("stream0", 500, "stream"), ("extremes", 700, "extremes"), ("edges", 701, "edges")] + \
+    jobs = [(f"random{s}", s, None) for s in range(seeds)] + [("stream0", 500, "stream"), ("extremes", 700, "extremes"), ("edges", 701, "edges"),
+            ("long_queue", 702, "long queue")] + \
            [(p, 1000 + i, p) for i, p in enumerate(stimulus.shipped_programs())]
     jobs += [(f"detect_{kind}", seed, f"detect-{kind}") for kind, seed, n in stimulus.DETECTOR_SESSIONS]
     length = {f"detect_{kind}": n for kind, seed, n in stimulus.DETECTOR_SESSIONS}

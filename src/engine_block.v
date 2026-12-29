@@ -4,7 +4,8 @@
 `default_nettype none
 module engine_block #(
     parameter AB = 4,                                  // state address bits: 2^AB states
-    parameter W  = 3 * (4 + AB) + 24                   // table word width, see sw/compiler/smc.py
+    parameter W  = 3 * (4 + AB) + 24,                  // table word width, see sw/compiler/smc.py
+    parameter LONG_TX = 0                              // 1: the transmit queue is 2048 bytes in the SRAM, 0: 8 bytes
 ) (
     input  wire          clk,
     input  wire          rst_n,
@@ -38,7 +39,13 @@ module engine_block #(
     input  wire          pin_in2,                      // second input (USB: the other data line)
     output wire          line,
     output wire          sck,
-    output wire          cs_n
+    output wire          cs_n,
+    // the memory of a long transmit queue
+    output wire          mem_write,
+    output wire          mem_read,
+    output wire [10:0]   mem_addr,
+    output wire [7:0]    mem_wdata,
+    input  wire [7:0]    mem_rdata
 );
   wire engine_rst_n = rst_n && enable;
 
@@ -61,18 +68,28 @@ module engine_block #(
   // transmit FIFO: host -> engine
   wire [7:0] tx_data;
   wire       tx_empty, tx_full, pop;
-  /* verilator lint_off PINCONNECTEMPTY */   // outputs this block has no use for
-  byte_fifo tx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(tx_push), .din(tx_byte),
-                     .pop(pop), .dout(tx_data), .empty(tx_empty), .full(tx_full), .level(), .overflow());
-  /* verilator lint_on PINCONNECTEMPTY */
+  generate
+    if (LONG_TX) begin : long_queue
+      sram_fifo tx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(tx_push), .din(tx_byte),
+                         .pop(pop), .dout(tx_data), .empty(tx_empty), .full(tx_full),
+                         .mem_write(mem_write), .mem_read(mem_read), .mem_addr(mem_addr), .mem_wdata(mem_wdata), .mem_rdata(mem_rdata));
+    end else begin : short_queue
+      /* verilator lint_off PINCONNECTEMPTY */   // outputs this block has no use for
+      byte_fifo tx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(tx_push), .din(tx_byte),
+                         .pop(pop), .dout(tx_data), .empty(tx_empty), .full(tx_full), .level(), .overflow());
+      /* verilator lint_on PINCONNECTEMPTY */
+      assign {mem_write, mem_read, mem_addr, mem_wdata} = 21'd0;
+      wire _unused = &{mem_rdata, 1'b0};
+    end
+  endgenerate
 
-  // receive FIFO: engine -> host
+  // receive FIFO: engine -> host, 16 bytes
   wire       rx_push, rx_empty, rx_full, rx_overflow;
-  wire [3:0] rx_level;
+  wire [4:0] rx_level;
   wire [7:0] rx_data;
-  byte_fifo rx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(rx_push), .din(rx_data),
+  byte_fifo #(.DEPTH_BITS(4)) rx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(rx_push), .din(rx_data),
                      .pop(rx_pop), .dout(rx_head), .empty(rx_empty), .full(rx_full), .level(rx_level), .overflow(rx_overflow));
-  assign rx_irq = (irq_level != 4'd0) && (rx_level >= irq_level);
+  assign rx_irq = (irq_level != 4'd0) && (rx_level >= {1'b0, irq_level});
 
   wire [AB-1:0] state;
   /* verilator lint_off PINCONNECTEMPTY */   // the unconnected outputs exist for the formal proofs

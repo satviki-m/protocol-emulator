@@ -102,3 +102,5 @@ formal/spi_modes/spi_proof.v
 formal/spi_modes/spi_peripheral_proof.v
 formal/spi_modes/spi_peripheral_cover.v
 formal/spi_modes/mutant*
+formal/sram_fifo/*/
+formal/sram_fifo/*.sby

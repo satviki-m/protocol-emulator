@@ -109,8 +109,8 @@ async def test_host_interface(dut):
     assert await host.read(TBL_B0) == 0xA5
 
 
-async def uart_receiver(dut, count):
-    """Decode `count` UART frames (8N1, 16 clocks per bit) from pin P11 = uio[0]."""
+async def uart_receiver(dut, count, bit=16):
+    """Decode `count` UART frames (8N1, `bit` clocks per bit) from pin P11 = uio[0]."""
     received = []
     for _ in range(count):
         for _ in range(20000):                      # wait for the start bit
@@ -119,13 +119,13 @@ async def uart_receiver(dut, count):
                 break
         else:
             raise AssertionError("no start bit seen")
-        await ClockCycles(dut.clk, 8)               # middle of the start bit
+        await ClockCycles(dut.clk, bit // 2)               # middle of the start bit
         assert not (int(dut.uio_out.value) & 1)
         value = 0
         for i in range(8):
-            await ClockCycles(dut.clk, 16)
+            await ClockCycles(dut.clk, bit)
             value |= (int(dut.uio_out.value) & 1) << i      # LSB first
-        await ClockCycles(dut.clk, 16)
+        await ClockCycles(dut.clk, bit)
         assert int(dut.uio_out.value) & 1, "stop bit must be high"
         received.append(value)
     return received
@@ -739,8 +739,29 @@ async def test_engine_watches_other_engine(dut):
 
 
 @cocotb.test()
+async def test_long_transmit_queue(dut):
+    """Engine 0 queues 2048 bytes while it is stopped, refuses the 2049th, and sends all of them in order."""
+    host = await start(dut)
+    await host.load_program(0, "uart_tx")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)                                   # uio[0]
+    data = [(i * 73 + (i >> 8) * 29 + 11) & 0xFF for i in range(2048)]
+    for i, byte in enumerate(data):
+        await host.write(TX, byte)
+        if i in (7, 8, 255, 2046):
+            assert int(await host.read(FIFO_STATUS)) & 3 == 0, "neither empty nor full"
+    assert int(await host.read(FIFO_STATUS)) & 3 == 2, "full"
+    await host.write(TX, 0xEE)                                       # lost
+    receiver = cocotb.start_soon(uart_receiver(dut, len(data), bit=8))       # tick period 1 (reset value)
+    await host.write(CTRL, CTRL_ENABLE)
+    assert await receiver == data
+    await ClockCycles(dut.clk, 40)
+    assert int(await host.read(FIFO_STATUS)) & 3 == 1, "empty: the 2049th byte was dropped"
+
+
+@cocotb.test()
 async def test_rx_fifo_overflow_flag(dut):
-    """Receive more than 8 bytes without reading: the extra ones are lost and FIFO_STATUS bit 4 says so until FIFO_CLEAR."""
+    """Receive more than 16 bytes without reading: the extra ones are lost and FIFO_STATUS bit 4 says so until FIFO_CLEAR."""
     host = await start(dut)
     await host.load_program(0, "can_frame_rx_var")
     await host.write(SEL, 0)
@@ -749,6 +770,8 @@ async def test_rx_fifo_overflow_flag(dut):
     await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_RESYNC)
     assert not int(await host.read(FIFO_STATUS)) & 16
     bits, wire = can_frame.frame(0x2A3, [0x11, 0x22, 0x33, 0x44, 0x55, 0x66])      # 3 + 6 + 1 = 10 bytes
+    await drive_bits(dut, wire)
+    assert int(await host.read(FIFO_STATUS)) & 0x18 == 0, "10 bytes fit"
     await drive_bits(dut, wire)
     status = int(await host.read(FIFO_STATUS))
     assert status & 8 and status & 16, f"FIFO must be full and overflowed, status {status:#x}"
@@ -2785,3 +2808,241 @@ async def test_ethernet_tx(dut):
         got = ethernet_bytes(bursts[0])
         assert got == body + check, f"{len(got)} bytes instead of {len(body) + 4}"
         assert len(got) >= 64
+
+
+async def line_levels(dut, count, clocks_per_bit, pin=0):
+    """Wait for uio[pin] to go low, then read `count` bits in their middles and return them."""
+    for _ in range(20000):
+        await RisingEdge(dut.clk)
+        if int(dut.uio_oe.value) >> pin & 1 and not int(dut.uio_out.value) >> pin & 1:
+            break
+    else:
+        raise AssertionError("no start bit seen")
+    await ClockCycles(dut.clk, clocks_per_bit // 2)
+    bits = []
+    for _ in range(count):
+        bits.append(int(dut.uio_out.value) >> pin & 1)
+        await ClockCycles(dut.clk, clocks_per_bit)
+    return bits
+
+
+async def set_parity(host, odd_sent=0, odd_received=0):
+    """Make the CRC unit of the selected engine count one bit of parity."""
+    for reg, value in ((CRC_WIDTH, 1), (CRC_POLY, 1), (CRC_POLY + 1, 0), (CRC_INIT, 0), (CRC_INIT + 1, 0),
+                       (CRC_RESIDUE, odd_received), (CRC_RESIDUE + 1, 0), (CRC_INVERT, odd_sent)):
+        await host.write(reg, value)
+
+
+@cocotb.test()
+async def test_uart_two_stop_bits(dut):
+    """uart_tx_2stop: the line is high for two whole bits before the next start bit."""
+    host = await start(dut)
+    await host.load_program(0, "uart_tx_2stop")
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)
+    await host.write(PER_LO, 2)                     # 16 clocks per bit
+    for byte in (0x55, 0x00):
+        await host.write(TX, byte)
+    capture = cocotb.start_soon(line_levels(dut, 13, 16))
+    await host.write(CTRL, CTRL_ENABLE)
+    assert await capture == uart_bits(0x55) + [1, 0, 0], "start, data, two stop bits, then the next start bit"
+
+
+@cocotb.test()
+async def test_uart_parity(dut):
+    """uart_tx_parity and uart_rx_parity, even and odd: the parity bit sent, the bytes received at both ends of the speed
+    tolerance, and bytes with wrong parity or a low stop bit dropped and flagged."""
+    host = await start(dut)
+    parity = lambda byte, odd: (bin(byte).count("1") + odd) & 1
+    frame = lambda byte, odd, wrong=0, stop=1: uart_bits(byte)[:9] + [parity(byte, odd) ^ wrong, stop]
+    await host.load_program(0, "uart_tx_parity")
+    await host.load_program(1, "uart_rx_parity")
+    await host.write(SEL, 1)
+    await host.write(PIN_IN, 12)                    # RX = uio[1]
+    await host.write(PIN_LINE, 13)                  # error flag = uio[2], low = error
+    await host.write(PER_LO, 8)                     # 64 clocks per bit
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 11)                  # TX = uio[0]
+    await host.write(PER_LO, 2)                     # 16 clocks per bit
+    error_flag = lambda: not (int(dut.uio_out.value) >> 2) & 1
+    for odd in (0, 1):
+        await host.write(SEL, 0)
+        await host.write(CTRL, 0)
+        await set_parity(host, odd_sent=odd)
+        await host.write(CTRL, CTRL_ENABLE)
+        for byte in (0x00, 0xFF, 0x01, 0xA3, 0x5B):
+            capture = cocotb.start_soon(line_levels(dut, 11, 16))
+            await host.write(TX, bit_reversed(byte))
+            assert await capture == frame(byte, odd), f"{byte:#x}, odd={odd}"
+
+        await host.write(SEL, 1)
+        await host.write(CTRL, 0)
+        await set_parity(host, odd_received=odd)
+        await host.write(CTRL, CTRL_ENABLE)
+        data = [0x55, 0xA3, 0x01, 0x00, 0xFF, 0x80]
+        for clocks_per_bit in (64, 63, 65):
+            await drive_bits(dut, [b for byte in data for b in frame(byte, odd)], clocks_per_bit)
+            got = await read_all(host, len(data))
+            assert got == [bit_reversed(b) for b in data], f"{clocks_per_bit} clocks/bit: got {[hex(v) for v in got]}"
+        assert not error_flag()
+        for bad in (frame(0x42, odd, wrong=1), frame(0x43, odd, wrong=1), frame(0x42, odd, stop=0)):
+            await drive_bits(dut, bad, 64)
+            assert error_flag()
+            await read_all(host, 0)
+        await drive_bits(dut, frame(0x42, odd, wrong=1) + frame(0x99, odd), 64)      # the next byte right after it
+        assert await read_all(host, 1) == [bit_reversed(0x99)]
+        assert not error_flag()
+
+
+async def spi_long_device(dut, mode, replies):
+    """A device that takes a message of len(replies) bytes under one chip select; the pins of spi_device. Returns the
+    bytes received. The clock may only move while CS is low, and MOSI must hold still around every sampling edge."""
+    idle, trailing = spi_edges(mode)
+    answer = [byte >> (7 - i) & 1 for byte in replies for i in range(8)]
+    bits, was, history, checks, clocks, selected = [], idle, [1] * 8, [], 0, False
+    miso = answer[0]
+    while True:
+        dut.uio_in.value = 0xF7 | miso << 3
+        await RisingEdge(dut.clk)
+        clocks += 1
+        assert clocks < 100000, "the message does not end"
+        out = int(dut.uio_out.value)
+        mosi, sck, cs = out & 1, out >> 1 & 1, out >> 2 & 1
+        history = history[1:] + [mosi]
+        for start_clock, value in checks:
+            assert clocks > start_clock + 6 or mosi == value, "MOSI moved too soon after the sampling edge"
+        if cs:
+            assert sck == idle, "SCK must rest at its idle level while no device is selected"
+            if selected:
+                assert len(bits) == len(answer), f"CS went high after {len(bits)} of {len(answer)} bits"
+                return [int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8)]
+        else:
+            if not selected:
+                assert sck == idle
+                selected, was = True, idle
+            if sck != was:
+                leading = sck != idle
+                if leading != trailing:             # the sampling edge
+                    assert history[-6:] == [mosi] * 6, "MOSI must be ready before the sampling edge"
+                    bits.append(mosi)
+                    checks = [(clocks, mosi)]
+                elif len(bits) < len(answer):       # the other edge: put out the next bit
+                    miso = answer[len(bits)]
+        was = sck
+
+
+@cocotb.test()
+async def test_spi_master_long(dut):
+    """One chip select over a whole message, in all four modes: 3 bytes, and in mode 0 also 40 bytes in chunks of up to 15
+    that the host queues with pauses. Every received byte comes back."""
+    host = await start(dut)
+    for mode, length in ((0, 3), (1, 3), (2, 3), (3, 3), (0, 40)):
+        await host.write(SEL, 0)
+        await host.write(CTRL, 0)
+        await host.load_program(0, f"spi_master_long_mode{mode}")
+        for reg, pin in ((PIN_LINE, 11), (PIN_SCK, 12), (PIN_CS, 13), (PIN_IN, 14), (PER_LO, 2)):
+            await host.write(reg, pin)
+        await host.write(CTRL, CTRL_ENABLE)
+        message = [(i * 91 + 0xA5) & 0xFF for i in range(length)]
+        replies = [(i * 57 + 0x3C) & 0xFF for i in range(length)]
+        device = cocotb.start_soon(spi_long_device(dut, mode, replies))
+        got = []
+        for i in range(0, length, 15):
+            part = message[i:i + 15]
+            await host.write(TX, len(part))
+            for byte in part:
+                await host.write(TX, byte)
+            await ClockCycles(dut.clk, 160 * len(part) + 300)          # also a pause between two chunks, CS low
+            assert not int(dut.uio_out.value) >> 2 & 1, "CS must stay low until the message ends"
+            got += await read_all(host, len(part))
+        await host.write(TX, 0)
+        assert await device == message, f"mode {mode}"
+        assert got == replies, f"mode {mode}"
+
+
+@cocotb.test()
+async def test_ps2_tx(dut):
+    """Engine 0 sends commands to a PS/2 device that checks the request, the frame and the parity and acknowledges or not;
+    engine 1 (ps2_rx) then receives the device's reply on the same two wires."""
+    host = await start(dut)
+    await host.load_program(0, "ps2_tx")
+    await host.load_program(1, "ps2_rx")
+    us = 2                                          # clocks per microsecond of the programs
+    for engine, period in ((0, 2 * us), (1, 10 * us)):                 # ticks of 2 us and 10 us
+        await host.write(SEL, engine)
+        await host.write(PIN_IN, 12)                # DATA  = uio[1]
+        await host.write(PIN_IN2, 14)               # CLOCK = uio[3]
+        await host.write(PER_LO, period)
+    await host.write(SEL, 0)
+    await host.write(PIN_LINE, 12)
+    await host.write(PIN_SCK, 14)
+    pulled = {"data": 0, "clock": 0}                # what the device pulls low
+
+    def bus():
+        """The two wires: low if the chip or the device pulls. Also what the chip sees."""
+        oe, out = int(dut.uio_oe.value), int(dut.uio_out.value)
+        data = int(not pulled["data"] and not (oe >> 1 & 1 and not out >> 1 & 1))
+        clock = int(not pulled["clock"] and not (oe >> 3 & 1 and not out >> 3 & 1))
+        dut.uio_in.value = 0xF5 | data << 1 | clock << 3
+        return data, clock
+
+    async def wait(clocks):
+        for _ in range(int(clocks)):
+            await RisingEdge(dut.clk)
+            bus()
+        return bus()
+
+    async def device(half, acknowledge):
+        low = 0
+        while bus()[1]:                             # the host pulls CLOCK low
+            await wait(1)
+        while not bus()[1]:
+            low += 1
+            assert low < 1000 * us
+            data = (await wait(1))[0]
+        assert low >= 100 * us, f"CLOCK low for {low / us} us"
+        assert data == 0, "DATA must be low when CLOCK is let go"
+        await wait(300 * us)
+        bits = []
+        for i in range(11):
+            if i == 10:
+                pulled["data"] = int(acknowledge)
+                await wait(5 * us)
+            pulled["clock"] = 1
+            await wait(half * us - 5 * us)
+            settled = bus()[0]
+            await wait(5 * us)                      # DATA must be ready 5 us before the rising edge
+            assert bus()[0] == settled
+            bits.append(settled)
+            pulled["clock"] = 0
+            await wait(half * us)
+        pulled["data"] = 0
+        await wait(200 * us)
+        return bits
+
+    async def reply(byte, half):
+        data = [byte >> i & 1 for i in range(8)]
+        for bit in [0] + data + [1 - sum(data) % 2, 1]:
+            pulled["data"] = 1 - bit
+            await wait(half * us)
+            pulled["clock"] = 1
+            await wait(half * us)
+            pulled["clock"] = 0
+        pulled["data"] = 0
+        await wait(200 * us)
+
+    bus()
+    await host.write(CTRL, CTRL_ENABLE | CTRL_OPEN_DRAIN)
+    for command, half, acknowledge in ((0xF4, 40, True), (0xED, 30, True), (0x07, 50, False)):
+        parity = 1 - bin(command).count("1") % 2
+        task = cocotb.start_soon(device(half, acknowledge))
+        await host.write(TX, command)
+        await host.write(TX, 0xFE | parity)
+        bits = await task
+        assert bits == [command >> i & 1 for i in range(8)] + [parity, 1, int(not acknowledge)], f"{command:#x}: {bits}"
+        assert (await read_all(host, 1))[0] & 1 == int(not acknowledge)
+
+    await host.write(SEL, 1)
+    await host.write(CTRL, CTRL_ENABLE)
+    await reply(0xFA, 40)
+    assert await read_all(host, 1) == [bit_reversed(0xFA)]

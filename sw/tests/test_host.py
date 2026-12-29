@@ -215,7 +215,7 @@ class BytesTest(unittest.TestCase):
         self.assertEqual(other.read_available(), b"\x0a")
 
     def test_status_and_overflow(self):
-        for byte in range(9):
+        for byte in range(17):
             self.fake.receive(1, byte)
         self.fake.busy = 2
         status = self.engine.status()

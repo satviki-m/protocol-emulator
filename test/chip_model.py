@@ -99,16 +99,19 @@ class Coverage:
 
 
 class Fifo:
-    def __init__(self, bug):
-        self.mem = [0] * 8
+    """A queue of `depth` bytes (a power of two)."""
+
+    def __init__(self, bug, depth):
+        self.depth = depth
+        self.mem = [0] * depth
         self.wr = self.rd = 0
         self.overflow = False
         self.bug = bug              # model src/byte_fifo.v's full flag as it was first written (32-bit subtraction)
 
-    level = property(lambda s: (s.wr - s.rd) & 15)
+    level = property(lambda s: (s.wr - s.rd) % (2 * s.depth))
     empty = property(lambda s: s.wr == s.rd)
-    full = property(lambda s: (s.wr - s.rd) == 8 if s.bug else s.level == 8)
-    head = property(lambda s: s.mem[s.rd & 7])
+    full = property(lambda s: (s.wr - s.rd) == s.depth if s.bug else s.level == s.depth)
+    head = property(lambda s: s.mem[s.rd % s.depth])
 
     def step(self, rst_n, clear, push, din, pop):
         if not rst_n or clear:
@@ -119,10 +122,42 @@ class Fifo:
         if push and full:
             self.overflow = True
         if push and not full:
-            self.mem[self.wr & 7] = din
-            self.wr = (self.wr + 1) & 15
+            self.mem[self.wr % self.depth] = din
+            self.wr = (self.wr + 1) % (2 * self.depth)
         if pop and not empty:
-            self.rd = (self.rd + 1) & 15
+            self.rd = (self.rd + 1) % (2 * self.depth)
+
+
+class LongFifo(Fifo):
+    """The transmit queue of engine 0: 2048 bytes in an SRAM behind a queue of 8 (src/sram_fifo.v). While it holds
+    anything it is just a queue: the detour through the SRAM must not show on any pin. A pull from the empty queue
+    gives an old byte of the front queue, so what went into that one is followed too."""
+
+    def __init__(self, bug):
+        super().__init__(bug, 2048)
+        self.front = [0] * 8
+        self.fetch, self.arriving = 0, False        # the next byte to copy to the front queue; one is on its way
+
+    head = property(lambda s: s.front[s.rd & 7] if s.empty else s.mem[s.rd % s.depth])
+
+    def step(self, rst_n, clear, push, din, pop):
+        store = push and not self.full
+        waiting = self.fetch != self.wr
+        room = (self.fetch - self.rd) % 4096 < 8    # what is in the front queue or on its way to it
+        direct = store and not waiting and not self.arriving and room
+        copy = not store and waiting and room
+        if rst_n and not clear:
+            if self.arriving:
+                at = (self.fetch - 1) % 4096
+                self.front[at & 7] = self.mem[at % self.depth]
+            elif direct:
+                self.front[self.wr & 7] = din
+        super().step(rst_n, clear, push, din, pop)
+        self.arriving = bool(rst_n and not clear and copy)
+        if not rst_n or clear:
+            self.fetch = 0
+        elif direct or copy:
+            self.fetch = (self.fetch + 1) % 4096
 
 
 class Stuff:
@@ -149,7 +184,7 @@ class Engine:
     def __init__(self, index, cov, fifo_bug):
         self.index, self.cov = index, cov
         self.table = [0] * NS
-        self.tx, self.rx = Fifo(fifo_bug), Fifo(fifo_bug)
+        self.tx, self.rx = LongFifo(fifo_bug) if index == 0 else Fifo(fifo_bug, 8), Fifo(fifo_bug, 16)
         self.sync = [0, 0]          # the two input synchronisers: [first flop, second flop] for each pin
         self.sync2 = [0, 0]
         self.count = 0              # tick generator

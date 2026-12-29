@@ -6,7 +6,11 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v host_spi_slave.v host_regs.v engine_block.v engine_slice.v tick_gen.v table_mem.v byte_fifo.v pin_matrix.v tx_pipeline.v crc_serial.v stuff_tracker.v nrzi_encoder.v rx_pipeline.v bit_destuffer.v nrzi_decoder.v autodetect.v autodetect_rom.v detect_measure.v tx_gate.v
+PROJECT_SOURCES = project.v host_spi_slave.v host_regs.v engine_block.v engine_slice.v tick_gen.v table_mem.v byte_fifo.v sram_fifo.v queue_sram.v sram_blackbox.v pin_matrix.v tx_pipeline.v crc_serial.v stuff_tracker.v nrzi_encoder.v rx_pipeline.v bit_destuffer.v nrzi_decoder.v autodetect.v autodetect_rom.v detect_measure.v tx_gate.v
+
+# The SRAM block: a model, both for the Verilog and for the gates. SIM hides its declaration in src/sram_blackbox.v.
+VERILOG_SOURCES += $(PWD)/sram_model.v
+COMPILE_ARGS += -DSIM
 
 ifneq ($(GATES),yes)
 
@@ -20,7 +24,6 @@ else
 SIM_BUILD				= sim_build/gl
 COMPILE_ARGS    += -DGL_TEST
 COMPILE_ARGS    += -DFUNCTIONAL
-COMPILE_ARGS    += -DSIM
 # Cell models for the PDK in $(PDK) (ihp-sg13cmos5l or ihp-sg13g2), e.g. sg13cmos5l_stdcell.v
 PDK ?= ihp-sg13cmos5l
 PDK_CELL_PREFIX = $(patsubst ihp-%,%,$(PDK))

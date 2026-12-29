@@ -1,0 +1,45 @@
+# PS/2 host TRANSMITTER: a command to a keyboard or mouse (0xF4 makes a mouse start reporting, 0xED sets the keyboard
+# lights). Open drain on both lines (they need pull-ups; the devices are 5 V: use level shifting).
+#   line = DATA, sck = CLOCK, first input = DATA, second input = CLOCK. A tick is 2 us (period 120 at 60 MHz).
+# The host queues two bytes per command: the command, then 0xFE plus the parity bit, which makes the number of ones odd.
+# Bit 0 of the byte that comes back is 0 if the device acknowledged.
+# The engine holds CLOCK low for 128 us, pulls DATA low as the start bit and lets CLOCK go. From then on the device makes
+# the clock: a bit is put out after every falling edge and read by the device at the rising edge.
+# A device that never answers (it may take 15 ms) leaves the engine waiting with DATA low: the host stops the engine.
+# The device's reply is received by ps2_rx in the other engine; that one also sees the command itself go by.
+program ps2_tx
+  state IDLE  { dwell 0; pins line=1 sck=1;
+                on tx_nonempty -> HOLD;  else -> IDLE }
+  # c1 counts the two bytes
+  state HOLD  { dwell 31; pins sck=0; pull; c1 = 2;
+                else -> HOLD2 }
+  state HOLD2 { dwell 31; c0 = 8;
+                else -> START }
+  state START { dwell 3; pins line=0;
+                else -> FREE }
+  state FREE  { dwell 3; pins sck=1;
+                else -> FALL }
+
+  state FALL  { dwell 0;
+                on in2_low -> BIT;  else -> FALL }
+  state BIT   { dwell 1; shift_out; c0--;
+                on c0_zero -> NEXT;  else -> RISE }
+  state RISE  { dwell 1;
+                on in2_high -> FALL;  else -> RISE }
+  # after the command: the parity bit and a 1, which lets DATA go for the stop bit
+  state NEXT  { dwell 0; c1--;
+                on c1_zero -> ACKH;  else -> LAST }
+  state LAST  { dwell 0; pull; c0 = 2;
+                else -> RISE }
+
+  # the device pulls DATA low around the eleventh clock pulse
+  state ACKH  { dwell 1;
+                on in2_high -> ACKL;  else -> ACKH }
+  state ACKL  { dwell 0;
+                on in2_low -> ACK;  else -> ACKL }
+  state ACK   { dwell 1; sample;
+                else -> DONE }
+  state DONE  { dwell 0; push;
+                else -> END }
+  state END   { dwell 0;
+                on in2_high -> IDLE;  else -> END }

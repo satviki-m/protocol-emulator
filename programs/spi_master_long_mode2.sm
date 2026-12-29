@@ -1,0 +1,28 @@
+# SPI master for messages of ANY LENGTH, mode 2 (CPOL=1, CPHA=0), 8 bits, MSB first. Half period = 4 ticks (dwell 3).
+# CS goes low for the first byte and stays low until the host ends the message. The host sends chunks:
+#   N, N bytes    N = 1..15 bytes of the message; the byte received with each one comes back
+#   0             end of the message: CS goes high
+# While the host is away CS stays low and SCK rests, which every device allows. The bits are those of spi_master_mode2.
+program spi_master_long_mode2
+  state IDLE   { dwell 0; pins sck=1 cs=1;
+                 on tx_nonempty -> CMD;  else -> IDLE }
+  state CMD    { dwell 0; pull;
+                 else -> COUNT }
+  # c1 counts the bytes left in the chunk
+  state COUNT  { dwell 0; c1 = sh;
+                 on c1_zero -> END;  else -> WAIT }
+  state WAIT   { dwell 0;
+                 on tx_nonempty -> LOAD;  else -> WAIT }
+  state LOAD   { dwell 3; pins cs=0; pull; c0 = 8;
+                 else -> SETUP }
+  state SETUP  { dwell 3; pins sck=1; shift_out_msb; c0--;
+                 else -> SAMPLE }
+  state SAMPLE { dwell 3; pins sck=0; sample;
+                 on c0_zero -> DONE;  else -> SETUP }
+  state DONE   { dwell 3; pins sck=1; push; c1--;
+                 on c1_zero -> NEXT;  else -> WAIT }
+  # between two chunks CS stays low
+  state NEXT   { dwell 0;
+                 on tx_nonempty -> CMD;  else -> NEXT }
+  state END    { dwell 3; pins cs=1;
+                 else -> IDLE }

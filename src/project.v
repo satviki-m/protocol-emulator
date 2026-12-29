@@ -116,12 +116,18 @@ module tt_um_protocol_emulator (
   // ---- engines ----
   wire [N*2-1:0] eng_in;                          // two input values per engine
   wire [N-1:0] eng_line, eng_sck, eng_cs_n;
+  // Engine 0 has a long transmit queue, whose bytes are in an SRAM block. The memory signals of the others are 0.
+  wire [N-1:0]    mem_write, mem_read;
+  wire [N*11-1:0] mem_addr;
+  wire [N*8-1:0]  mem_wdata;
+  wire [7:0]      mem_rdata;
+  queue_sram queue_memory (.clk(clk), .write(mem_write[0]), .read(mem_read[0]), .addr(mem_addr[10:0]), .wdata(mem_wdata[7:0]), .rdata(mem_rdata));
   genvar e;
   generate
     for (e = 0; e < N; e = e + 1) begin : engines
       // Every engine is the same; only the reset values of its CRC and stuffing registers differ:
       // even engines start as CAN (CRC-15, stuff after 5 equal bits), odd engines as USB (CRC-5, a zero after 6 ones).
-      engine_block #(.AB(AB), .W(W)) blk (
+      engine_block #(.AB(AB), .W(W), .LONG_TX(e == 0)) blk (
           .clk(clk), .rst_n(rst_n_sync), .enable(enable[e]), .stuff_en(stuff_en[e]), .nrzi_en(nrzi_en[e]), .resync_en(resync_en[e]),
           .stuff_cfg(stuff_cfg[e*5 +: 5]), .crc_cfg(crc_cfg[e*54 +: 54]),
           .period(period[e*16 +: 16]),
@@ -130,7 +136,8 @@ module tt_um_protocol_emulator (
           .tx_push(tx_push[e] || (e == 1 && auto_move)), .tx_byte((e == 1 && auto_move) ? auto_byte : tx_byte),
           .rx_pop((rx_pop[e] && rx_had[e]) || (e == 0 && (auto_move || auto_take))), .fifo_clear(fifo_clear[e]), .irq_level(irq_level[e*4 +: 4]), .rx_irq(rx_irq[e]),
           .busy(busy[e]), .rx_head(rx_head[e*8 +: 8]), .fifo_flags(fifo_flags[e*5 +: 5]),
-          .pin_in(eng_in[e*2]), .pin_in2(eng_in[e*2+1]), .line(eng_line[e]), .sck(eng_sck[e]), .cs_n(eng_cs_n[e]));
+          .pin_in(eng_in[e*2]), .pin_in2(eng_in[e*2+1]), .line(eng_line[e]), .sck(eng_sck[e]), .cs_n(eng_cs_n[e]),
+          .mem_write(mem_write[e]), .mem_read(mem_read[e]), .mem_addr(mem_addr[e*11 +: 11]), .mem_wdata(mem_wdata[e*8 +: 8]), .mem_rdata(mem_rdata));
     end
   endgenerate
 
@@ -152,5 +159,5 @@ module tt_um_protocol_emulator (
   assign uo_out[7:6] = pins_p5_p10[5:4];
   assign uo_out[1]   = |rx_irq;                   // IRQ: some engine has at least its IRQ_LEVEL bytes waiting
 
-  wire _unused = &{ena, 1'b0};
+  wire _unused = &{ena, mem_write[N-1:1], mem_read[N-1:1], mem_addr[N*11-1:11], mem_wdata[N*8-1:8], 1'b0};
 endmodule

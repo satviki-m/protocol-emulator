@@ -27,7 +27,7 @@ while time.ticks_diff(time.ticks_ms(), start) < 10000:
     if data:
         print("received", list(data))
 if engine.status()["rx_overflow"]:
-    print("some bytes were lost: the 8-byte receive FIFO filled up")
+    print("some bytes were lost: the receive queue filled up")
 """
 
 
@@ -46,6 +46,21 @@ print("ACK" if result and not result[0] & 1 else "no ACK")
 """
 _I2C_PINS = {"pin_line": "SDA", "pin_sck": "SCL"}
 
+# one bit of CRC is a parity bit; odd parity: crc_invert=1 to send, crc_residue=1 to receive
+PARITY = {"crc_width": 1, "crc_poly": 1, "crc_init": 0, "crc_residue": 0, "crc_invert": 0}
+
+_SPI_LONG_DEMO = """engine.start()
+def exchange(message):                             # chip select stays low from the first byte to the last
+    answer = b""
+    for i in range(0, len(message), 15):
+        part = message[i:i + 15]
+        engine.send(bytes([len(part)]) + part)
+        answer += engine.read(len(part))
+    engine.send(bytes([0]))                        # end of the message
+    return answer
+print("received", list(exchange(bytes([0x9F, 0, 0, 0]))))      # flash memory: read the identification
+"""
+
 PRESETS = {
     "uart_tx": _preset(
         "Send serial text (UART, 8N1).", {"pin_line": "TX"},
@@ -60,6 +75,10 @@ PRESETS = {
         {"pin_line": "MOSI", "pin_sck": "SCK", "pin_cs": "CS", "pin_in": "MISO"},
         'engine.start()\nengine.send(b"\\x9f")\nprint("received", list(engine.read(1)))\n',
         rate=1000000, master=True),
+    **{f"spi_master_long_mode{mode}": _preset(
+        f"SPI master, mode {mode}, for messages of any length to one device.",
+        {"pin_line": "MOSI", "pin_sck": "SCK", "pin_cs": "CS", "pin_in": "MISO"},
+        _SPI_LONG_DEMO, rate=1000000, master=True) for mode in range(4)},
     "spi_peripheral_mode1": _preset(
         "Be an SPI peripheral, mode 1, without chip select. SCK up to 3.75 MHz.",
         {"pin_in": "MOSI", "pin_in2": "SCK", "pin_line": "MISO"},
@@ -169,6 +188,29 @@ print("done")
         "Watch a CAN bus for error frames (and send one on request).", {"pin_line": "CAN bus"},
         "# engine.send(b\"\\x00\") makes it send an error flag. Received: 1 = another node's, 2 = ours.\n" + _LISTEN,
         rate=500000, settings={"open_drain": 1}, same={"pin_in": "pin_line"}, engine=1),
+    "uart_tx_2stop": _preset(
+        "Send serial text with two stop bits (UART, 8N2).", {"pin_line": "TX"},
+        'engine.start()\nengine.send(b"Hello from the protocol emulator\\r\\n")\nprint("sent")\n', rate=115200),
+    "uart_tx_parity": _preset(
+        "Send serial text with even parity (UART, 8E1). Odd parity: crc_invert=1.", {"pin_line": "TX"},
+        """def reverse(data):                                 # this program takes each byte bit-reversed
+    return bytes(sum((b >> i & 1) << (7 - i) for i in range(8)) for b in data)
+engine.start()
+engine.send(reverse(b"Hello from the protocol emulator\\r\\n"))
+print("sent")
+""", rate=115200, settings=PARITY),
+    "uart_rx_parity": _preset(
+        "Receive serial data with even parity (UART, 8E1). Odd parity: crc_residue=1.", {"pin_in": "RX"},
+        """engine.start()
+print("listening for 10 seconds...")
+start = time.ticks_ms()
+while time.ticks_diff(time.ticks_ms(), start) < 10000:
+    data = engine.read_available()
+    if data:                                        # each byte arrives bit-reversed
+        print("received", bytes(sum((b >> i & 1) << (7 - i) for i in range(8)) for b in data))
+if engine.status()["rx_overflow"]:
+    print("some bytes were lost: the receive queue filled up")
+""", rate=115200, settings=PARITY),
     "uart_rx": _preset(
         "Receive serial data (UART, 8N1).", {"pin_in": "RX"},
         """engine.start()
@@ -179,7 +221,7 @@ while time.ticks_diff(time.ticks_ms(), start) < 10000:
     if data:                                        # each byte arrives bit-reversed
         print("received", bytes(sum((b >> i & 1) << (7 - i) for i in range(8)) for b in data))
 if engine.status()["rx_overflow"]:
-    print("some bytes were lost: the 8-byte receive FIFO filled up")
+    print("some bytes were lost: the receive queue filled up")
 """, rate=115200),
     # the other side makes the clock: a period of 2 allows SCK up to clock/16 (a half period of 4 ticks)
     "spi_peripheral_mode0": _preset(
@@ -234,6 +276,16 @@ while time.ticks_diff(time.ticks_ms(), start) < 10000:
     for b in engine.read_available():             # each byte arrives bit-reversed
         print("scan code", hex(sum((b >> i & 1) << (7 - i) for i in range(8))))
 """, ticks=None, settings={"period": 600}),
+    "ps2_tx": _preset(
+        "Send a command to a PS/2 keyboard or mouse (5 V device: use level shifting). Needs a 60 MHz chip clock.",
+        {"pin_line": "DATA", "pin_sck": "CLOCK"},
+        """engine.start()
+command = 0xF4                                      # "start reporting"
+ones = sum(command >> i & 1 for i in range(8))
+engine.send(bytes([command, 0xFE | (ones + 1) & 1]))      # the command, then its (odd) parity bit
+result = engine.read(1)
+print("acknowledged" if result and not result[0] & 1 else "no answer from the device")
+""", ticks=None, settings={"period": 120, "open_drain": 1}, same={"pin_in": "pin_line", "pin_in2": "pin_sck"}),
     "dali_tx": _preset(
         "Send DALI lighting commands (Manchester). Needs a DALI interface circuit.",
         {"pin_sck": "DALI output", "pin_line": "nothing (scratch pin, leave open)"},

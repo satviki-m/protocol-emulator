@@ -1,0 +1,11 @@
+# UART transmitter, 8 data bits, no parity, TWO stop bits. Otherwise uart_tx: one bit = 8 ticks.
+# (uart_rx receives such a line as it is: to it, the second stop bit is idle time.)
+program uart_tx_2stop
+  state IDLE  { dwell 0; pins line=1;
+                on tx_nonempty -> START;  else -> IDLE }
+  state START { dwell 7; pins line=0; pull; c0 = 8;
+                else -> DATA }
+  state DATA  { dwell 7; shift_out; c0--;
+                on c0_zero -> STOP;  else -> DATA }
+  state STOP  { dwell 15; pins line=1;
+                else -> IDLE }

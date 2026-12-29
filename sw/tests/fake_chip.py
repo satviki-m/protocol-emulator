@@ -33,7 +33,7 @@ class FakeChip:
 
     def receive(self, engine, byte):
         """The engine hands a byte to the host."""
-        if len(self.rx[engine]) == 8:
+        if len(self.rx[engine]) == 16:
             self.overflow[engine] = True
         else:
             self.rx[engine].append(byte)
@@ -66,7 +66,7 @@ class FakeChip:
             if not self.regs[e][0x03] & 1:             # ignored while enabled
                 self.table[e][self.tbl_state] = list(self.staging)
         elif addr == 0x12:
-            if len(self.tx[e]) < 8:
+            if len(self.tx[e]) < (2048, 8)[e]:
                 self.tx[e].append(value)
         elif addr == 0x15:
             self.tx[e], self.rx[e], self.overflow[e] = [], [], False
@@ -89,5 +89,5 @@ class FakeChip:
             return self.rx[e].pop(0) if self.rx[e] else 0
         if addr == 0x14:
             tx, rx = self.tx[e], self.rx[e]
-            return (not tx) | (len(tx) == 8) << 1 | (not rx) << 2 | (len(rx) == 8) << 3 | self.overflow[e] << 4
+            return (not tx) | (len(tx) == (2048, 8)[e]) << 1 | (not rx) << 2 | (len(rx) == 16) << 3 | self.overflow[e] << 4
         return self.regs[e][addr]

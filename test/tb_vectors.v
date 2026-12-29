@@ -35,10 +35,12 @@ module tb_vectors ();
       user_project.engines[1].blk.table_store.words[i] = 0;
     end
     for (i = 0; i < 8; i = i + 1) begin
-      user_project.engines[0].blk.tx_fifo.mem[i] = 0;
+      user_project.engines[0].blk.long_queue.tx_fifo.front.mem[i] = 0;
       user_project.engines[0].blk.rx_fifo.mem[i] = 0;
-      user_project.engines[1].blk.tx_fifo.mem[i] = 0;
+      user_project.engines[0].blk.rx_fifo.mem[i + 8] = 0;
+      user_project.engines[1].blk.short_queue.tx_fifo.mem[i] = 0;
       user_project.engines[1].blk.rx_fifo.mem[i] = 0;
+      user_project.engines[1].blk.rx_fifo.mem[i + 8] = 0;
     end
   end
 

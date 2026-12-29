@@ -1,0 +1,16 @@
+# UART transmitter, 8 data bits, a PARITY bit, one stop bit. One bit = 8 ticks.
+# The parity bit is a CRC of one bit: CRC width 1, polynomial 1, start 0. EVEN parity with CRC inversion off, ODD parity
+# with it on. The CRC unit sends the most significant bit first and UART the least, so the host gives each byte
+# BIT-REVERSED (send 0x80 for 0x01).
+program uart_tx_parity
+  state IDLE   { dwell 0; pins line=1;
+                 on tx_nonempty -> START;  else -> IDLE }
+  # `pull` also clears the CRC
+  state START  { dwell 7; pins line=0; pull; c0 = 8;
+                 else -> DATA }
+  state DATA   { dwell 7; send_data; c0--;
+                 on c0_zero -> PARITY;  else -> DATA }
+  state PARITY { dwell 7; send_crc;
+                 else -> STOP }
+  state STOP   { dwell 7; pins line=1;
+                 else -> IDLE }
