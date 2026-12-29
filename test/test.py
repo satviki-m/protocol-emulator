@@ -4,6 +4,7 @@
 
 import os
 import sys
+import zlib
 
 import cocotb
 from cocotb.clock import Clock
@@ -11,10 +12,12 @@ from cocotb.triggers import ClockCycles, RisingEdge
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sw", "compiler"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sw", "model"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "sw", "host"))
 import smc  # noqa: E402
 import usb_token  # noqa: E402
 import can_frame  # noqa: E402
 import usb_packet  # noqa: E402
+import usb_ls  # noqa: E402
 
 PROGRAMS = os.path.join(os.path.dirname(__file__), "..", "programs")
 ABITS = 5                      # the chip has 32 states per engine
@@ -2337,3 +2340,448 @@ async def test_can_rx_real_bus(dut):
     assert got == expected, f"got {[hex(v) for v in got]}, expected {[hex(v) for v in expected]}"
     await ClockCycles(dut.clk, 64 * 12)
     assert int(await host.read(FIFO_STATUS)) & 4, "nothing more: no frame was invented from the ACK slot"
+
+
+# ---- SPI modes 1 to 3 -------------------------------------------------------------------------------------------------
+
+def spi_edges(mode):
+    """(idle level of SCK, True if data is sampled on the trailing edge)."""
+    return mode >> 1, bool(mode & 1)
+
+
+async def spi_device(dut, mode, reply):
+    """A device for one byte on MOSI = uio[0], SCK = uio[1], CS_N = uio[2], MISO = uio[3], by the rules of `mode`.
+    Returns the byte it received and checks that MOSI holds still for 6 clocks before and after each sampling edge."""
+    idle, trailing = spi_edges(mode)
+    got, bits, was, history, checks = 0, 0, idle, [1] * 8, []
+    miso, clocks = reply >> 7, 0
+    selected = False
+    while True:
+        dut.uio_in.value = 0xF7 | miso << 3
+        await RisingEdge(dut.clk)
+        clocks += 1
+        assert clocks < 5000, "no whole SPI frame"
+        out = int(dut.uio_out.value)
+        mosi, sck, cs = out & 1, out >> 1 & 1, out >> 2 & 1
+        history = history[1:] + [mosi]
+        for start_clock, value in checks:
+            assert clocks > start_clock + 6 or mosi == value, "MOSI moved too soon after the sampling edge"
+        if cs:
+            assert sck == idle, "SCK must rest at its idle level while no device is selected"
+            if selected:
+                return got if bits == 8 else None
+        else:
+            if not selected:
+                assert sck == idle
+                selected, was = True, idle
+            if sck != was:
+                leading = sck != idle
+                if leading == (not trailing):       # the sampling edge
+                    assert history[-6:] == [mosi] * 6, "MOSI must be ready before the sampling edge"
+                    got, bits = got << 1 | mosi, bits + 1
+                    checks.append((clocks, mosi))
+                if not trailing and not leading and bits < 8:       # CPHA 0: next bit on the trailing edge
+                    miso = reply >> (7 - bits) & 1
+                if trailing and leading:                            # CPHA 1: each bit on the leading edge
+                    miso = reply >> (7 - bits) & 1
+        was = sck
+
+
+@cocotb.test()
+async def test_spi_master_modes(dut):
+    """The SPI master in all four modes, two bytes each, against a device that checks set-up and hold times."""
+    host = await start(dut)
+    for mode in range(4):
+        await host.write(SEL, 0)
+        await host.write(CTRL, 0)
+        await host.load_program(0, f"spi_master_mode{mode}")
+        for reg, pin in ((PIN_LINE, 11), (PIN_SCK, 12), (PIN_CS, 13), (PIN_IN, 14), (PER_LO, 2)):
+            await host.write(reg, pin)
+        await host.write(CTRL, CTRL_ENABLE)
+        for sent, reply in ((0xA5, 0x3C), (0x01, 0x81)):
+            device = cocotb.start_soon(spi_device(dut, mode, reply))
+            await host.write(TX, sent)
+            assert await device == sent, f"mode {mode}"
+            assert await read_all(host, 1) == [reply], f"mode {mode}"
+
+
+@cocotb.test()
+async def test_spi_peripheral_modes(dut):
+    """The SPI peripheral in modes 1 to 3: three bytes back to back, the third with nothing queued to answer; then the
+    fastest clock allowed."""
+    async def controller(mode, data, half):
+        idle, trailing = spi_edges(mode)
+        received = []
+        for byte in data:
+            value = 0
+            for i in range(7, -1, -1):
+                bit = byte >> i & 1
+                for phase in (0, 1):                # CPHA 0: data, then the sampling edge; CPHA 1: the other way round
+                    level = idle ^ (phase if not trailing else 1 - phase)
+                    if phase == 1:                  # just before the sampling edge
+                        assert int(dut.uio_oe.value) & 1, "MISO must be driven"
+                        value = value << 1 | (int(dut.uio_out.value) & 1)
+                    dut.uio_in.value = 0xF5 | bit << 1 | level << 3
+                    await ClockCycles(dut.clk, half)
+            received.append(value)
+        dut.uio_in.value = 0xF5 | bit << 1 | idle << 3
+        await ClockCycles(dut.clk, 4 * half)
+        return received
+
+    host = await start(dut)
+    for mode in (1, 2, 3):
+        await host.write(SEL, 1)
+        await host.write(CTRL, 0)
+        await host.load_program(1, f"spi_peripheral_mode{mode}")
+        for reg, value in ((PIN_LINE, 11), (PIN_IN, 12), (PIN_IN2, 14)):
+            await host.write(reg, value)
+        dut.uio_in.value = 0xF5 | (mode >> 1) << 3
+        for period, half in ((2, 10), (1, 6)):
+            await host.write(CTRL, 0)
+            await host.write(PER_LO, period)
+            await host.write(TX, 0x3C)
+            await host.write(TX, 0x81)
+            await host.write(CTRL, CTRL_ENABLE)
+            await ClockCycles(dut.clk, 60)
+            back = await controller(mode, [0xA5, 0x0F, 0xC1], half)
+            assert back == [0x3C, 0x81, 0x00], f"mode {mode}: controller read {[hex(v) for v in back]}"
+            assert await read_all(host, 3) == [0xA5, 0x0F, 0xC1], f"mode {mode}"
+
+
+# ---- I2C at 400 kHz ---------------------------------------------------------------------------------------------------
+
+@cocotb.test()
+async def test_i2c_fast_mode(dut):
+    """At a 60 MHz clock and a tick period of 14 the I2C master runs at 390 kHz and keeps the fast-mode limits: SCL low
+    1.3 us, high 0.6 us, data set-up 100 ns, START set-up and hold and STOP set-up 0.6 us, bus free 1.3 us."""
+    host = await start(dut)
+    await host.load_program(0, "i2c_master")
+    await host.write(SEL, 0)
+    for reg, value in ((PIN_LINE, 11), (PIN_SCK, 12), (PIN_IN, 11), (PIN_IN2, 12), (PER_LO, 14)):
+        await host.write(reg, value)
+    device = I2CDevice(dut, 0x48)
+    cocotb.start_soon(device.run())
+    trace = []
+
+    async def record():
+        while True:
+            await RisingEdge(dut.clk)
+            trace.append((0 if driven_low(dut, 0) else 1, 0 if driven_low(dut, 1) else 1))
+    recorder = cocotb.start_soon(record())
+    await host.write(CTRL, CTRL_ENABLE | CTRL_OPEN_DRAIN)
+    await send_all(dut, host, [1, 2, 0x90, 2, 0x10, 2, 0xDE, 2, 0xAD, 0, 1, 2, 0x90, 2, 0x10, 1, 2, 0x91, 3, 4, 0])
+    got = await receive(dut, host, 9)
+    await ClockCycles(dut.clk, 300)
+    recorder.cancel()
+    assert [r & 1 for r in got[:7]] == [0] * 7 and got[7:] == [0xDE, 0xAD], got
+    assert device.events == ["S", "P", "S", "S", "P"], device.events
+
+    us = 60
+    rise = fall = sda_change = start_at = stop_at = None
+    periods = []
+    for t in range(1, len(trace)):
+        (sda0, scl0), (sda, scl) = trace[t - 1], trace[t]
+        if scl and not scl0:
+            assert fall is None or t - fall >= 1.3 * us, f"SCL low for {t - fall} clocks"
+            assert sda_change is None or t - sda_change >= 0.1 * us, "data set-up time"
+            if rise is not None:
+                periods.append(t - rise)
+            rise = t
+        if scl0 and not scl:
+            assert rise is None or t - rise >= 0.6 * us, f"SCL high for {t - rise} clocks"
+            assert start_at is None or t - start_at >= 0.6 * us, "START hold time"
+            fall = t
+        if sda != sda0:
+            sda_change = t
+            if scl and scl0 and not sda:            # START
+                assert rise is None or t - rise >= 0.6 * us, "START set-up time"
+                assert stop_at is None or t - stop_at >= 1.3 * us, "bus free time"
+                start_at = t
+            elif scl and scl0:                      # STOP
+                assert t - rise >= 0.6 * us, "STOP set-up time"
+                stop_at = t
+    assert min(periods) == 154, f"shortest SCL period {min(periods)} clocks (154 is 390 kHz)"
+
+
+@cocotb.test()
+async def test_i2c_target_fast_mode(dut):
+    """The I2C target follows a 400 kHz master with the shortest SCL high time allowed (0.6 us), at its preset speed."""
+    host, bus = await i2c_target_setup(dut, 0x42)
+    await host.write(CTRL, 0)
+    await host.write(PER_LO, 6)                     # a tick is 0.1 us at 60 MHz, as in the preset
+    await host.write(CTRL, CTRL_ENABLE | CTRL_OPEN_DRAIN)
+    data = [0x42 << 1, 0x5A, 0x00, 0xFF]
+    assert await i2c_transfer(dut, bus, data, half=36) == [True] * 4
+    assert (await rx_bytes(host))[-3:] == data[1:]
+
+
+# ---- USB low speed: whole transactions --------------------------------------------------------------------------------
+
+class UsbDevice:
+    """A low-speed device on D- = uio[3], D+ = uio[4]; the chip's transceiver signals are D- level = uio[0], SE0 = uio[1],
+    driver enable (active low) = uio[2]. Decodes every packet of the chip from the wires and answers after `turnaround`
+    bit times with the next entry of `answers` (raw levels from usb_packet, or None for silence) when one is due."""
+    BIT = 40                                        # clocks: 1.5 Mbit/s
+
+    def __init__(self, dut, turnaround=3):
+        self.dut, self.turnaround = dut, turnaround
+        self.packets, self.answers, self.gaps, self.errors = [], [], [], []
+        self.drive = None                           # what the device puts on (D-, D+), or None
+        self.last_end = None                        # clock of the last SE0-to-J change on the bus
+        self.now = 0
+
+    async def run(self):
+        levels, was = None, (1, 0)
+        while True:
+            await RisingEdge(self.dut.clk)
+            self.now += 1
+            out = int(self.dut.uio_out.value)
+            chip = int(self.dut.uio_oe.value) & 4 and not out & 4
+            se0 = out >> 1 & 1
+            if chip and self.drive:
+                self.errors.append(f"both sides drive the bus at {self.now}")
+            if chip:
+                wires = (0, 0) if se0 else (out & 1, 1 - (out & 1))
+            else:
+                wires = self.drive or (1, 0)
+            self.dut.uio_in.value = 0xE7 | wires[0] << 3 | wires[1] << 4
+            if was == (0, 0) and wires == (1, 0):
+                self.last_end = self.now
+            if chip:
+                if levels is None and wires == (0, 1):          # first K of SYNC
+                    levels = []
+                    if self.last_end is not None:
+                        self.gaps.append((self.now - self.last_end) / self.BIT)
+                if levels is not None:
+                    levels.append(wires)
+                if was == (0, 0) and wires == (1, 0):
+                    self.packets.append(self.decode(levels) if levels else "keep-alive")
+                    levels = None
+                    cocotb.start_soon(self.reply())
+            was = wires
+
+    async def reply(self):
+        packet = self.packets[-1]
+        if packet == "keep-alive" or packet[0] in (usb_packet.ACK, OUT_PID, SETUP_PID) or not self.answers:
+            return
+        answer = self.answers.pop(0)
+        if answer is None:
+            return
+        await ClockCycles(self.dut.clk, self.turnaround * self.BIT)
+        for level in answer:
+            self.drive = (level, 1 - level)
+            await ClockCycles(self.dut.clk, self.BIT)
+        self.drive = (0, 0)
+        await ClockCycles(self.dut.clk, 2 * self.BIT)
+        self.drive = (1, 0)
+        await ClockCycles(self.dut.clk, self.BIT)
+        self.drive = None
+
+    def decode(self, wires):
+        """Bytes after SYNC; checks SYNC, stuffing and the length of the end of packet."""
+        end = wires.index((0, 0))
+        assert (len(wires) - 1 - end) == 2 * self.BIT, "SE0 must last two bit times"
+        assert end % self.BIT == 0, "whole bit times"
+        bits, level, ones = [], 1, 0
+        for i in range(end // self.BIT):
+            new = wires[i * self.BIT + self.BIT // 2][0]
+            bit, level = int(new == level), new
+            if ones == 6:
+                assert not bit, "stuff bit missing"
+                ones = 0
+                continue
+            ones = ones + 1 if bit else 0
+            bits.append(bit)
+        assert len(bits) % 8 == 0
+        data = [sum(b << i for i, b in enumerate(bits[k:k + 8])) for k in range(0, len(bits), 8)]
+        assert data[0] == usb_packet.SYNC
+        return data[1:]
+
+
+OUT_PID, IN_PID, SETUP_PID = 0xE1, 0x69, 0x2D
+
+
+async def usb_command(dut, host, command):
+    """Write a whole transaction. No need to look at the FIFO: a write takes 3.7 us here and the wire 5.3 us a byte, so in
+    the 20 bytes of the longest one the host stays ahead and gains less than the 8 bytes the FIFO holds."""
+    for byte in command:
+        await host.write(TX, byte)
+
+
+async def usb_answer(dut, host):
+    """Everything received until the reply is complete: the engine is idle or holding and the FIFO stays empty."""
+    got, quiet = [], 0
+    for _ in range(4000):
+        if int(dut.uo_out.value) & 2:               # IRQ: a byte is waiting
+            got.append(await host.read(RX))
+            quiet = 0
+        else:
+            await ClockCycles(dut.clk, 20)
+            quiet += 20
+            if got and quiet > 12 * UsbDevice.BIT:  # more than a byte time of silence after the last byte
+                return got
+    raise AssertionError("no reply")
+
+
+@cocotb.test()
+async def test_usb_host_transactions(dut):
+    """A low-speed host on one engine reads a device's descriptor the way an operating system does: SETUP with data and its
+    handshake, IN transactions with data that the engine acknowledges by itself in time, a NAK and a damaged packet that
+    it must not acknowledge, a device that does not answer, the OUT status stage and a keep-alive."""
+    host = await start(dut)
+    await host.load_program(1, "usb_ls_host")
+    await host.write(SEL, 1)
+    for reg, value in ((PIN_LINE, 11), (PIN_SCK, 12), (PIN_CS, 13), (PIN_IN, 14), (PIN_IN2, 15), (PER_LO, 5),
+                       (CRC_WIDTH, 16), (CRC_POLY, 0x05), (CRC_POLY + 1, 0x80), (CRC_INIT, 0xFF), (CRC_INIT + 1, 0xFF),
+                       (CRC_RESIDUE, 0x0D), (CRC_RESIDUE + 1, 0x80), (CRC_INVERT, 1), (PULSE_TIMEOUT, 144)):
+        await host.write(reg, value)
+    device = UsbDevice(dut)
+    cocotb.start_soon(device.run())
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI | CTRL_RESYNC)
+
+    request = [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x40, 0x00]
+    first, second = [0x12, 0x01, 0x10, 0x01, 0xFF, 0xFF, 0xFF, 0x08], [0x6D, 0x04]
+    data0, data1 = usb_packet.DATA0, usb_packet.DATA1
+
+    async def transact(command, answer):
+        device.packets, device.gaps, device.answers = [], [], [answer]
+        await usb_command(dut, host, command)
+        reply = usb_ls.parse_reply(await usb_answer(dut, host))
+        if reply[0] not in (data0, data1):
+            await host.write(FIFO_CLEAR, 0)         # drops an ACK that must not be sent
+        await ClockCycles(dut.clk, 40 * UsbDevice.BIT)
+        assert not device.errors, device.errors
+        assert all(2 <= gap <= 7.5 for gap in device.gaps[1:]), f"turnaround {device.gaps} bit times"
+        return reply
+
+    # SETUP stage
+    assert await transact(usb_ls.write_transaction(usb_ls.SETUP, 0, 0, request), usb_packet.levels(usb_packet.ACK)) \
+        == (usb_packet.ACK, [])
+    assert [p[0] for p in device.packets] == [SETUP_PID, data0]
+    assert device.packets[0] == [0x2D, 0x00, 0x10], "SETUP, address 0, endpoint 0 (published CRC5: 0x1000 on the wire)"
+    assert device.packets[1] == [data0] + request + [0xDD, 0x94], "with the published CRC16"
+
+    # IN: not ready, damaged, silent, then two good packets
+    assert await transact(usb_ls.read_transaction(0, 0), usb_packet.levels(usb_packet.NAK)) == (usb_packet.NAK, [])
+    assert [p[0] for p in device.packets] == [IN_PID], "a NAK is not acknowledged"
+    damaged = usb_packet.levels(data1, first)
+    damaged = damaged[:40] + [1 - v for v in damaged[40:]]              # NRZI: one data bit flipped
+    assert (await transact(usb_ls.read_transaction(0, 0), damaged))[0] is None
+    assert [p[0] for p in device.packets] == [IN_PID], "a damaged packet is not acknowledged"
+    assert (await transact(usb_ls.read_transaction(0, 0), None))[0] is None
+    assert [p[0] for p in device.packets] == [IN_PID], "silence is not acknowledged"
+    for toggle, data in ((data1, first), (data0, second), (data1, [])):
+        assert await transact(usb_ls.read_transaction(0x15, 1), usb_packet.levels(toggle, data)) == (toggle, data)
+        assert [p[0] for p in device.packets] == [IN_PID, usb_packet.ACK], "good data is acknowledged by the engine"
+        assert len(device.gaps) == 2
+
+    # stuff bits after the last bit of a byte (0xFC) and after the last bit of the packet (this CRC16 ends in six ones)
+    stuffed = [0xFC, 0x07, 0x04]
+    assert usb_packet.crc16_bits(stuffed)[-6:] == [1] * 6
+    assert await transact(usb_ls.write_transaction(usb_ls.OUT, 0x15, 1, stuffed), usb_packet.levels(usb_packet.ACK)) \
+        == (usb_packet.ACK, [])
+    assert device.packets[1][:4] == [data0] + stuffed
+    assert await transact(usb_ls.read_transaction(0x15, 1), usb_packet.levels(data0, stuffed)) == (data0, stuffed)
+    assert [p[0] for p in device.packets] == [IN_PID, usb_packet.ACK]
+
+    # status stage (an empty OUT), then a keep-alive
+    assert await transact(usb_ls.write_transaction(usb_ls.OUT, 0x7F, 15, [], usb_ls.DATA1),
+                          usb_packet.levels(usb_packet.STALL)) == (usb_packet.STALL, [])
+    assert [p[0] for p in device.packets] == [OUT_PID, data1]
+    device.packets = []
+    await usb_command(dut, host, usb_ls.KEEP_ALIVE)
+    await ClockCycles(dut.clk, 10 * UsbDevice.BIT)
+    assert device.packets == ["keep-alive"]
+
+
+# ---- 10BASE-T transmit ------------------------------------------------------------------------------------------------
+
+async def fast_write(dut, host, addr, data):
+    """One register write with SCK at a sixth of the chip clock, the fastest the host link takes."""
+    host.set_pins(0, 0, 0)
+    await ClockCycles(dut.clk, 3)
+    word = (0x80 | addr) << 8 | data
+    for i in range(15, -1, -1):
+        host.set_pins(0, 0, word >> i & 1)
+        await ClockCycles(dut.clk, 3)
+        host.set_pins(1, 0, word >> i & 1)
+        await ClockCycles(dut.clk, 3)
+    host.set_pins(0, 1, 0)
+    await ClockCycles(dut.clk, 3)
+
+
+def ethernet_bytes(levels):
+    """Decode one frame from the level of TD+ - TD- (+1, 0, -1) at every clock: Manchester, 6 clocks a bit, starting with the
+    first half of the first preamble bit. Checks that every bit is exact. Returns the bytes after the start of frame."""
+    bits = []
+    for i in range(0, len(levels) - 5, 6):
+        bit = levels[i:i + 6]
+        if bit == [-1] * 3 + [1] * 3:
+            bits.append(1)
+        elif bit == [1] * 3 + [-1] * 3:
+            bits.append(0)
+        else:
+            break
+    tail = levels[6 * len(bits):]
+    assert set(tail) == {1}, f"after the last bit the line must stay high: {tail}"
+    # high time counted from the last transition: 250 ns at least
+    high = len(tail) + (3 if bits[-1] else 0)
+    assert 15 <= high <= 27, f"end-of-frame pulse of {high} clocks"
+    assert bits[:64] == [1, 0] * 31 + [1, 1], "preamble and start of frame"
+    data = bits[64:]
+    assert len(data) % 8 == 0, f"{len(data)} bits"
+    return [sum(b << i for i, b in enumerate(data[k:k + 8])) for k in range(0, len(data), 8)]
+
+
+@cocotb.test()
+async def test_ethernet_tx(dut):
+    """10BASE-T from a table: link pulses, then frames whose every bit is exact and whose CRC-32 is right,
+    from the longest to the shortest the program can send, written by a host at 10 MHz SCK."""
+    host = await start(dut)
+    await host.load_program(0, "eth_10base_t_tx")
+    await host.write(SEL, 0)
+    for reg, value in ((PIN_SCK, 11), (PIN_CS, 12), (PIN_LINE, 10), (PIN_IN, 10), (PER_LO, 1)):
+        await host.write(reg, value)
+    await host.write(CTRL, CTRL_ENABLE)
+    bursts, current, now = [], [], [0]
+
+    async def record():
+        nonlocal current
+        while True:
+            await RisingEdge(dut.clk)
+            now[0] += 1
+            out = int(dut.uio_out.value) & 3
+            assert out != 3
+            if out:
+                current.append(1 if out == 1 else -1)
+            elif current:
+                bursts.append(current)
+                current = []
+    cocotb.start_soon(record())
+    await ClockCycles(dut.clk, 10)
+    for _ in range(2):
+        await host.write(TX, 0)
+        await ClockCycles(dut.clk, 100)
+    assert bursts == [[1] * 6] * 2, "link pulses of 100 ns"
+
+    header = [0xFF] * 6 + [0x02, 0x00, 0x00, 0x00, 0x00, 0x01] + [0x88, 0xB5]      # broadcast, a local address and type
+    for last in (list(b"EMULATOR"), [0x00, 0xFF, 0x55], []):
+        bursts.clear()
+        body = header + [0x55] * 47 + [0xD5] + last
+        check = list(zlib.crc32(bytes(body)).to_bytes(4, "little"))
+        queue = header + last + check + [0]
+        await host.write(CTRL, 0)
+        for byte in [1] + queue[:7]:                # eight bytes wait before the start
+            await fast_write(dut, host, TX, byte)
+        await fast_write(dut, host, CTRL, CTRL_ENABLE)
+        start_clock = now[0]
+        for i, byte in enumerate(queue[7:], 7):     # each at the time the program's header gives, or as soon as the link can
+            room = 0 if i < 9 else 432 + 48 * (i - 9) if i < 15 else 1080 if i < 23 else 3420 + 48 * (i - 23)
+            while now[0] - start_clock < room - 90:             # the byte arrives at the end of the write
+                await RisingEdge(dut.clk)
+            await fast_write(dut, host, TX, byte)
+        await ClockCycles(dut.clk, 4000)
+        assert len(bursts) == 1, f"{len(bursts)} bursts"
+        got = ethernet_bytes(bursts[0])
+        assert got == body + check, f"{len(got)} bytes instead of {len(body) + 4}"
+        assert len(got) >= 64

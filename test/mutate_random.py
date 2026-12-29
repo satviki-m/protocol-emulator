@@ -47,6 +47,7 @@ def main():
     work = os.path.join(run_random.BUILD, "mutant_src")
     sim = os.path.join(run_random.BUILD, "mutant.vvp")
     sessions = [(f"random{s}", s, None) for s in range(6)] + [("stream0", 500, "stream"), ("edges", 701, "edges")] + \
+               stimulus.PULSE_SESSIONS + \
                [(p, 1000 + i, p) for i, p in enumerate(stimulus.shipped_programs())]
     detector = [(f"detect_{kind}", seed, f"detect-{kind}") for kind, seed, n in stimulus.DETECTOR_SESSIONS]
     length = {f"detect_{kind}": n for kind, seed, n in stimulus.DETECTOR_SESSIONS}

@@ -1,0 +1,78 @@
+# USB low-speed HOST: whole transactions (SETUP, OUT, IN) on one engine, with the turnaround times kept by the table.
+# Bit time = 8 ticks. Runs a list of commands from the host processor; each command starts with one byte N:
+#   N = 2..14   send a packet of N bytes: SYNC, PID and the rest, each BIT-REVERSED, CRC included. Stuffing, NRZI, the end
+#               of packet (SE0 SE0 J) and the driver enable are added here.
+#   N = 0       receive the reply. The host gets PID and all bytes after it (bit-reversed, CRC16 included), then a status
+#               byte (bit 0: CRC16 good, bit 1: stuffing error). No reply within the timeout: only the status byte.
+#   N = 15      keep-alive: an end of packet alone (one is needed every millisecond while nothing else is sent)
+# So a transaction is queued as a whole:
+#   SETUP / OUT:  [token] [data packet] 0           the reply is a handshake
+#   IN:           [token] 0 [ACK]                   the ACK goes out by itself, in time, only after a good CRC16
+# After a reply without a good CRC16 (a handshake such as NAK, a damaged packet, silence) nothing more is sent until the
+# transmit FIFO is empty: the host clears it (FIFO_CLEAR) to drop an ACK that must not be sent, and goes on.
+# Outputs, as in usb_ls_packet_tx: line = D- (J = 1), sck = 1 while both lines must be low (SE0), cs = driver enable,
+# active low. Inputs: input 1 = D-, input 2 = D+.
+# Requires: stuffing (limit 6, ones only), NRZI, resynchronisation, the CRC-16 of data packets, PULSE_TIMEOUT = 144
+# (18 bit times). The transmit FIFO holds 8 bytes: for a longer packet the host must keep up with the wire (a byte is
+# 64 ticks, 5.3 us) and likewise when it reads a long reply.
+# A bus reset (10 ms of SE0) is a keep-alive with a tick period of 37500.
+program usb_ls_host
+  state IDLE  { dwell 0; pins line=1 sck=0 cs=1;
+                on tx_nonempty -> LEN;  else -> IDLE }
+  state LEN   { dwell 0; pull;
+                else -> DEC }
+  state DEC   { dwell 0; c1 = sh;
+                on c1_zero -> RXW;  else -> DEC2 }
+  # 15 wraps to 0 here; PULL takes the 1 back
+  state DEC2  { dwell 0; c1++;
+                on c1_zero -> KEEP;  else -> WAIT }
+
+  # ---- send N bytes: first bit, six in a loop, last bit; a stuff bit may follow any of them
+  state WAIT  { dwell 0;
+                on tx_nonempty -> PULL;  else -> WAIT }
+  state PULL  { dwell 0; pull; c1--; pins cs=0;
+                else -> B1 }
+  state B1    { dwell 7; send_raw; c0 = 6;
+                on stuff_due -> BS;  else -> B }
+  state B     { dwell 7; send_raw; c0--;
+                on stuff_due -> BS;  on c0_zero -> BL;  else -> B }
+  state BS    { dwell 7; send_stuff;
+                on c0_zero -> BL;  else -> B }
+  state BL    { dwell 7; send_raw; c1--;
+                on stuff_due -> BLS;  on c1_zero -> SE0;  else -> B1 }
+  state BLS   { dwell 7; send_stuff;
+                on c1_zero -> SE0;  else -> B1 }
+  state KEEP  { dwell 0; pins cs=0;
+                else -> SE0 }
+  # end of packet, then the bus is released for at least two bit times in all before the next packet
+  state SE0   { dwell 15; pins line=0 sck=1;
+                else -> J }
+  state J     { dwell 7; pins line=1 sck=0;
+                else -> REL }
+  state REL   { dwell 7; pins cs=1;
+                else -> IDLE }
+
+  # ---- receive: the first K of SYNC is D+ high
+  state RXW   { dwell 0; rx_start;
+                on in2_high -> HALF;  on timeout -> ST;  else -> RXW }
+  state HALF  { dwell 1; c0 = 8;
+                else -> SYNC }
+  state SYNC  { dwell 7; recv_raw; c0--;
+                on c0_zero -> PS;  else -> SYNC }
+  state PS    { dwell 0; c0 = 8;
+                else -> PID }
+  state PID   { dwell 7; recv_raw; c0--;
+                on c0_zero -> PP;  else -> PID }
+  state PP    { dwell 0; push; c0 = 8;
+                on se0 -> ST;  else -> D }
+  state D     { dwell 7; recv_data; c0--;
+                on c0_zero -> DP;  on se0 -> ST;  else -> D }
+  state DP    { dwell 0; push; c0 = 8;
+                on se0 -> ST;  else -> D }
+  state ST    { dwell 0; push_status;
+                else -> GAP }
+  # let the other side finish its end of packet; then an ACK that is waiting starts 2 to 7 bit times after it
+  state GAP   { dwell 31;
+                on crc_ok -> IDLE;  else -> HOLD }
+  state HOLD  { dwell 0;
+                on tx_nonempty -> HOLD;  else -> IDLE }

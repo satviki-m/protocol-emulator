@@ -25,6 +25,11 @@ check() {  # suite program sed-expression
     uart_tx|spi_master|i2c_master|i2c_arb)
       cp "$p" "$work/c/programs/original_$2.sm"
       sed -i "/invgen.py/s#programs/$2\\.sm#programs/original_$2.sm#; /-f \(uart_tx\|spi_prove\|i2c_prove\|i2c_arb_prove\)\.sby/d" "$run" ;;
+    spi_modes)                                                   # one program at a time; it uses its neighbours' monitors
+      cp -r "$root/formal/spi_master" "$root/formal/spi_peripheral" "$work/c/formal/"
+      PARTS=$(echo "$2" | sed 's/spi_\(.\).*_mode/\1/'); export PARTS
+      cp "$p" "$work/c/programs/original.sm"
+      sed -i 's/^  prove.*/  :/; /invgen.py/s#[$]PROG#../../programs/original.sm#' "$run" ;;
     i2c_full) sed -i 's/^job prove prove.*/:/; /^# Mutants/,$d' "$run" ;;
   esac
   sed "$3" "$p" > "$p.new"
@@ -42,6 +47,12 @@ check uart_tx        uart_tx              's/on tx_nonempty -> START/on never ->
 check uart_rx        uart_rx              's/on in_low -> START/on never -> START/'
 check spi_master     spi_master_mode0     's/on tx_nonempty -> ASSERT/on never -> ASSERT/'
 check spi_peripheral spi_peripheral_mode0 's/on tx_nonempty -> LOAD;  on in2_high -> EMPTY/on never -> LOAD;  on never -> EMPTY/'
+check spi_modes      spi_master_mode1     's/on tx_nonempty -> ASSERT/on never -> ASSERT/'
+check spi_modes      spi_master_mode2     's/on tx_nonempty -> ASSERT/on never -> ASSERT/'
+check spi_modes      spi_master_mode3     's/on tx_nonempty -> ASSERT/on never -> ASSERT/'
+check spi_modes      spi_peripheral_mode1 's/on tx_nonempty -> LOAD;  on in2_high -> FIRST/on never -> LOAD;  on never -> FIRST/'
+check spi_modes      spi_peripheral_mode2 's/on tx_nonempty -> LOAD;  on in2_low -> EMPTY/on never -> LOAD;  on never -> EMPTY/'
+check spi_modes      spi_peripheral_mode3 's/on tx_nonempty -> LOAD;  on in2_low -> FIRST/on never -> LOAD;  on never -> FIRST/'
 check i2c_master     i2c_master_write1    's/on tx_nonempty -> STARTC/on never -> STARTC/'
 check i2c_arb        i2c_master_arb       's/on tx_nonempty -> STARTC/on never -> STARTC/'
 check i2c_full       i2c_master           's/on tx_nonempty -> CMD/on never -> CMD/g'

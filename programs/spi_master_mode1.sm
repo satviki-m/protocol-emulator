@@ -1,0 +1,16 @@
+# SPI master, mode 1 (CPOL=0, CPHA=1), 8 bits, MSB first. Half period = 4 ticks (dwell 3).
+# SCK idles low. MOSI changes on the leading (rising) edge, MISO is sampled on the trailing (falling) edge,
+# CS is low around the whole frame.
+program spi_master_mode1
+  state IDLE     { dwell 0; pins sck=0 cs=1;
+                   on tx_nonempty -> ASSERT;  else -> IDLE }
+  state ASSERT   { dwell 3; pins cs=0; pull; c0 = 8;
+                   else -> LEAD }
+  state LEAD     { dwell 3; pins sck=1; shift_out_msb; c0--;
+                   else -> TRAIL }
+  state TRAIL    { dwell 3; pins sck=0; sample;
+                   on c0_zero -> DONE;  else -> LEAD }
+  state DONE     { dwell 3; push;
+                   else -> DEASSERT }
+  state DEASSERT { dwell 3; pins cs=1;
+                   else -> IDLE }

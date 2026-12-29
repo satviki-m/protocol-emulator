@@ -1,12 +1,14 @@
-// Program-level proof: SPI master mode 0 (programs/spi_master_mode0.sm) on the real engine RTL against an
+// Program-level proof: SPI master (programs/spi_master_mode0.sm; the other modes with -DCPOL or -DCPHA, see
+// formal/spi_modes) on the real engine RTL against an
 // independent spec monitor, for every byte sequence, every MISO behaviour and every tick pattern.
 //
 // Spec (tick time, k = ticks since the byte was taken; half period = 4 ticks):
-//   CS_n is low for k in [0,72) and high otherwise; SCK idles low;
-//   bit i (MSB first, i = 0..7) is on MOSI for k in [4+8i, 12+8i) and SCK is high for k in [8+8i, 12+8i);
-//   so SCK rises exactly 8 times, MOSI is stable across every rising edge, and changes only while SCK is low.
-//   The byte handed to the host (rx_push, once, at k = 68) equals the 8 MISO values present at the rising edges,
-//   first sample = MSB.
+//   CS_n is low for k in [0,72) and high otherwise; SCK idles at CPOL;
+//   bit i (MSB first, i = 0..7) is on MOSI for k in [4+8i, 12+8i) and SCK is at its other level for the second half of
+//   that time (CPHA 0) or the first half (CPHA 1);
+//   so SCK pulses exactly 8 times and MOSI is stable across every sampling edge, which is always in the middle.
+//   The byte handed to the host (rx_push, once, at k = 68) equals the 8 MISO values present at the sampling edges (the
+//   leading edges with CPHA 0, the trailing ones with CPHA 1), first sample = MSB.
 // The engine only takes a byte it was offered and never starts a frame inside a frame.
 `default_nettype none
 `include "table.vh"
@@ -18,6 +20,16 @@ module spi_proof (
     input wire [7:0] tx_data,
     input wire       miso
 );
+`ifdef CPOL
+  localparam POL = 1'b1;
+`else
+  localparam POL = 1'b0;
+`endif
+`ifdef CPHA
+  localparam PHA = 1'b1;
+`else
+  localparam PHA = 1'b0;
+`endif
   wire pop, rx_push, line, sck, cs_n;
   wire [7:0] rx_data, rx_o, sh;
   wire [ABITS-1:0] state;
@@ -56,20 +68,21 @@ module spi_proof (
     end
   end
 
-  // observe the pins: MISO is captured at every rising edge of SCK (value just before the edge)
-  reg sck_q = 1'b0, miso_q = 1'b0;
+  // observe the pins: MISO is captured at every sampling edge of SCK (value just before the edge)
+  reg sck_q = POL, miso_q = 1'b0;
   reg [7:0] rxm = 8'd0;
+  wire sampling = sck != sck_q && sck == (POL ^ PHA ^ 1'b1);     // rising in modes 0 and 3, falling in 1 and 2
   always @(posedge clk) begin
     sck_q <= sck; miso_q <= miso;
     if (!rst_n) rxm <= 8'd0;
-    else if (sck && !sck_q) rxm <= {rxm[6:0], miso_q};
+    else if (sampling) rxm <= {rxm[6:0], miso_q};
   end
-  wire [7:0] rxm_eff = (sck && !sck_q) ? {rxm[6:0], miso_q} : rxm;   // includes the edge seen this cycle
+  wire [7:0] rxm_eff = sampling ? {rxm[6:0], miso_q} : rxm;   // includes the edge seen this cycle
 
   wire [6:0] kb   = k - 7'd4;
   wire [2:0] bidx = kb[5:3];                                   // which bit (0 = MSB) for k in [4,68)
   wire       exp_mosi = byte_q[3'd7 - bidx];
-  wire       exp_sck  = (k >= 7'd8 && k < 7'd68) && (((k - 7'd8) & 7'd7) < 7'd4);
+  wire       exp_sck  = POL ^ (k >= 7'd4 && k < 7'd68 && (kb[2] ^ PHA));
 
   reg pushed = 1'b0;
   always @(posedge clk) begin
@@ -84,7 +97,7 @@ module spi_proof (
       if (k >= 7'd4 && k < 7'd68) assert (line == exp_mosi);
     end else begin
       assert (cs_n == 1'b1);
-      assert (sck == 1'b0);
+      assert (sck == POL);
     end
     if (pop)     assert (tx_valid);
     if (pop)     assert (!active);

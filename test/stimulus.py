@@ -21,6 +21,12 @@ from chip_model import AB, AW, NS, W, REGISTERS  # noqa: E402
 PROGRAMS = os.path.join(os.path.dirname(__file__), "..", "programs")
 
 
+# Extra sessions of servo_rx, with seeds of their own: the pulse timer shows on the pins only through the few programs that
+# measure pulses, and not in every session. (A program's usual seed is its place in the list, so it moves when a program is
+# added; these stay.)
+PULSE_SESSIONS = [(f"pulse{seed}", seed, "servo_rx") for seed in (801, 803, 805)]
+
+
 def shipped_programs():
     return sorted(f[:-3] for f in os.listdir(PROGRAMS) if f.endswith(".sm"))
 

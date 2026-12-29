@@ -74,6 +74,7 @@ def plan(seeds, cycles):
     jobs += [(f"stream{s}", 500 + s, cycles, "stream") for s in range(4)]
     jobs += [("extremes", 700, cycles, "extremes"), ("edges", 701, cycles, "edges")]
     jobs += [(f"detect_{kind}", seed, n, f"detect-{kind}") for kind, seed, n in stimulus.DETECTOR_SESSIONS]
+    jobs += [(name, seed, cycles, program) for name, seed, program in stimulus.PULSE_SESSIONS]
     jobs += [(p, 1000 + i, cycles, p) for i, p in enumerate(stimulus.shipped_programs())]
     return jobs
 
