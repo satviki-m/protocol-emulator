@@ -21,8 +21,8 @@ stop it with Ctrl+C.
 | Program | What it does |
 |---------|--------------|
 | `uart_tx`, `uart_rx` | Send, or receive, serial data (8N1) |
-| `spi_master_mode0` | SPI master: send a byte and read the answer |
-| `spi_peripheral_mode0` | SPI peripheral, without chip select |
+| `spi_master_mode0` to `spi_master_mode3` | SPI master: send a byte and read the answer |
+| `spi_peripheral_mode0` to `spi_peripheral_mode3` | SPI peripheral, without chip select |
 | `i2c_master_write1`, `i2c_master_arb` | I2C master writing one byte; `_arb` backs off if another master wins |
 | `i2c_target` | I2C target (slave): receives the bytes a master writes to its address |
 | `can_frame_tx` | Send a CAN frame |
@@ -30,6 +30,8 @@ stop it with Ctrl+C.
 | `can_frame_rx_ack` | Receive CAN frames with 0 to 8 data bytes and acknowledge the good ones |
 | `can_error_frame` | Watch for CAN error frames, or send one |
 | `usb_ls_token_tx`, `usb_ls_token_tx_eop` | Send a USB low-speed token; `_eop` adds the end of packet |
+| `usb_ls_host` | USB low-speed host: whole transactions |
+| `eth_10base_t_tx` | 10BASE-T Ethernet: link pulses and frames |
 | `usb_ls_packet_tx` | Send a USB low-speed handshake or data packet |
 | `usb_ls_token_rx`, `usb_ls_token_rx_eop` | Receive USB low-speed tokens; `_eop` waits for the end of packet |
 | `ws2812_tx` | Drive WS2812 (NeoPixel) LEDs |

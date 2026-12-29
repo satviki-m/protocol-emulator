@@ -10,10 +10,10 @@ older claim table is in [history.md, section 9.4](history.md#94-what-is-proved-a
 | **tested** | simulation with chosen or random stimulus |
 | **not checked** | nothing in the repository checks it |
 
-Written for the tree at `4306511`. The proofs and the cocotb tests were not all re-run for this page.
+Updated for `main` at `324dae7` (the same files as `479c304`), where the CI proof, test and layout jobs ran.
 
-**Short version.** The engine is proved equal to a second description of it for any program table; 28 of the 40 programs
-have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 9 have
+**Short version.** The engine is proved equal to a second description of it for any program table; 34 of the 48 programs
+have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 13 have
 neither. The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved block by block. Of the protocol detector,
 **the transmit gate, the controller and parts of the measurement are proved**; recognition itself is tested only. Nothing has run on an FPGA board or silicon, or against a real
 device. The biggest gaps are in section 6.
@@ -68,6 +68,7 @@ other property, so a wrong one makes the job fail.
 | `uart_tx` | the line is the 8N1 frame for every byte sequence and tick pattern | proved, depth 8 | the FIFO holds a byte until taken | yes | none |
 | `uart_rx` | glitch rejection, sample instants, the byte delivered only with a high stop bit, framing flag; any waveform | proved, depth 4 | reset first | yes | 4 |
 | `spi_master_mode0` | framing, MOSI bits and edges, received byte equals the sampled MISO | proved, depth 8 | FIFO holds its byte | yes | none |
+| `spi_master_mode1` to `3`, `spi_peripheral_mode1` to `3` (`formal/spi_modes`) | the same as for mode 0, each against the rules of its mode | proved, depth 4 to 8 | those of the mode 0 proofs | yes | 4 each |
 | `spi_peripheral_mode0` | both directions against a mode 0 controller | proved, depth 4 | each SCK level lasts 4 ticks or more; a reply is queued 8 ticks ahead; whole bytes only (no chip select) | yes | 4 |
 | `i2c_master_write1` | start, data, ACK or NACK, stop | proved, depth 8 | the target pulls SDA only in the ACK slot; no clock stretching | yes | one, in the workflow |
 | `i2c_master_arb` | the same, plus releasing the bus on lost arbitration | proved, depth 8 | another master acts only inside the address, data and ACK window | yes | none |
@@ -97,7 +98,7 @@ of a real waveform; that is tested only.
 
 ## 4. Simulation
 
-**Directed tests** (`test/test.py`, 45 tests, and `test/test_detect.py`, 2, in CI): each protocol against a Python model
+**Directed tests** (`test/test.py`, 56 tests, and `test/test_detect.py`, 2, in CI): each protocol against a Python model
 of the other side, the host interface, FIFO overflow flag from reset, interrupt level, two engines watching each other,
 clock skew for USB, error frames. The two detector tests go through the chip's pins only: a UART and a made-up protocol
 are found, reported on `P5`, and `P12` is pulled only when the safeguards hold. They are skipped on the gate netlist. No
@@ -108,14 +109,19 @@ cycle-accurate Python model (`test/chip_model.py`), every output pin on every cl
 and SPI host traffic, and each shipped program. It prints a functional coverage report. `test/mutate_random.py` breaks
 single lines of the RTL and expects the random test to notice each. The model was written from the RTL, so this finds
 disagreement between two descriptions, not a wrong intention. The model includes the pulse timer, the protocol detector
-and its transmit gate (`test/detector_model.py`, written to follow the RTL clock by clock). Run on the tree at `4306511`:
-**81 of 81 sessions** agree and all 256 functional coverage bins are hit. The detector's part is a comparison with a
-second description of the same RTL, not with the Python model of section 4a.
+and its transmit gate (`test/detector_model.py`, written to follow the RTL clock by clock). On the
+hardware of `479c304` with all 48 programs: **95 of 95 sessions** (6.7 million clocks) agree and all 266 functional
+coverage bins are hit; 16 of 16 planted bugs are caught. The detector's part is a comparison with a second description of
+the same RTL, not with the Python model of section 4a.
 
-**Coverage** (`test/coverage_icarus.py`, random and directed sessions): the commit that last extended it reports every
-line, branch and conditional operator of `src/` and 9356 of 9363 bits toggled both ways (the other 7 constants). Not
-re-run for this page, and recorded before the random test drove the detector. No result of the Verilator job
-(`coverage.yaml`) is recorded here.
+**Coverage** (Verilator, `coverage.yaml`, commit `479c304`, directed and random cocotb tests): **97.6 % of lines** (525 of
+538), **97.9 % of branches** (706 of 721), **92.9 % of toggles** (12,584 of 13,548). Every engine, host and pin module has
+all lines and branches covered; what is missing is in the detector (`detect_measure` 92 % of lines, `autodetect` 98 %).
+
+**New program tests.** Besides the plain exchange they check the rules of the bus: `test_spi_master_modes` the set-up and
+hold time at every sampling edge; `test_i2c_fast_mode` every fast-mode time limit at 390 kHz; `test_usb_host_transactions`
+the turnaround times, the published CRC5 and CRC16, and that a NAK, a damaged packet and silence are **not** acknowledged;
+`test_ethernet_tx` every half bit, the preamble, the end-of-frame pulse and the CRC-32 of whole frames.
 
 **Host software** (`sw/tests/`, in CI): compiler and upload images, the MicroPython library and web page against a fake
 chip. Never on a board. `test_bringup.py` runs the demos of [bringup.md](bringup.md) on the whole-chip model; it is skipped
@@ -161,13 +167,12 @@ answers into "unknown". None of this says how a real wire behaves.
 
 | Run | Result |
 |-----|--------|
-| Layout of commit `ef7188e` | DRC, LVS and antenna checks passed, about 39 % of the area used, **setup timing failed** at the slow corner (-2.6 ns at 60 MHz) |
-| gds run #12, commit `b4e4820` (as reported from CI; not recorded elsewhere in the repository) | built; precheck and gate-level test passed; **60 MHz timing not yet read** |
+| gds on pull request 3, commit `479c304` | layout, precheck and gate-level test passed; **60 MHz met** at the slow corner |
+| the same run | 1.27 ns of slack at the slow corner (about 65 MHz); 49 % of the 8x4 core, 39,899 cells without fill |
 
-`b4e4820` is older than the byte FIFO fix, the pulse-width timer and the detector. **The design in `src/` now has not been
-hardened.** With the detector, Yosys counts 21,126 generic cells for the whole chip against 14,353 before; scaled from the
-last run that is about 57 % of the core against a placement target of 60 % ([autodetect.md](autodetect.md), section 11):
-an estimate, with little room left. No netlist equivalence check of the whole chip. No silicon, pad speed or jitter data.
+Earlier runs missed 60 MHz at the slow corner (53.7 to 56.0 MHz); the fixes moved decisions into flip-flops and are
+covered by the proofs and the random test.  No netlist equivalence
+check of the whole chip beyond the gate-level test. No silicon, pad speed or jitter data.
 
 ## 6. Known defects and gaps
 
@@ -195,7 +200,7 @@ an estimate, with little room left. No netlist equivalence check of the whole ch
   tested. Nor whether the gate's inputs mean what their names say.
 * Table memory, tick generator, input synchronizers, `engine_block` and the top level as formal properties.
 * Two engines together: pins shared, one reading the other.
-* 11 of the 40 programs have no formal result at all, and one has only the bounded check.
+* 13 of the 48 programs have no formal result at all (`usb_ls_host` and `eth_10base_t_tx` among them), and one has only the bounded check.
 * `explore/` holds checks of design variants. CI runs none of them, and they are not claims about `src/`.
 
 **Limits of the method**
@@ -216,20 +221,9 @@ python -m unittest discover -s sw/tests
 
 ## 8. Claims not re-checked
 
-These are stated in the documents but were not confirmed when this page was last written:
-
 | Claim | What it rests on |
 |-------|------------------|
-| The formal proofs pass on the current tree | earlier runs and commit messages; not all re-run since the last changes |
-| The 47 cocotb tests pass | not run for this page |
-| The CI workflows pass | no CI result is recorded in the repository |
-| Layout results: DRC, LVS, antenna, area, timing, precheck, gate-level test (section 5) | reports of CI runs on older commits |
-| About 57 % of the core for the present design | a scaled Yosys cell count, not a layout |
-| Coverage of every line, branch and conditional operator | a commit message |
-| The detector RTL agrees with the Python model | a co-simulation that is not in the repository |
-| `vacuity.sh` fails every suite it lists | the commit that added the progress checks had completed only some of the runs; later commit messages report the rest |
+| The detector RTL agrees with the Python model on 220,000 events | a co-simulation that is not in the repository |
 | Anything about the board, MicroPython, real devices or silicon | never tried |
-| The competition's deadline and judging criteria | the organizers' announcement, not re-read |
 
 The detector accuracy numbers (section 4a) come from the scripts named there and can be repeated.
-
