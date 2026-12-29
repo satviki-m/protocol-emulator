@@ -127,9 +127,9 @@ class Fifo:
 
 class Stuff:
     def __init__(self):
-        self.run, self.last = 0, 0
+        self.run, self.last, self.due = 0, 0, 0     # due: a flip-flop in src/stuff_tracker.v
 
-    def step(self, restart, step, bit, only_ones):
+    def step(self, restart, step, bit, only_ones, limit):
         if restart:
             self.run, self.last = 0, 0
         elif step:
@@ -138,6 +138,7 @@ class Stuff:
             else:
                 self.run = (self.run + 1) & 15 if bit == self.last else 1
             self.last = bit
+        self.due = int(self.run >= limit)
 
 
 def field(word, lo, width):
@@ -179,7 +180,7 @@ class Engine:
         kept = self.crc_mask                                # decoded from `width` a clock ago
 
         # ---- the next state, from the word of the current one ----
-        due = self.t_stuff.run >= limit
+        due = self.t_stuff.due
         t_due = stuff_en and due
         cv = [1, self.c0 == 0, not self.tx.empty, 0, self.rxr & 1, (self.rxr & 1) != self.line, t_due,
               not miso, miso, self.c1 == 0, not miso and not miso2, not miso2, miso2,
@@ -221,7 +222,7 @@ class Engine:
         level = nrz if nrzi_en else wbit
 
         # ---- receive pipeline ----
-        x_due = self.x_stuff.run >= limit
+        x_due = self.x_stuff.due
         bit = int(level_in == self.x_prev) if nrzi_en else level_in
         valid = recv and not (stuff_en and x_due)
         stuff_error = recv and stuff_en and x_due and bit != (0 if only_ones else self.x_stuff.last ^ 1)
@@ -287,7 +288,7 @@ class Engine:
         elif send and op == 9:
             fb = ((self.t_crc >> self.crc_msb) & 1) ^ databit
             self.t_crc = ((self.t_crc << 1) & kept) ^ (poly & kept if fb else 0)
-        self.t_stuff.step(not erst or pull, send and stuff_en, wbit, only_ones)
+        self.t_stuff.step(not erst or pull, send and stuff_en, wbit, only_ones, limit)
         if not erst or pull:
             self.t_prev = 1
         elif send:
@@ -299,7 +300,7 @@ class Engine:
             self.x_crc = ((self.x_crc << 1) & kept) ^ (poly & kept if fb else 0)
         self.x_ok = int(self.x_crc == (residue & mask))      # the flag follows the register it is taken from
         self.crc_mask, self.crc_msb = mask, msb
-        self.x_stuff.step(not erst or rx_start, recv and stuff_en, bit, only_ones)
+        self.x_stuff.step(not erst or rx_start, recv and stuff_en, bit, only_ones, limit)
         if not erst or rx_start:
             self.x_prev = 1
         elif recv:
