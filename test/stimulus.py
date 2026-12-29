@@ -270,8 +270,16 @@ def traffic(kind, rng):
     else:                                                   # one asynchronous wire, the other one noise
         other = noise(rng)
         bit = {"can": 120, "uartfast": 60}.get(kind, 64)   # 60: no tick period comes within 3 %
+        sent = 0
         while True:
-            if kind in ("uart", "uart7", "uartfast"):
+            if kind == "uart30":
+                # 30 good frames, then a pulse off the bit grid, over and over: one frame short of what opens the gate
+                sent += 1
+                if sent % 31 == 0:
+                    for n, level in ((20 * bit, 1), (bit * 3 // 2, 0), (20 * bit, 1)):
+                        for _ in range(n):
+                            yield level, next(other)
+            if kind in ("uart", "uart7", "uartfast", "uart30"):
                 data = 7 if kind == "uart7" else 8
                 word = rng.getrandbits(data)
                 levels = [0] + [word >> i & 1 for i in range(data)] + [1] * rng.choice([1, 1, 2, 3, 14])
@@ -288,7 +296,8 @@ def traffic(kind, rng):
 
 # (what is on the bus, seed, clocks) of the detector sessions of the random tests
 DETECTOR_SESSIONS = [("spi", 800, 80000), ("i2c", 811, 80000), ("uart", 812, 100000), ("can", 803, 200000),
-                     ("uart7", 804, 100000), ("uartfast", 805, 80000), ("junk", 806, 60000)]
+                     ("uart7", 804, 100000), ("uartfast", 805, 80000), ("junk", 806, 60000),
+                     ("uart30", 812, 200000)]
 
 
 def puller_words():

@@ -254,7 +254,11 @@ module autodetect (
   wire        both_idle = clocked_loaded ? (clock_rests && data_now == was_data) : a == line_idle;
   always @(posedge clk) was_data <= data_now;
   wire        calm = both_idle && (state == S_WAIT || (tx_request & tx_pads) == 2'b00);
-  wire [23:0] needed = clocked_loaded ? {2'd0, clock_half, 2'b00} : {1'b0, unit, 3'b000} + {3'b000, unit, 1'b0};
+  // Registered: it is only used in S_WAIT and S_RUN, where the measurement has long stopped changing, and the choice of
+  // clock input, the adder and the comparison with `quiet` are too long a path for one clock.
+  reg  [23:0] needed;
+  always @(posedge clk)
+    needed <= clocked_loaded ? {2'd0, clock_half, 2'b00} : {1'b0, unit, 3'b000} + {3'b000, unit, 1'b0};
   assign ready = state == S_RUN && calm && quiet >= needed;
 
   // ---- what may send: only a signature match, and only on the pads that protocol's sender uses ----

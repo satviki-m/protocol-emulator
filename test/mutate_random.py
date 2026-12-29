@@ -25,7 +25,7 @@ MUTANTS = [
     ("tick_gen.v", "(count + 16'd1 >= period)", "(count >= period)", "tick one clock late"),
     ("host_spi_slave.v", "if (bit_count == 4'd15 && is_write) begin", "if (bit_count == 4'd15) begin",
      "a read access also writes"),
-    ("stuff_tracker.v", "assign stuff_due = (run >= limit);", "assign stuff_due = (run > limit);", "stuff bit a bit late"),
+    ("stuff_tracker.v", "assign stuff_due = due;", "assign stuff_due = (run > limit);", "stuff bit a bit late"),
     ("engine_block.v", "assign busy       = enable && (state != 0);", "assign busy       = (state != 0) || enable;",
      "STATUS says busy when idle"),
     ("engine_slice.v", "width <= timer_next;", "width <= timer;", "pulse width one tick short"),

@@ -47,7 +47,8 @@ module tx_pipeline (
   crc_serial crc_unit (
       .clk(clk), .rst_n(rst_n), .restart(restart),
       .step(send && kind == KIND_DATA), .drain(send && kind == KIND_CRC), .bit_in(data_bit),
-      .width(crc_width), .poly(crc_poly), .init(crc_init), .crc(crc));
+      .width(crc_width), .poly(crc_poly), .init(crc_init), .crc(crc),
+      /* verilator lint_off PINCONNECTEMPTY */ .crc_next() /* verilator lint_on PINCONNECTEMPTY */);
 
   // 3. the stuffer watches every bit that goes on the wire
   stuff_tracker stuffer (

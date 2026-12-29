@@ -10,7 +10,8 @@
 module stuff_tracker (
     input  wire clk,
     input  wire rst_n,
-    input  wire [3:0] limit,    // run length that makes a stuff bit due (CAN 5, USB 6); change only between frames
+    input  wire [3:0] limit,    // run length that makes a stuff bit due (CAN 5, USB 6); change only between frames,
+                                // and it takes one clock to be seen
     input  wire only_ones,      // 0: count runs of either value (CAN)   1: count only runs of ones (USB)
     input  wire restart,        // start of a new frame: forget the history
     input  wire step,           // one bit time has passed; wire_bit is valid
@@ -22,22 +23,38 @@ module stuff_tracker (
 );
   reg       last;             // the previous bit on the wire
   reg [3:0] run;              // how many bits in a row have been counted (see above)
+  reg       due;              // run has reached the limit
 
   assign run_count = run;
   assign last_bit  = last;
-  assign stuff_due = (run >= limit);
+  assign stuff_due = due;
   assign stuff_bit = only_ones ? 1'b0 : ~last;
+
+  // CAN counts bits equal to the previous one; USB counts ones.
+  wire       grows = only_ones ? wire_bit : (wire_bit == last);
+  wire [3:0] longer  = run + 4'd1;
+  wire [3:0] fresh   = only_ones ? 4'd0 : 4'd1;         // the run after a bit that ends it
+
+  // `due` is run >= limit, in a flip-flop: the limit is compared with each value run can take, ahead of the clock edge, so
+  // the signals that arrive late (step, the bit) only pick one. Comparing after the edge was too long a path for one
+  // clock (60 MHz) in front of the engine's next-state logic.
 
   always @(posedge clk) begin
     if (!rst_n || restart) begin
       last <= 1'b0;
       run  <= 4'd0;
+      due  <= (limit == 4'd0);
     end else if (step) begin
       last <= wire_bit;
-      if (only_ones)
-        run <= wire_bit ? run + 4'd1 : 4'd0;            // ones extend the run, a zero ends it
-      else
-        run <= (wire_bit == last) ? run + 4'd1 : 4'd1;  // equal bit extends the run, a different bit starts a new one
-    end
+      run  <= grows ? longer : fresh;
+      due  <= grows ? (longer >= limit) : (fresh >= limit);
+    end else
+      due  <= (run >= limit);
   end
+`ifdef FORMAL
+  reg       f_past = 1'b0;
+  reg [3:0] f_limit;
+  always @(posedge clk) begin f_past <= 1'b1; f_limit <= limit; end
+  always @(posedge clk) if (f_past && limit == f_limit) assert (due == (run >= limit));
+`endif
 endmodule

@@ -18,7 +18,7 @@ mutant() {                        # job sed-expression
   grep -q "Assert failed" mutant.log || { echo "mutant run did not finish: $2"; exit 1; }
   echo "mutant rejected, with a counterexample: $2"
 }
-mutant prove "s/sub_inc == {1'b0, unit_r\[19:1\]}/sub_inc == unit_r/"
+mutant prove "s/sub_next == {1'b0, unit_r\[19:1\]}/sub_next == unit_r/"
 mutant prove "s/assign confirmed = kind != 2'd0 \&\& count == 5'd31;/assign confirmed = kind != 2'd0 \&\& count == 5'd0;/"
 mutant prove "s/DECIDE_EDGES = 8'd255/DECIDE_EDGES = 8'd4/"
 mutant prove "s/(best >= FRAMES_NEEDED)/(best >= 4'd0)/"

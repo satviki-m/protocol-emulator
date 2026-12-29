@@ -202,7 +202,7 @@ module detect_measure (
   wire measure = pulse_a && !learn && !restart;
 
   wire [19:0] to_next   = unit_r - sub;                        // sub < unit_r: it restarts at every edge and unit
-  wire        half_up   = sub >= to_next;
+  wire        half_up   = {sub, 1'b0} >= {1'b0, unit_r};        // sub >= to_next, without waiting for the subtractor
   wire [6:0]  rounded   = {1'b0, units} + {6'd0, half_up};
   wire [19:0] remainder = half_up ? to_next : sub;
   wire        pause     = rounded >= PAUSE_UNITS;
@@ -211,7 +211,9 @@ module detect_measure (
   wire [22:0] sum       = ones_total + {3'd0, wa} + 23'd4;
   wire [19:0] refined   = sum[22:3];
   wire [19:0] unit_meas = refine ? refined : unit_r;           // the unit after this pulse has been measured
-  wire        off       = !pause && rounded <= 7'd15 && remainder > (unit_meas >> 2);
+  // compared with both units side by side: comparing with unit_meas would wait for `refine`, a second long chain
+  wire        far       = refine ? remainder > (refined >> 2) : remainder > (unit_r >> 2);
+  wire        off       = !pause && rounded <= 7'd15 && far;
   wire [3:0]  run_len   = (rounded > 7'd15) ? 4'd15 : rounded[3:0];
   wire [7:0]  bu_sum    = {2'd0, burst_units} + {1'b0, rounded};
 
@@ -224,8 +226,11 @@ module detect_measure (
   // a stored unit is at least 4 (formal/detect_timing proves the behaviour is the same).
   wire        counting = unit_r != SAT || (learn && wa < unit_r) || restart;
   // the unit changes only at an edge of A, where sub1 is 0: the count reaches it exactly, it never passes it
-  wire [19:0] sub_inc   = sub1 + 20'd1;
-  wire        unit_done = sub_inc == unit_r;
+  // The adder works on the stored count, so that it does not wait for `step`; after an edge the count is 1, which is
+  // never a whole or a half unit (a unit is at least 4).
+  wire [19:0] sub_next  = sub + 20'd1;
+  wire [19:0] sub_inc   = edge_a_now ? 20'd1 : sub_next;
+  wire        unit_done = !edge_a_now && sub_next == unit_r;
   wire [19:0] sub2   = !counting ? sub1 : unit_done ? 20'd0 : sub_inc;
   wire [5:0]  units2 = (counting && unit_done && units1 != 6'd63) ? units1 + 6'd1 : units1;
 
@@ -295,7 +300,8 @@ module detect_measure (
   // ---- frame trials: for each length, how many frames in a row end with the line idle? ----
   // No timers: the bit-time counter restarts on every edge and gives one mid-bit strobe per bit time, shared by all
   // six trials, so each resynchronizes the way a UART receiver does.
-  wire strobe   = counting && step && sub_inc == {1'b0, unit_r[19:1]};   // not sub2: that waits for unit_done too
+  // No `counting` here: it waits for `restart`, and while the unit is unknown the counter stays at 0 anyway.
+  wire strobe   = step && !edge_a_now && sub_next == {1'b0, unit_r[19:1]};  // not sub2: that waits for unit_done too
   wire flip     = measure && pause && level[0] != line_idle;   // the trials so far assumed the other polarity
   wire idle_now = flip ? level[0] : line_idle;
   wire forget   = clear || restart || flip || watch_start;
