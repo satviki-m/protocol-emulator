@@ -19,6 +19,9 @@
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
   "CLOCK_PERIOD": 16.6,
 
+  "//": "Slowest edge allowed, in ns. The default (a tenth of the period) left single gates driving 1 mm wires, 2.5 ns each.",
+  "MAX_TRANSITION_CONSTRAINT": 0.75,
+
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
@@ -59,10 +62,14 @@
   "PDN_CFG": "dir::pdn_cfg.tcl",
   "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
   "//": "These three checks run too early, or see the block only as an outline, and report errors that are not there.",
-  "//": "LVS, the IR drop report and the KLayout DRC of the precheck cover them on the final layout.",
+  "//": "LVS and the KLayout DRC of the precheck cover them on the final layout.",
   "ERROR_ON_PDN_VIOLATIONS": 0,
   "RUN_MAGIC_DRC": 0,
   "ERROR_ON_ILLEGAL_OVERLAPS": 0,
+  "//": "The IR drop report stops (PSM-0043, PSM-0069) where a VPWR stripe crosses the gap between the block's VDD! and VDDARRAY!",
+  "//": "pins, 39 to 45 um from its pin edge: the LEF marks the gap as an obstruction, the GDS has no metal there, and both pins",
+  "//": "belong to VPWR anyway.",
+  "RUN_IRDROP_REPORT": 0,
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 
