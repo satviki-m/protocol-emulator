@@ -7,6 +7,8 @@
 //   * a stuff bit (the opposite of the previous bit) is sent exactly when 5 equal bits have just gone out;
 //   * arbitration and stuff bits in it are read back from the bus, and the engine gives up only if the bus differs;
 //   * the line is recessive from the CRC delimiter on;
+//   * a frame starts only when the bus has been recessive for 11 bit times (88 ticks);
+//   * it marks the length byte in the transmit queue, and goes back to it exactly when it lost arbitration;
 //   * the result byte is 0 (acknowledged), 1 (no ACK) or 2 (lost arbitration), matching what happened.
 `default_nettype none
 `include "table.vh"
@@ -18,17 +20,18 @@ module can_tx_proof (
     input wire [7:0] tx_data,
     input wire       miso,
     output wire       mon_pop,      // the mon_* outputs are for can_tx_cover.v
+    output wire       mon_rewind,
     output wire       mon_push,
     output wire [7:0] mon_data,
     output wire       mon_line,
     output wire [4:0] mon_state
 );
   // state numbers, in the order the program lists them
-  localparam IDLE = 0, LEN = 1, PULL = 2, A_S = 3, A_M = 4, A_ML = 5, A_ST = 6, A_STM = 7, H_S1 = 8, H_S = 9, H_ST = 10,
-             HL = 11, HL_ST = 12, D1 = 13, D_S = 14, D_ST = 15, D_L = 16, DL_ST = 17, C1 = 18, C = 19, C_ST = 20,
-             DELIM = 21, ACK_S = 22, ACK_M = 23, ACKD = 24, EOF = 25, R1 = 26, R2 = 27, RP = 28, CHK = 29, DRAIN = 30;
+  localparam IDLE = 0, LEN = 1, BUSY = 2, QUIET = 3, PULL = 4, A_S = 5, A_M = 6, A_ML = 7, A_ST = 8, A_STM = 9, H_S1 = 10, H_S = 11, H_ST = 12,
+             HL = 13, HL_ST = 14, D1 = 15, D_S = 16, D_ST = 17, D_L = 18, DL_ST = 19, C1 = 20, C = 21, C_ST = 22,
+             DELIM = 23, ACK_S = 24, ACK_M = 25, ACKD = 26, EOF = 27, R1 = 28, R2 = 29, RP = 30;
 
-  wire             pop, rx_push, line;
+  wire             pop, keep, rewind, rx_push, line;
   wire [7:0]       rx_data, rx_o, sh_o;
   wire [ABITS-1:0] state;
   wire [3:0]       c0, c1;
@@ -36,14 +39,15 @@ module can_tx_proof (
   wire [24:0]      tx_state_o;
 
   engine_slice #(.ABITS(ABITS)) dut (
-      .pulse_long(8'hFF), .pulse_timeout(8'hFF), .pulse_rx(1'b0), .match_byte(8'h00), .match_mask(8'hFF),
+      .pulse_long(8'hFF), .pulse_timeout(8'd88), .pulse_rx(1'b0), .match_byte(8'h00), .match_mask(8'hFF),
       .clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE), .tx_valid(tx_valid), .tx_data(tx_data), .miso(miso), .miso2(1'b1),
       .stuff_en(1'b1), .nrzi_en(1'b0), .stuff_limit(4'd5), .stuff_only_ones(1'b0), .resync_en(1'b0),
       .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0),
-      .pop(pop), .rx_push(rx_push), .rx_data(rx_data), .line(line), .state(state), .c0(c0), .c1(c1), .dwell_o(dwell_o),
+      .pop(pop), .keep(keep), .rewind(rewind), .rx_push(rx_push), .rx_data(rx_data), .line(line), .state(state), .c0(c0), .c1(c1), .dwell_o(dwell_o),
       .sh_o(sh_o), .rx_o(rx_o), .tx_state_o(tx_state_o));
 
   assign mon_pop = pop;
+  assign mon_rewind = rewind;
   assign mon_push = rx_push;
   assign mon_data = rx_data;
   assign mon_line = line;
@@ -52,22 +56,33 @@ module can_tx_proof (
   // ---- monitor ----
   reg f_past = 1'b0;
   reg f_entered = 1'b0;           // a state was entered at the previous clock edge (its actions ran)
-  reg f_pop;
+  reg f_pop, f_keep, f_rewind;
   reg [7:0] f_byte;               // what the host offered at that edge
   always @(posedge clk) begin
     f_past    <= 1'b1;
     f_entered <= rst_n && tick && dwell_o == 0;
     f_pop     <= pop;
+    f_keep    <= keep;
+    f_rewind  <= rewind;
     f_byte    <= tx_data;
   end
   wire in = f_entered;
+
+  // ticks that the bus has been recessive for, before this clock and with it (and up to 255)
+  (* keep *) wire [7:0] p_timer;                           // connected in the script: induction needs to see inside
+  (* keep *) wire       p_miso_q;
+  reg [7:0] r_quiet = 8'd0, f_quiet = 8'd0;
+  always @(posedge clk) begin
+    r_quiet <= (!rst_n || !miso) ? 8'd0 : (tick && r_quiet != 8'hFF) ? r_quiet + 8'd1 : r_quiet;
+    f_quiet <= r_quiet;
+  end
 
   wire sends_data  = (state == A_S) || (state == H_S1) || (state == H_S) || (state == HL) || (state == D1) ||
                      (state == D_S) || (state == D_L);
   wire sends_stuff = (state == A_ST) || (state == H_ST) || (state == HL_ST) || (state == D_ST) || (state == DL_ST) ||
                      (state == C_ST);
   wire sends_crc   = (state == C1) || (state == C);
-  wire pulls       = (state == LEN) || (state == PULL) || (state == DRAIN);
+  wire pulls       = (state == LEN) || (state == PULL);
   wire sends       = sends_data || sends_stuff || sends_crc;
 
   reg [7:0]  r_sh;    reg [3:0] r_cnt;                     // the host byte being sent and how many of its bits are left
@@ -111,6 +126,13 @@ module can_tx_proof (
       assert (tx_state_o == {m_cnt, 1'b0, m_crc, m_run, m_last});
       // bytes are taken from the host only by `pull` and by a data bit that needs the next byte
       assert (f_pop == (in && (pulls || refill)));
+      assert (f_keep == (in && state == LEN));
+      assert (f_rewind == (in && state == R2));
+
+      // the frame starts on a quiet bus
+      assert (!p_miso_q || r_quiet >= p_timer);
+      if (state == QUIET) assert (dwell_o == 5'd0 && (p_miso_q || p_timer == 8'd0));
+      if (in && state == PULL) assert (f_quiet >= 8'd88);
 
       // what goes on the wire
       if (in && sends)       assert (line == wire_bit);
@@ -123,7 +145,7 @@ module can_tx_proof (
       if (state >= A_S && state <= C_ST) assert (line == m_last);
       // recessive from the CRC delimiter on, and when giving up
       if (state == IDLE || state == DELIM || state == ACK_S || state == ACK_M || state == ACKD || state == EOF ||
-          state == R1 || state == R2 || state == RP || state == CHK || state == DRAIN) assert (line);
+          state == R1 || state == R2 || state == RP || state == LEN || state == BUSY || state == QUIET) assert (line);
 
       // arbitration: we carry on only while the bus shows what we sent, and give up only when it does not
       if (in && ((state == A_S && n > 8'd1) || state == H_S1 || state == A_ST)) assert (rx_o[0] == r_last);
@@ -136,9 +158,11 @@ module can_tx_proof (
       if (in && state == RP) assert ($past(rx_data) == (lost ? 8'd2 : noack ? 8'd1 : 8'd0));
 
       // where in the frame each state is
-      assert (state <= DRAIN);
+      assert (state <= RP);
       case (state)
         LEN:       assert (m_sh[3:0] == len);
+        BUSY:      assert (m_sh[3:0] == len);
+        QUIET:     assert (m_sh[3:0] == len);
         PULL:      assert (n == 0 && k == 0 && c0 == 13 && c1 == len && !lost && !noack);
         A_S:       assert (c0 <= 12 && n + c0 == 13 && c1 == len && k == 0 && !lost && !noack);
         A_M:       assert (c0 >= 1 && c0 <= 12 && n + c0 == 13 && c1 == len && k == 0 && !lost && !noack);
@@ -164,8 +188,8 @@ module can_tx_proof (
         DELIM: assert (n == end_of_data && k == 15 && !lost && !noack);
         ACK_S: assert (n == end_of_data && k == 15 && !lost && !noack);
         ACK_M: assert (n == end_of_data && k == 15 && !lost && !noack);
-        ACKD:      assert (n == end_of_data && k == 15 && c0 == 7 && !lost && !noack);
-        EOF:       assert (n == end_of_data && k == 15 && c0 <= 7 && !lost && !noack);
+        ACKD:      assert (n == end_of_data && k == 15 && c0 == 10 && !lost && !noack);
+        EOF:       assert (n == end_of_data && k == 15 && c0 <= 10 && !lost && !noack);
         R1:        assert (n == end_of_data && k == 15 && c0 == 1 && noack && !lost);
         R2:        assert (c0 == 2 && lost && !noack && k == 0 && n <= 13);
         RP:        assert (c0 == (lost ? 4'd2 : noack ? 4'd1 : 4'd0));

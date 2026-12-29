@@ -16,7 +16,8 @@ Word layout (LSB first), AW = 4 + ABITS. Must match src/engine_slice.v:
                12 recv_raw, 13 recv_data, 14 rx_start, 15 push_status  (receive pipeline)
   dwell   [5]
   ctr_val [4]  value loaded by `c0 = N` (ctr_op 1) or `c1 = N` (c1_op 1)
-  c1_op   [3]  second counter: 0 none, 1 load ctr_val, 2 dec, 3 inc, 4 load the low 4 bits of rx (`c1 = rx`), 5 load the low 4 bits of sh (`c1 = sh`)
+  c1_op   [3]  second counter: 0 none, 1 load ctr_val, 2 dec, 3 inc, 4 load the low 4 bits of rx (`c1 = rx`), 5 load the low 4 bits of sh (`c1 = sh`),
+               6 `rewind`, 7 `keep`: the transmit queue
 """
 import re
 import sys
@@ -71,6 +72,10 @@ def parse(text):
                 st["cval"] = int(m.group(1))
             elif item == "c1 = sh":
                 st["c1"] = 5
+            elif item in ("rewind", "keep"):
+                if st["c1"]:
+                    raise CompileError(f"{name}: `{item}` cannot share a state with a change of c1")
+                st["c1"] = 6 if item == "rewind" else 7
             elif item == "c1 = rx":
                 st["c1"] = 4
             elif item == "c1--":

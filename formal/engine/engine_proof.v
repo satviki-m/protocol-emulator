@@ -4,7 +4,7 @@
 // the shipped ones. The model is written from the word layout (sw/compiler/smc.py) and the protocol rules (NRZI, bit
 // stuffing, CRC); it has its own copy of every register and reads nothing from the engine to compute its next state.
 // Compared: state, dwell count, both counters, the three pins, both shift registers, both pipelines, and the host
-// handshakes (pop, rx_push, rx_data, bit_sent).
+// handshakes (pop, keep, rewind, rx_push, rx_data, bit_sent).
 // Not covered here: table memory, FIFOs, tick generator, input synchronisers, pins and host interface (engine_block and up).
 `default_nettype none
 module engine_proof #(
@@ -33,7 +33,7 @@ module engine_proof #(
   (* anyseq *) wire          pulse_rx;
   (* anyseq *) wire [7:0]    match_byte, match_mask;      // MATCH and MASK: also writable at any time
 
-  wire             pop, bit_sent, rx_push, line, sck, cs_n;
+  wire             keep, rewind, pop, bit_sent, rx_push, line, sck, cs_n;
   wire [7:0]       rx_data, sh_o, rx_o;
   wire [ABITS-1:0] state;
   wire [3:0]       c0, c1;
@@ -47,7 +47,7 @@ module engine_proof #(
       .crc_width(width), .crc_poly(poly), .crc_init(init), .crc_residue(residue), .crc_invert(crc_invert),
       .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx),
       .match_byte(match_byte), .match_mask(match_mask),
-      .pop(pop), .bit_sent(bit_sent), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .cs_n(cs_n),
+      .keep(keep), .rewind(rewind), .pop(pop), .bit_sent(bit_sent), .rx_push(rx_push), .rx_data(rx_data), .line(line), .sck(sck), .cs_n(cs_n),
       .state(state), .c0(c0), .c1(c1), .dwell_o(dwell_o), .sh_o(sh_o), .rx_o(rx_o), .rx_state_o(rx_state_o),
       .tx_state_o(tx_state_o));
 
@@ -253,6 +253,8 @@ module engine_proof #(
 
     // host handshakes
     assert (pop == (rst_n && enter && (e_op == 4'd1 || refill)));
+    assert (rewind == (rst_n && enter && e_c1op == 3'd6));
+    assert (keep == (rst_n && enter && e_c1op == 3'd7));
     assert (bit_sent == (enter && is_send));
     assert (rx_push == (rst_n && enter && (e_op == 4'd5 || e_op == 4'd6 || e_op == 4'd7 || e_op == 4'd15)));
     if (rx_push) assert (rx_data == ((e_op == 4'd15) ? {6'd0, x_err, x_crc == (residue & mask)} :

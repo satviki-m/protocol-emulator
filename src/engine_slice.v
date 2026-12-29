@@ -33,6 +33,8 @@ module engine_slice #(
     input  wire [7:0]      match_byte,    // `rx_match` holds when rx equals match_byte in the bits set in match_mask
     input  wire [7:0]      match_mask,
     output wire            pop,        // engine consumes tx_data this cycle
+    output wire            keep,       // remember this place in the transmit queue ...
+    output wire            rewind,     // ... and go back to it: the bytes since then are sent again
     output wire            bit_sent,   // a send_* op runs this cycle (observation point for the checks)
     output wire            rx_push,    // engine hands rx_data to the host this cycle
     output wire [7:0]      rx_data,
@@ -156,6 +158,8 @@ module engine_slice #(
       .crc_width(crc_width), .crc_poly(crc_poly), .crc_init(crc_init), .crc_invert(crc_invert),
       .level(pipe_level), .stuff_due(pipe_stuff_due), .state_o(tx_pipe_state));
   assign pop     = rst_n && (pull_now || refill);
+  assign rewind  = rst_n && evaluate && nw_c1op == 3'd6;
+  assign keep    = rst_n && evaluate && nw_c1op == 3'd7;
   assign rx_push = rst_n && evaluate && (nw_blk == 4'd5 || nw_blk == 4'd6 || nw_blk == 4'd7 || nw_blk == 4'd15);
 
   // ---- recv_* block ops: the input pin goes through NRZI decode -> stuff-bit removal -> CRC check ----

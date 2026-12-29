@@ -5,17 +5,11 @@
 # free pin, P5..P10, and connect nothing to it.
 # The host sends, for each command:
 #   0                     a link pulse (100 ns). A link partner expects one every 16 ms or so while nothing is sent.
-#   1, then a frame       in this order, each byte as it is in the frame (least significant bit first on the wire):
-#                           the 14 bytes of the header: destination, source, type
-#                           0 to 8 data bytes, and the CRC-32 of everything before it, filler included
-#                           one byte that is not sent: the frame ends when the FIFO is empty behind it
-# After the header the program itself sends 48 bytes of FILLER, 47 x 0x55 and one 0xD5, because the host link is slower than
-# 10 Mbit/s. To the receiver it is the start of the data; it makes the frame longer than the 64 bytes Ethernet asks for and
-# gives the host time to queue the rest.
-# Timing for the host, with SCK at 10 MHz: stop the engine, queue the first 8 bytes ("1" and 7 of the frame), start it. The
-# FIFO then has room for frame bytes 7 and 8 at once, for byte 9 from 7.2 us after the start and for one more every 0.8 us;
-# bytes 9 to 14 must follow each other without a pause. Bytes 15 to 22 have the 38 us of the filler, and there is room
-# for the others one by one from 57 us on. A byte that comes late ends the frame early (the receiver drops it for its CRC).
+#   1, then a frame       each byte as it is in the frame (least significant bit first on the wire): destination, source,
+#                         type, 46 to 1500 data bytes, the CRC-32; then one byte that is not sent, because the frame ends
+#                         when the queue is empty behind it. sw/host/ethernet.py makes these bytes.
+# The wire takes a byte every 0.8 us, which no host link keeps up with: stop the engine, queue the whole frame, start it.
+# So frames need engine 0, whose queue holds 2048 bytes; engine 1 can only send link pulses.
 # Not done: receiving, collision detection (use a full-duplex link), auto-negotiation (link pulses only: the partner falls
 # back to 10BASE-T half duplex).
 program eth_10base_t_tx
@@ -28,9 +22,8 @@ program eth_10base_t_tx
   state PULSE  { dwell 5; pins sck=1 cs=0;
                  else -> IDLE }
 
-  # Preamble and filler are the same bits, 1010...1011, which on the wire is a square wave: low for half a bit, then
-  # high and low for a whole bit each. c1 = 2 gives 8 bytes, c1 = 12 gives 48 (4 bytes a round).
-  # the first byte is fetched here, before the preamble, so that the FIFO can hold the next eight
+  # Preamble and start of frame, 1010...1011, are on the wire a square wave: low for half a bit, then high and low for a
+  # whole bit each. Two rounds of 4 bytes. The first byte of the frame is fetched before it.
   state ENTER  { dwell 0; pull; c1 = 2;
                  else -> WAVE }
   state WAVE   { dwell 2; pins sck=0 cs=1; c0 = 15;
@@ -40,15 +33,11 @@ program eth_10base_t_tx
   state WL     { dwell 5; pins sck=0 cs=1; c0--;
                  on c0_zero -> WEND;  else -> WH }
   state WEND   { dwell 2; pins sck=1 cs=0; c1--;
-                 on c1_zero -> NEXT_A;  else -> WH2 }
+                 on c1_zero -> LAST;  else -> WH2 }
   state WH2    { dwell 2; pins sck=1 cs=0;
                  else -> WL }
-
-  # The wave ends in the half B of a 1. The last bit is a 1 too; this is its half A, after which the byte that is already
-  # in the shift register starts. c1 goes from 0 to 14: the 14th fetch from here on is followed by filler.
-  state NEXT_A { dwell 0; pins sck=0 cs=1; c1--;
-                 else -> NEXT_B }
-  state NEXT_B { dwell 1; c0 = 7; c1--;
+  # the wave ends in the half B of a 1. The last bit is a 1 too, and this is its half A
+  state LAST   { dwell 2; pins sck=0 cs=1; c0 = 7;
                  else -> ONE_B }
 
   # A bit is a half A and a half B: 1 is low then high, 0 is high then low. While B is on the wire the next bit moves to
@@ -66,16 +55,10 @@ program eth_10base_t_tx
                  on in_high -> ONE_AP;  else -> ZER_AP }
   state ZER_BL { dwell 2; pins sck=0 cs=1; shift_out;
                  on in_high -> ONE_AP;  else -> ZER_AP }
-  state ONE_AP { dwell 2; pins sck=0 cs=1; pull; c0 = 7; c1--;
-                 on c1_zero -> ONE_F;  on tx_nonempty -> ONE_B;  else -> TAIL }
-  state ZER_AP { dwell 2; pins sck=1 cs=0; pull; c0 = 7; c1--;
-                 on c1_zero -> ZER_F;  on tx_nonempty -> ZER_B;  else -> ZER_E }
-
-  # filler: half B of the byte before it, then the wave
-  state ONE_F  { dwell 2; pins sck=1 cs=0; c1 = 12;
-                 else -> WAVE }
-  state ZER_F  { dwell 2; pins sck=0 cs=1; c1 = 12;
-                 else -> WAVE }
+  state ONE_AP { dwell 2; pins sck=0 cs=1; pull; c0 = 7;
+                 on tx_nonempty -> ONE_B;  else -> TAIL }
+  state ZER_AP { dwell 2; pins sck=1 cs=0; pull; c0 = 7;
+                 on tx_nonempty -> ZER_B;  else -> ZER_E }
 
   # end of frame: high for 3 bit times (for a last bit 1 this includes its half B), idle, then the 9.6 us between frames
   state ZER_E  { dwell 2; pins sck=0 cs=1;

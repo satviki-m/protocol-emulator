@@ -5,7 +5,7 @@ lost
 
 [options]
 mode cover
-depth 640
+depth 800
 
 [engines]
 smtbmc z3
@@ -24,7 +24,14 @@ read_verilog -formal can_tx_cover.v
 ack: chparam -set CMODE 0 can_tx_cover
 nack: chparam -set CMODE 1 can_tx_cover
 lost: chparam -set CMODE 2 can_tx_cover
-prep -flatten -top can_tx_cover
+hierarchy -top can_tx_cover
+proc
+flatten
+cd can_tx_cover
+connect -set h.p_timer h.dut.timer
+connect -set h.p_miso_q h.dut.miso_q
+cd ..
+prep -top can_tx_cover
 
 [files]
 ../../src/crc_serial.v

@@ -514,7 +514,7 @@ def load_tx(result, pins=LISTEN_PINS):
         line = pins[1] if name == "uart_tx" else pins[0]
         settings = {"period": p["period"], "pin_line": line, "pin_in": line}
         if name == "can_frame_tx":
-            settings.update(CAN_SETTINGS)
+            settings.update(CAN_SETTINGS, pulse_timeout=88)       # 11 quiet bits before a frame
     return image(name, dict(settings, open_drain=1))
 
 

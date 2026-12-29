@@ -5,18 +5,27 @@
 # SOF(0) ID(11) RTR IDE r0 (3) DLC(4) then the data bytes, packed back to back with the last byte padded with zeros.
 # The CRC-15 and the stuff bits are made by the pipeline. After the CRC the frame has no stuffing: CRC delimiter,
 # ACK slot (we send recessive, a receiver pulls it dominant), ACK delimiter and 7 EOF bits are driven by pin actions.
-# Queue the frame's bytes while the engine is disabled: it starts on the first byte and takes the next one within
-# microseconds. It does not wait for the bus to be idle or keep the 3-bit intermission, so the host picks the moment.
+# A frame starts when the bus has been recessive for 11 bits (PULSE_TIMEOUT = 88 ticks): the end of another node's frame
+# and the 3-bit pause after it. In engine 0 (2048 bytes) whole frames can be queued one after the other at any time, as
+# long as the bytes of one frame come without long gaps. In engine 1 (8 bytes) queue a frame while the engine is stopped.
 # Result byte pushed to the host (the counter value): 0 = sent and acknowledged, 1 = sent but nobody acknowledged,
 # 2 = lost arbitration (the bus is released at once; a lost bit is detected when the sampled bus differs from the bit sent).
+# After a 2, engine 0 sends the same frame again by itself as soon as the bus is free, until the result is 0 or 1.
+# Engine 1 cannot: it throws the rest of the frame away, and the host queues it again.
 # Arbitration is checked on SOF, the identifier and RTR (13 bits) and on stuff bits there; later bit errors are not checked.
-# Bytes the frame did not use (after a lost arbitration) are thrown away so no new frame starts in the middle of the bus.
 # Needs the engine configured with stuffing on, NRZI off, open-drain on, CRC-15 (see src/project.v, engine 0).
 program can_frame_tx
   state IDLE   { dwell 0; pins line=1;
                  on tx_nonempty -> LEN;  else -> IDLE }
-  state LEN    { dwell 0; pull;
-                 else -> PULL }
+  # `keep`: a frame that loses arbitration starts again from this byte
+  state LEN    { dwell 0; pull; keep;
+                 else -> BUSY }
+  # Wait for 11 recessive bits. BUSY is there because the timer also counts while the bus is dominant and restarts one
+  # clock after the edge: without it, a frame could start at the end of a long dominant pulse.
+  state BUSY   { dwell 0;
+                 on in_low -> BUSY;  else -> QUIET }
+  state QUIET  { dwell 0;
+                 on in_low -> BUSY;  on timeout -> PULL;  else -> QUIET }
   # the length byte is in sh now: c1 takes it, and pull loads the first frame byte (it reads the old sh)
   state PULL   { dwell 0; pull; c1 = sh; c0 = 13;
                  else -> A_S }
@@ -72,7 +81,8 @@ program can_frame_tx
                  else -> ACK_M }
   state ACK_M  { dwell 3; sample;
                  on rx_lsb -> R1;  else -> ACKD }
-  state ACKD   { dwell 7; pins line=1; c0 = 7;
+  # 7 bits of EOF and 3 of pause
+  state ACKD   { dwell 7; pins line=1; c0 = 10;
                  else -> EOF }
   state EOF    { dwell 7; c0--;
                  on c0_zero -> RP;  else -> EOF }
@@ -80,13 +90,7 @@ program can_frame_tx
   # results
   state R1     { dwell 0; c0 = 1;
                  else -> RP }
-  state R2     { dwell 0; pins line=1; c0 = 2;
+  state R2     { dwell 0; pins line=1; c0 = 2; rewind;
                  else -> RP }
   state RP     { dwell 0; push_c0;
-                 else -> CHK }
-
-  # throw away host bytes the frame did not use (after a lost arbitration)
-  state CHK    { dwell 0;
-                 on tx_nonempty -> DRAIN;  else -> IDLE }
-  state DRAIN  { dwell 0; pull;
-                 else -> CHK }
+                 else -> IDLE }

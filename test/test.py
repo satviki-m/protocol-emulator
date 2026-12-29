@@ -17,6 +17,7 @@ import smc  # noqa: E402
 import usb_token  # noqa: E402
 import can_frame  # noqa: E402
 import usb_packet  # noqa: E402
+import ethernet  # noqa: E402
 import usb_ls  # noqa: E402
 
 PROGRAMS = os.path.join(os.path.dirname(__file__), "..", "programs")
@@ -319,6 +320,7 @@ async def can_tx_setup(dut):
     await host.write(PIN_LINE, 11)
     await host.write(PIN_IN, 11)                    # the same pin: the bus
     await host.write(PER_LO, 2)
+    await host.write(PULSE_TIMEOUT, 88)             # 11 quiet bits before a frame
     return host
 
 
@@ -366,30 +368,81 @@ async def test_can_tx_not_acknowledged(dut):
     assert await host.read(RX) == 1, "result: not acknowledged"
 
 
-@cocotb.test()
-async def test_can_tx_loses_arbitration(dut):
-    """Another node sends a frame with a lower identifier at the same time: the engine backs off and reports result 2."""
-    host = await can_tx_setup(dut)
-    await can_send(dut, host, 0x123, [0xA5])
-    other_bits, other_wire = can_frame.frame(0x103, [0x55])
-    bus = cocotb.start_soon(can_bus(dut, other_wire, 16 * (len(other_wire) + 20) + 400))
-    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_OPEN_DRAIN)
-    start_cycle, log = await bus
-    got = [bit_at(start_cycle, log, i) for i in range(len(other_wire))]
-    assert got == other_wire, "the bus must carry the winner's frame untouched"
-    assert await host.read(RX) == 2, "result: lost arbitration"
+async def can_bus_log(dut, cycles, other=(), at=0, ack=()):
+    """The bus of can_bus for a longer time: another node sends the bits `other` from clock `at` on, and pulls the bus in
+    the clocks listed in `ack`. Returns (bus, engine's own output) per clock."""
+    bus, own = [], []
+    for cycle in range(cycles):
+        await RisingEdge(dut.clk)
+        engine = 0 if pulled(dut, 0) else 1
+        index = (cycle - at) // 16
+        node = other[index] if 0 <= index < len(other) else 1
+        if any(first <= cycle < last for first, last in ack):
+            node = 0
+        bus.append(engine & node)
+        own.append(engine)
+        dut.uio_in.value = 0xFE | bus[-1]
+    return bus, own
 
-    # nothing of the lost frame is left behind: queued again (engine off, so the whole frame is there when it starts),
-    # it goes through
-    assert int(await host.read(FIFO_STATUS)) & 1, "the unused bytes were thrown away"
-    await host.write(CTRL, 0)
-    bits, wire = await can_send(dut, host, 0x123, [0xA5])
-    n = len(wire)
-    bus = cocotb.start_soon(can_bus(dut, [1] * (n + 1) + [0], 16 * (n + 20) + 400))
+
+@cocotb.test()
+async def test_can_tx_retries_after_arbitration(dut):
+    """Two frames are queued. Another node with a lower identifier starts together with the first: the engine backs off,
+    reports 2, waits for the end of that frame and 11 quiet bits, and sends the same frame again, then the second one."""
+    host = await can_tx_setup(dut)
+    _, first = await can_send(dut, host, 0x123, [0xA5])
+    _, second = await can_send(dut, host, 0x7F0, [1, 2, 3, 4, 5, 6, 7, 8])
+    _, winner = can_frame.frame(0x103, [0x55])
+    bus = cocotb.start_soon(can_bus(dut, winner, 16 * (len(winner) + len(first) + len(second) + 90)))
     await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_OPEN_DRAIN)
     start_cycle, log = await bus
-    assert [bit_at(start_cycle, log, i) for i in range(n)] == wire, "retry after lost arbitration"
-    assert await host.read(RX) == 0
+    assert [bit_at(start_cycle, log, i) for i in range(len(winner))] == winner, "the winner's frame must not be touched"
+    log = log[start_cycle + 16 * len(winner):]
+    for wire in (first, second):
+        sof = log.index(0)
+        assert [bit_at(sof, log, i) for i in range(len(wire))] == wire
+        log = log[sof + 16 * len(wire):]
+        assert log[:16 * 11] == [1] * (16 * 11), "nothing for 11 bits after a frame"
+    assert 0 not in log, "each frame goes out once"
+    assert [await host.read(RX) for _ in range(3)] == [2, 1, 1], "lost, then two frames nobody acknowledged"
+    assert int(await host.read(FIFO_STATUS)) & 1, "nothing is left in the queue"
+
+
+@cocotb.test()
+async def test_can_tx_waits_for_a_quiet_bus(dut):
+    """The engine is turned on in the middle of another node's frame: it must not send until 11 recessive bits after it."""
+    host = await can_tx_setup(dut)
+    _, wire = await can_send(dut, host, 0x123, [0xA5])
+    _, busy = can_frame.frame(0x7FF, [0xFF, 0xFF])                     # long recessive runs, but never 11 bits
+    length = 16 * len(busy)
+    bus = cocotb.start_soon(can_bus_log(dut, length + 16 * (len(wire) + 30), other=busy))
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_OPEN_DRAIN)
+    log, own = await bus
+    sof = own.index(0)
+    last_edge = max(i for i in range(sof) if log[i] == 0)
+    assert sof > length - 16 * 10, "sent into the other node's frame"
+    assert 0 <= sof - last_edge - 16 * 11 <= 16, f"{sof - last_edge} clocks after the last dominant one"
+    assert [bit_at(sof, log, i) for i in range(len(wire))] == wire
+
+
+@cocotb.test()
+async def test_can_tx_second_engine_drops_a_lost_frame(dut):
+    """Engine 1 has no long queue: after a lost arbitration the rest of the frame is thrown away, not sent as a new one."""
+    host = await start(dut)
+    await host.load_program(1, "can_frame_tx")
+    await host.write(SEL, 1)
+    for reg, value in ((PIN_LINE, 11), (PIN_IN, 11), (PER_LO, 2), (PULSE_TIMEOUT, 88), (CRC_WIDTH, 15), (CRC_POLY, 0x99),
+                       (CRC_POLY + 1, 0x45), (CRC_INIT, 0), (CRC_INIT + 1, 0), (CRC_INVERT, 0), (STUFF, 5)):
+        await host.write(reg, value)
+    await can_send(dut, host, 0x123, [0xA5, 1])
+    _, winner = can_frame.frame(0x103, [0x55])
+    bus = cocotb.start_soon(can_bus(dut, winner, 16 * (len(winner) + 60)))
+    await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_OPEN_DRAIN)
+    start_cycle, log = await bus
+    assert [bit_at(start_cycle, log, i) for i in range(len(winner))] == winner
+    assert 0 not in log[start_cycle + 16 * len(winner):], "nothing more is sent"
+    assert await host.read(RX) == 2, "result: lost arbitration"
+    assert int(await host.read(FIFO_STATUS)) & 1, "the rest was thrown away"
 
 
 @cocotb.test()
@@ -476,6 +529,7 @@ async def test_can_rx_acknowledges_sender(dut):
     await host.write(PIN_LINE, 11)
     await host.write(PIN_IN, 11)
     await host.write(PER_LO, 2)
+    await host.write(PULSE_TIMEOUT, 88)
     bits, wire = await can_send(dut, host, 0x123, [0xA5])
     n = len(wire)
     bus = cocotb.start_soon(two_node_can_bus(dut, 16 * (n + 20) + 2000))
@@ -2646,20 +2700,27 @@ async def usb_answer(dut, host):
     raise AssertionError("no reply")
 
 
+async def usb_host_setup(dut, engine):
+    """The host program in `engine`, which is left off, and a device on its wires."""
+    host = await start(dut)
+    await host.load_program(engine, "usb_ls_host")
+    await host.write(SEL, engine)
+    for reg, value in ((PIN_LINE, 11), (PIN_SCK, 12), (PIN_CS, 13), (PIN_IN, 14), (PIN_IN2, 15), (PER_LO, 5),
+                       (CRC_WIDTH, 16), (CRC_POLY, 0x05), (CRC_POLY + 1, 0x80), (CRC_INIT, 0xFF), (CRC_INIT + 1, 0xFF),
+                       (CRC_RESIDUE, 0x0D), (CRC_RESIDUE + 1, 0x80), (CRC_INVERT, 1), (PULSE_TIMEOUT, 144),
+                       (STUFF, 0x16)):                               # after 6 ones
+        await host.write(reg, value)
+    device = UsbDevice(dut)
+    cocotb.start_soon(device.run())
+    return host, device
+
+
 @cocotb.test()
 async def test_usb_host_transactions(dut):
     """A low-speed host on one engine reads a device's descriptor the way an operating system does: SETUP with data and its
     handshake, IN transactions with data that the engine acknowledges by itself in time, a NAK and a damaged packet that
     it must not acknowledge, a device that does not answer, the OUT status stage and a keep-alive."""
-    host = await start(dut)
-    await host.load_program(1, "usb_ls_host")
-    await host.write(SEL, 1)
-    for reg, value in ((PIN_LINE, 11), (PIN_SCK, 12), (PIN_CS, 13), (PIN_IN, 14), (PIN_IN2, 15), (PER_LO, 5),
-                       (CRC_WIDTH, 16), (CRC_POLY, 0x05), (CRC_POLY + 1, 0x80), (CRC_INIT, 0xFF), (CRC_INIT + 1, 0xFF),
-                       (CRC_RESIDUE, 0x0D), (CRC_RESIDUE + 1, 0x80), (CRC_INVERT, 1), (PULSE_TIMEOUT, 144)):
-        await host.write(reg, value)
-    device = UsbDevice(dut)
-    cocotb.start_soon(device.run())
+    host, device = await usb_host_setup(dut, 1)
     await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI | CTRL_RESYNC)
 
     request = [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x40, 0x00]
@@ -2717,6 +2778,29 @@ async def test_usb_host_transactions(dut):
     assert device.packets == ["keep-alive"]
 
 
+@cocotb.test()
+async def test_usb_host_queued_transactions(dut):
+    """Engine 0 holds whole transactions, so a slow host will do: each batch is queued before the start and runs by itself,
+    first a SETUP, then two INs with their ACKs. (After a handshake the engine waits for the host, so a SETUP or OUT is
+    the last one of its batch.)"""
+    host, device = await usb_host_setup(dut, 0)
+    request = [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x08, 0x00]
+    first, second = [0x12, 0x01, 0x10, 0x01, 0xFF, 0xFF, 0xFF, 0x08], [0x6D, 0x04]
+    data0, data1, ack = usb_packet.DATA0, usb_packet.DATA1, usb_packet.ACK
+    device.answers = [usb_packet.levels(ack), usb_packet.levels(data1, first), usb_packet.levels(data0, second)]
+    for commands, expected in ((usb_ls.write_transaction(usb_ls.SETUP, 0, 0, request), [(ack, [])]),
+                               (2 * usb_ls.read_transaction(0, 0), [(data1, first), (data0, second)])):
+        await host.write(CTRL, 0)
+        for byte in commands:
+            await host.write(TX, byte)
+            await ClockCycles(dut.clk, 300)                             # with the write, slower than the wire (320 clocks)
+        await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_NRZI | CTRL_RESYNC)
+        assert [usb_ls.parse_reply(await usb_answer(dut, host)) for _ in expected] == expected
+        await ClockCycles(dut.clk, 40 * UsbDevice.BIT)
+    assert not device.errors, device.errors
+    assert [p[0] for p in device.packets] == [SETUP_PID, data0, IN_PID, ack, IN_PID, ack]
+
+
 # ---- 10BASE-T transmit ------------------------------------------------------------------------------------------------
 
 async def fast_write(dut, host, addr, data):
@@ -2758,8 +2842,8 @@ def ethernet_bytes(levels):
 
 @cocotb.test()
 async def test_ethernet_tx(dut):
-    """10BASE-T from a table: link pulses, then frames whose every bit is exact and whose CRC-32 is right,
-    from the longest to the shortest the program can send, written by a host at 10 MHz SCK."""
+    """10BASE-T from a table: link pulses, then frames whose every bit is exact and whose CRC-32 is right: the shortest
+    (its data filled up to 46 bytes), the longest (1500 data bytes) and one between."""
     host = await start(dut)
     await host.load_program(0, "eth_10base_t_tx")
     await host.write(SEL, 0)
@@ -2787,27 +2871,18 @@ async def test_ethernet_tx(dut):
         await ClockCycles(dut.clk, 100)
     assert bursts == [[1] * 6] * 2, "link pulses of 100 ns"
 
-    header = [0xFF] * 6 + [0x02, 0x00, 0x00, 0x00, 0x00, 0x01] + [0x88, 0xB5]      # broadcast, a local address and type
-    for last in (list(b"EMULATOR"), [0x00, 0xFF, 0x55], []):
+    source = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01]                                   # a local address
+    for data in (b"EMULATOR", bytes(i * 7 & 0xFF for i in range(1500)), b"\x00\xFF\x55" * 20):
         bursts.clear()
-        body = header + [0x55] * 47 + [0xD5] + last
-        check = list(zlib.crc32(bytes(body)).to_bytes(4, "little"))
-        queue = header + last + check + [0]
         await host.write(CTRL, 0)
-        for byte in [1] + queue[:7]:                # eight bytes wait before the start
+        for byte in ethernet.frame(ethernet.BROADCAST, source, 0x88B5, data):
             await fast_write(dut, host, TX, byte)
         await fast_write(dut, host, CTRL, CTRL_ENABLE)
-        start_clock = now[0]
-        for i, byte in enumerate(queue[7:], 7):     # each at the time the program's header gives, or as soon as the link can
-            room = 0 if i < 9 else 432 + 48 * (i - 9) if i < 15 else 1080 if i < 23 else 3420 + 48 * (i - 23)
-            while now[0] - start_clock < room - 90:             # the byte arrives at the end of the write
-                await RisingEdge(dut.clk)
-            await fast_write(dut, host, TX, byte)
-        await ClockCycles(dut.clk, 4000)
+        await ClockCycles(dut.clk, 48 * (8 + 18 + max(46, len(data))) + 1000)
         assert len(bursts) == 1, f"{len(bursts)} bursts"
         got = ethernet_bytes(bursts[0])
-        assert got == body + check, f"{len(got)} bytes instead of {len(body) + 4}"
-        assert len(got) >= 64
+        body = [0xFF] * 6 + source + [0x88, 0xB5] + list(data) + [0] * (46 - len(data))
+        assert got == body + list(zlib.crc32(bytes(body)).to_bytes(4, "little")), f"{len(got)} bytes"
 
 
 async def line_levels(dut, count, clocks_per_bit, pin=0):

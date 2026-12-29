@@ -22,7 +22,7 @@ CONDITIONS = ["always", "c0_zero", "tx_nonempty", "never", "rx_lsb", "arb_lost",
               "rx_match"]
 BLOCK_OPS = ["none", "pull", "shift_out", "shift_out_msb", "sample", "push", "push_c0", "push_time", "send_raw",
              "send_data", "send_crc", "send_stuff", "recv_raw", "recv_data", "rx_start", "push_status"]
-C1_OPS = ["none", "load", "dec", "inc", "from_rx", "from_sh", "unused6", "unused7"]
+C1_OPS = ["none", "load", "dec", "inc", "from_rx", "from_sh", "rewind", "keep"]
 
 # address -> (name, "r", "w" or "rw")
 REGISTERS = {
@@ -128,36 +128,50 @@ class Fifo:
             self.rd = (self.rd + 1) % (2 * self.depth)
 
 
-class LongFifo(Fifo):
-    """The transmit queue of engine 0: 2048 bytes in an SRAM behind a queue of 8 (src/sram_fifo.v). While it holds
-    anything it is just a queue: the detour through the SRAM must not show on any pin. A pull from the empty queue
-    gives an old byte of the front queue, so what went into that one is followed too."""
+class LongFifo:
+    """The transmit queue of engine 0: 2048 bytes in an SRAM behind a queue of 8. The same parts as src/sram_fifo.v, clock
+    for clock, because the refill after a `rewind` and the byte that a pull from the empty queue gives can be seen on
+    the pins. That these parts make a queue is proved in formal/sram_fifo."""
 
-    def __init__(self, bug):
-        super().__init__(bug, 2048)
-        self.front = [0] * 8
-        self.fetch, self.arriving = 0, False        # the next byte to copy to the front queue; one is on its way
+    def __init__(self):
+        self.mem = [0] * 2048
+        self.front = Fifo(False, 8)
+        self.wr = self.fetch = self.rd = self.mark = 0
+        self.kept = self.arriving = False
+        self.rdata = 0
 
-    head = property(lambda s: s.front[s.rd & 7] if s.empty else s.mem[s.rd % s.depth])
+    empty = property(lambda s: s.front.empty)
+    head = property(lambda s: s.front.head)
+    full = property(lambda s: (s.wr - s.mark) % 4096 == 2048)
 
-    def step(self, rst_n, clear, push, din, pop):
-        store = push and not self.full
-        waiting = self.fetch != self.wr
-        room = (self.fetch - self.rd) % 4096 < 8    # what is in the front queue or on its way to it
-        direct = store and not waiting and not self.arriving and room
-        copy = not store and waiting and room
-        if rst_n and not clear:
-            if self.arriving:
-                at = (self.fetch - 1) % 4096
-                self.front[at & 7] = self.mem[at % self.depth]
-            elif direct:
-                self.front[self.wr & 7] = din
-        super().step(rst_n, clear, push, din, pop)
-        self.arriving = bool(rst_n and not clear and copy)
-        if not rst_n or clear:
-            self.fetch = 0
-        elif direct or copy:
-            self.fetch = (self.fetch + 1) % 4096
+    def step(self, rst_n, clear, push, din, pop, keep, rewind, idle):
+        clear = clear or not rst_n
+        store = push and not self.full and not clear
+        room = self.front.level + self.arriving < 8
+        direct = store and self.fetch == self.wr and not self.arriving and room
+        copy = not store and self.fetch != self.wr and room and not clear
+        rd_next = (self.rd + (pop and not self.empty)) % 4096
+        self.front.step(rst_n, clear or rewind, direct or self.arriving, self.rdata if self.arriving else din, pop)
+        if store:
+            self.mem[self.wr % 2048] = din
+        if copy:
+            self.rdata = self.mem[self.fetch % 2048]
+        self.arriving = bool(copy and not rewind)
+        if clear:
+            self.wr = self.fetch = self.rd = self.mark = 0
+            self.kept = False
+            return
+        self.wr = (self.wr + store) % 4096
+        if rewind:
+            self.rd = self.fetch = self.mark
+            self.kept = False
+            return
+        self.fetch = (self.fetch + (direct or copy)) % 4096
+        if keep:
+            self.mark, self.kept = self.rd, True
+        elif idle or not self.kept:
+            self.mark, self.kept = rd_next, False
+        self.rd = rd_next
 
 
 class Stuff:
@@ -184,7 +198,7 @@ class Engine:
     def __init__(self, index, cov, fifo_bug):
         self.index, self.cov = index, cov
         self.table = [0] * NS
-        self.tx, self.rx = LongFifo(fifo_bug) if index == 0 else Fifo(fifo_bug, 8), Fifo(fifo_bug, 16)
+        self.tx, self.rx = LongFifo() if index == 0 else Fifo(fifo_bug, 8), Fifo(fifo_bug, 16)
         self.sync = [0, 0]          # the two input synchronisers: [first flop, second flop] for each pin
         self.sync2 = [0, 0]
         self.count = 0              # tick generator
@@ -346,7 +360,11 @@ class Engine:
             self.x_err = 1
 
         # the FIFOs (the engine's view of them was sampled above)
-        self.tx.step(rst_n, clear, tx_push, tx_byte, pop)
+        keep, rewind = (bool(erst and evaluate and f_c1 == code) for code in (7, 6))
+        if self.index == 0:
+            self.tx.step(rst_n, clear, tx_push, tx_byte, pop, keep, rewind, self.state == 0)
+        else:
+            self.tx.step(rst_n, clear or rewind, tx_push, tx_byte, pop)
         self.rx.step(rst_n, clear, push, push_data, rx_pop)
 
         # pulse timer

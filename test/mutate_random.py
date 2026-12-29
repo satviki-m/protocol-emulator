@@ -35,6 +35,7 @@ MUTANTS = [
      "begin state <= S_ENABLE; step <= 0; end", "the receiver starts in the middle of a word"),
     ("autodetect.v", "if (host_takes_over) bridging <= 1'b0;", ";", "bytes still passed on after the host took over"),
     ("sram_fifo.v", "{3'd0, arriving} < 4'd8;", "4'd0 < 4'd8;", "a byte arrives with no room for it"),
+    ("sram_fifo.v", "mark <= rd;", "mark <= rd_next;", "`rewind` misses the first byte of the message"),
     ("queue_sram.v", "16'hFF00 : 16'h00FF", "16'hFFFF : 16'h00FF", "a byte overwrites its neighbour in the SRAM"),
     ("detect_measure.v", "&& count == 5'd31;", "&& count >= 5'd30;", "the gate trusts one frame too few"),
 ]

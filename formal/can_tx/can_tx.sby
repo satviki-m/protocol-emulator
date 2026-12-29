@@ -15,6 +15,13 @@ read_verilog -formal nrzi_decoder.v
 read_verilog -formal rx_pipeline.v
 read_verilog -formal engine_slice.v
 read_verilog -formal can_tx_proof.v
+hierarchy -top can_tx_proof
+proc
+flatten
+cd can_tx_proof
+connect -set p_timer dut.timer
+connect -set p_miso_q dut.miso_q
+cd ..
 prep -top can_tx_proof
 
 [files]

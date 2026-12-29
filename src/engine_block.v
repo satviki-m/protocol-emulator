@@ -65,21 +65,25 @@ module engine_block #(
   table_mem #(.NS(1 << AB), .W(W), .AB(AB)) table_store (
       .clk(clk), .we(tbl_we), .waddr(tbl_waddr), .wdata(tbl_wdata), .tbl(tbl));
 
+  wire [AB-1:0] state;
+
   // transmit FIFO: host -> engine
   wire [7:0] tx_data;
-  wire       tx_empty, tx_full, pop;
+  wire       tx_empty, tx_full, pop, keep, rewind;
   generate
     if (LONG_TX) begin : long_queue
       sram_fifo tx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(tx_push), .din(tx_byte),
                          .pop(pop), .dout(tx_data), .empty(tx_empty), .full(tx_full),
+                         .keep(keep), .rewind(rewind), .idle(state == 0),
                          .mem_write(mem_write), .mem_read(mem_read), .mem_addr(mem_addr), .mem_wdata(mem_wdata), .mem_rdata(mem_rdata));
     end else begin : short_queue
       /* verilator lint_off PINCONNECTEMPTY */   // outputs this block has no use for
-      byte_fifo tx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(tx_push), .din(tx_byte),
+      // too short to keep a message: `rewind` throws away what is left of it
+      byte_fifo tx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear || rewind), .push(tx_push), .din(tx_byte),
                          .pop(pop), .dout(tx_data), .empty(tx_empty), .full(tx_full), .level(), .overflow());
       /* verilator lint_on PINCONNECTEMPTY */
       assign {mem_write, mem_read, mem_addr, mem_wdata} = 21'd0;
-      wire _unused = &{mem_rdata, 1'b0};
+      wire _unused = &{mem_rdata, keep, 1'b0};
     end
   endgenerate
 
@@ -91,7 +95,6 @@ module engine_block #(
                      .pop(rx_pop), .dout(rx_head), .empty(rx_empty), .full(rx_full), .level(rx_level), .overflow(rx_overflow));
   assign rx_irq = (irq_level != 4'd0) && (rx_level >= {1'b0, irq_level});
 
-  wire [AB-1:0] state;
   /* verilator lint_off PINCONNECTEMPTY */   // the unconnected outputs exist for the formal proofs
   engine_slice #(.ABITS(AB)) engine (
       .clk(clk), .rst_n(engine_rst_n), .tick(tick), .tbl(tbl),
@@ -99,7 +102,7 @@ module engine_block #(
       .crc_width(crc_cfg[4:0]), .crc_poly(crc_cfg[20:5]), .crc_init(crc_cfg[36:21]), .crc_residue(crc_cfg[52:37]), .crc_invert(crc_cfg[53]),
       .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx),
       .match_byte(match_cfg[7:0]), .match_mask(match_cfg[15:8]),
-      .pop(pop), .bit_sent(), .rx_push(rx_push), .rx_data(rx_data),
+      .pop(pop), .keep(keep), .rewind(rewind), .bit_sent(), .rx_push(rx_push), .rx_data(rx_data),
       .line(line), .sck(sck), .cs_n(cs_n),
       .state(state), .c0(), .c1(), .dwell_o(), .sh_o(), .rx_o(), .rx_state_o(), .tx_state_o());
   /* verilator lint_on PINCONNECTEMPTY */

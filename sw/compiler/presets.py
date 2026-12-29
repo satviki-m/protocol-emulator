@@ -115,13 +115,16 @@ PRESETS = {
         {"pin_line": "SDA", "pin_in2": "SCL"}, _LISTEN, ticks=None,
         settings={"period": 6, "open_drain": 1, "match": 0x42 << 1, "mask": 0xFE}, same={"pin_in": "pin_line"}),
     "can_frame_tx": _preset(
-        "Send a CAN frame. Needs a shared bus or a CAN transceiver.", {"pin_line": "CAN bus"},
+        "Send CAN frames, each as soon as the bus is free; one that loses arbitration is sent again. "
+        "Needs a shared bus or a CAN transceiver.", {"pin_line": "CAN bus"},
         """# identifier 0x123 with the one data byte 0xA5: first the number of data bytes, then the frame bits packed MSB first.
-engine.send(bytes([0x01, 0x12, 0x30, 0x34, 0xA0]))     # queue the whole frame BEFORE starting
+engine.send(bytes([0x01, 0x12, 0x30, 0x34, 0xA0]))     # queue the whole frame before starting
 engine.start()
-result = engine.read(1)
-print({b"\\x00": "acknowledged", b"\\x01": "not acknowledged", b"\\x02": "lost arbitration"}.get(result, "no result"))
-""", rate=500000, settings=dict(CAN, stuffing=1, open_drain=1), same={"pin_in": "pin_line"}),
+result = b"\\x02"
+while result == b"\\x02":                               # lost arbitration: the chip sends it again by itself
+    result = engine.read(1)
+print({b"\\x00": "acknowledged", b"\\x01": "not acknowledged"}.get(result, "no result"))
+""", rate=500000, settings=dict(CAN, stuffing=1, open_drain=1, pulse_timeout=88), same={"pin_in": "pin_line"}),
     "can_frame_rx": _preset(
         "Receive CAN frames with exactly one data byte. Does not acknowledge them.", {"pin_in": "CAN bus"},
         _LISTEN, rate=500000, settings=dict(CAN, stuffing=1, resync=1)),
@@ -164,24 +167,27 @@ print("sent")
         "Be a USB low-speed host: whole SETUP, OUT and IN transactions (needs a transceiver or gates for D+).",
         dict(_USB_OUTPUTS, pin_in="D-", pin_in2="D+"),
         """# Read from endpoint 1 of device 0: an IN token, the reply, and an ACK that the engine sends if the reply is good.
-# sw/host/usb_ls.py makes these bytes. Longer transactions need a host link that keeps up with the wire (5.3 us a byte).
-engine.send(bytes([4, 0x01, 0x96, 0x01, 0x05, 0]))        # queue the token and "receive" BEFORE starting
+# sw/host/usb_ls.py makes these bytes, also for SETUP and OUT.
+engine.send(bytes([4, 0x01, 0x96, 0x01, 0x05, 0, 2, 0x01, 0x4B]))     # the whole transaction, BEFORE starting
 engine.start()
-engine.send(bytes([2, 0x01, 0x4B]))
 print("PID, data and status", list(engine.read(12, timeout_ms=10)))
-""", rate=1500000, settings=dict(USB_DATA, stuffing=1, nrzi=1, resync=1, pulse_timeout=144), engine=1),
+""", rate=1500000, settings=dict(USB_DATA, stuffing=1, nrzi=1, resync=1, pulse_timeout=144)),
     # one tick per clock: a bit is 6 clocks at 60 MHz
     "eth_10base_t_tx": _preset(
         "Send 10BASE-T Ethernet link pulses and frames. Needs a 60 MHz clock, a line driver and a transformer.",
         {"pin_sck": "TD+", "pin_cs": "TD-", "pin_line": "nothing (scratch pin P5 to P10, leave open)"},
-        """engine.start()
-# Link pulses, one every 16 ms: the link light of the other side comes on. Sending frames needs a host link at 10 MHz
-# (see the top of programs/eth_10base_t_tx.sm), which this library's does not reach.
+        """# One broadcast frame with 8 bytes of data, then link pulses, one every 16 ms (the link light of the other side comes
+# on). sw/host/ethernet.py makes the bytes of a frame.
+import binascii
+body = b"\\xff" * 6 + b"\\x02\\x00\\x00\\x00\\x00\\x01" + b"\\x88\\xb5" + b"EMULATOR" + bytes(38)
+check = binascii.crc32(body) & 0xFFFFFFFF
+engine.send(b"\\x01" + body + bytes([check >> 8 * i & 0xFF for i in range(4)]) + b"\\x00")      # BEFORE starting
+engine.start()
 for _ in range(200):
-    engine.send(b"\\x00")
     start = time.ticks_ms()
     while time.ticks_diff(time.ticks_ms(), start) < 16:
         pass
+    engine.send(b"\\x00")
 print("done")
 """, ticks=None, settings={"period": 1}, same={"pin_in": "pin_line"}),
     "can_error_frame": _preset(

@@ -13,8 +13,9 @@
 # Outputs, as in usb_ls_packet_tx: line = D- (J = 1), sck = 1 while both lines must be low (SE0), cs = driver enable,
 # active low. Inputs: input 1 = D-, input 2 = D+.
 # Requires: stuffing (limit 6, ones only), NRZI, resynchronisation, the CRC-16 of data packets, PULSE_TIMEOUT = 144
-# (18 bit times). The transmit FIFO holds 8 bytes: for a longer packet the host must keep up with the wire (a byte is
-# 64 ticks, 5.3 us) and likewise when it reads a long reply.
+# (18 bit times). Engine 0 holds whole transactions (its queue has 2048 bytes; a SETUP takes 19): queue one, or several INs,
+# while the engine is stopped or faster than the wire takes it (a byte is 64 ticks, 5.3 us). In engine 1 (8 bytes) only an
+# IN fits. The longest reply, 12 bytes with its status, fits the receive queue.
 # A bus reset (10 ms of SE0) is a keep-alive with a tick period of 37500.
 program usb_ls_host
   state IDLE  { dwell 0; pins line=1 sck=0 cs=1;

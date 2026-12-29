@@ -237,7 +237,7 @@ class DetectionTest(unittest.TestCase):
 class MicroPythonTest(unittest.TestCase):
     """Static checks of the code that runs on the board; no MicroPython is needed (or was used)."""
 
-    MODULES = {"json", "time", "machine", "ttboard.demoboard", "ttboard.mode", "protoemu", "board"}
+    MODULES = {"binascii", "json", "time", "machine", "ttboard.demoboard", "ttboard.mode", "protoemu", "board"}
 
     def check(self, code):
         for node in ast.walk(ast.parse(code)):
