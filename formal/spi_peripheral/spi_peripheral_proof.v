@@ -29,6 +29,11 @@ module spi_peripheral_proof (
 );
   localparam IDLE = 0, EMPTY = 1, LOAD = 2, FIRST = 3, LOW = 4, BIT = 5, HIGH = 6, NEXT = 7, DONE = 8, END = 9;
 
+`ifdef CPOL
+  wire             sck_pin = !sck;  // mode 2 is mode 0 with the clock upside down: `sck` below is then the inverted pin
+`else
+  wire             sck_pin = sck;
+`endif
   wire             pop, rx_push, line;
   wire [7:0]       rx_data, rx_o, sh;
   wire [ABITS-1:0] state;
@@ -37,7 +42,7 @@ module spi_peripheral_proof (
 
   engine_slice #(.ABITS(ABITS)) dut (
       .pulse_long(8'hFF), .pulse_timeout(8'hFF), .pulse_rx(1'b0), .match_byte(8'h00), .match_mask(8'hFF),
-      .clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE), .tx_valid(tx_valid), .tx_data(tx_data), .miso(mosi), .miso2(sck),
+      .clk(clk), .rst_n(rst_n), .tick(tick), .tbl(TABLE), .tx_valid(tx_valid), .tx_data(tx_data), .miso(mosi), .miso2(sck_pin),
       .stuff_en(1'b0), .nrzi_en(1'b0), .resync_en(1'b0), .stuff_limit(4'd5), .stuff_only_ones(1'b0),
       .crc_width(5'd15), .crc_poly(16'h4599), .crc_init(16'h0000), .crc_residue(16'h0000), .crc_invert(1'b0),
       .pop(pop), .rx_push(rx_push), .rx_data(rx_data), .line(line), .state(state), .c0(c0), .dwell_o(dwell),
@@ -113,6 +118,7 @@ module spi_peripheral_proof (
     if (pop) assert (tx_valid && np == 4'd0 && !loaded && !sck);
   end
 
+`ifndef SPEC_ONLY
   // ---------- where in the byte each state is (what induction needs) ----------
   wire [7:0] low_mask = (8'd1 << np) - 8'd1;                              // np == 8 gives all ones
   wire [7:0] shifted  = reply << np;                                      // the reply without the bits already counted
@@ -144,4 +150,5 @@ module spi_peripheral_proof (
       default: assert (0);
     endcase
   end
+`endif
 endmodule

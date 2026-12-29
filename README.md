@@ -2,8 +2,8 @@
 
 A chip that is told its protocol after it is made. Entry for the
 [Jane Street protocol-emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/)
-(Tiny Tapeout, IHP 130 nm CMOS5L, 8x4 tiles). **Not yet manufactured.** Commit `f7bdec4` passed layout, precheck and the
-gate-level test and met 60 MHz; the changes since have not been through the layout flow ([status](#status)).
+(Tiny Tapeout, IHP 130 nm CMOS5L, 8x4 tiles). **Not yet manufactured.** The design passes layout, precheck and the gate-level
+test and meets 60 MHz at the slow corner ([status](#status)).
 
 ## What it is
 
@@ -48,19 +48,20 @@ The full language, the word layout and the timing rules are in [docs/isa.md](doc
 
 ## Protocols
 
-40 programs are in [`programs/`](programs/). Many cover only part of their protocol: [docs/programs.md](docs/programs.md)
+48 programs are in [`programs/`](programs/). Many cover only part of their protocol: [docs/programs.md](docs/programs.md)
 says what each does not do.
 
 | Family | Programs |
 |--------|----------|
 | Serial | UART, MIDI, DMX512, LIN master |
-| Buses | SPI mode 0 (both ends), I2C master, 1-Wire master, CAN, USB low-speed pieces |
+| Buses | SPI modes 0 to 3 (both ends), I2C master and target, 1-Wire master, CAN, USB low-speed host |
 | Debug and input | JTAG, SWD host, PS/2 receive |
 | Pulses and light | WS2812, SK6812, servo in and out, NEC infrared, DHT sensors, DALI, Manchester receive |
 | Audio and expansion | I2S in and out, 74HC595 and 74HC165 shift registers |
+| Network | 10BASE-T Ethernet, transmit only |
 
-Required by the competition: UART, SPI and I2C. Not covered: SPI modes 1 to 3, SPI with chip select as a peripheral, an
-I2C target that can be read (writes only so far), a complete USB exchange, Ethernet.
+Required by the competition: UART, SPI and I2C. Not covered: SPI with chip select as a peripheral, an I2C target that can
+be read (writes only so far), a USB device, receiving Ethernet.
 
 ## Three demos
 
@@ -82,7 +83,7 @@ Details, assumptions and gaps: [docs/verification.md](docs/verification.md).
 | The engine does what a second, simpler description of it does | **any program table**, including ones nobody has written |
 | The receive path delivers what a reference receiver does | any program table, 4-state engine |
 | The host side works: SPI slave, registers, byte FIFOs, pin matrix | block by block |
-| Programs behave as their protocol requires on the wire, in the parts stated | **28 of the 40** (two because their tables are identical to the UART ones); one more has a bounded check; 11 have neither |
+| Programs behave as their protocol requires on the wire, in the parts stated | **34 of the 48** (two because their tables are identical to the UART ones); one more has a bounded check; 13 have neither |
 | The detector cannot drive the observed bus unless every safeguard holds | the transmit gate |
 | The detector's controller behaves, and its measurements stay in range | not that recognition is correct |
 
@@ -96,18 +97,18 @@ independent confirmation.
   written; the pulse-width timer, for one, was added so that pulse protocols could be received.
 * Limits a new protocol can hit: 32 states (`i2c_master` uses all of them; a whole SWD transfer would need about 49);
   three outputs and two inputs per engine; two engines; no complemented output for a differential pair; 8-byte FIFOs that
-  the host must keep up with; a bit needs several 60 MHz clocks, so nothing near 10 Mbit Ethernet.
+  the host must keep up with; a bit needs several 60 MHz clocks, and 10 Mbit/s Ethernet, at 6 clocks a bit, is the limit.
 
 ## Status
 
 | Measure | Result | Read it as |
 |---------|--------|------------|
-| Random whole-chip test against a Python model | 81 of 81 sessions agree, 256 of 256 coverage bins | simulation; the model was written from the RTL, detector included |
+| Random whole-chip test against a Python model | 95 of 95 sessions agree, 266 of 266 coverage bins | simulation; the model was written from the RTL, detector included |
 | Detector, 12,000 synthetic cases | 83.4 % right, 16.3 % "unknown", 0.17 % wrong guess (flagged), 0.10 % wrong but "known" | the Python model on simulated waveforms |
 | the same, without heavy jitter, long spikes or short captures (6,000) | 97.2 % right | the same |
 | Detector, 11,800 harder cases | 79.1 % right, 20.3 % "unknown", 0.58 % wrong guess, 0.06 % wrong but "known" | the same |
-| Size | 52 % of the 8x4 core | layout of commit `f7bdec4` |
-| Timing | 60 MHz met with 0.11 ns to spare at the slow corner | the same |
+| Size | 49 % of the 8x4 core | layout of commit `479c304` |
+| Timing | 60 MHz met with 1.27 ns to spare at the slow corner (about 65 MHz) | the same |
 
 Nothing has run on an FPGA board or silicon, or against a real device.
 
@@ -129,6 +130,7 @@ other folders in [`formal/`](formal/). To use a chip on a board: [docs/using.md]
 
 | Document | Contents |
 |----------|----------|
+| [docs/design.md](docs/design.md) | the whole design, how it was verified, how it meets the requirements |
 | [docs/overview.md](docs/overview.md) | one page, with a fuller block diagram |
 | [docs/isa.md](docs/isa.md) | the program language, the table word, timing, pins |
 | [docs/programs.md](docs/programs.md) | what each program supports and does not |

@@ -105,6 +105,8 @@ jobs:
         run: sh formal/servo/run.sh sby
       - name: MIDI tables are the proved UART tables
         run: sh formal/midi/run.sh
+      - name: SPI modes 1 to 3, master and peripheral program proofs (and 24 mutants)
+        run: sh formal/spi_modes/run.sh sby
       - name: I2C master with reads, program proof (and five mutants)
         run: sh formal/i2c_full/run.sh sby
       - name: Servo and PWM input program proof, any waveform (and three mutants)

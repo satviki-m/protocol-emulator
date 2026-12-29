@@ -20,7 +20,8 @@ the engine RTL (**proved**): UART receive and the SPI peripheral ([verification.
 * `formal/swd`: the clock, the bits written and the bits read, for any target.
 * `formal/i2s_rx`: the bit clock, word select and bytes read, for every data waveform.
 A broken copy of the program counts as caught only with a counterexample from reset (`formal/progkit`).
-CI runs these sixteen in the `program-proofs` job of `formal.yaml`. The other programs have no proof.
+* `formal/spi_modes`: SPI modes 1 to 3, master and peripheral, each against the rules of its mode.
+CI runs these seventeen in the `program-proofs` job of `formal.yaml`. The other programs have no proof.
 The details of the wiring and of the host bytes are in each file's header.
 
 **UART receive** (`uart_rx.sm`)
@@ -29,11 +30,32 @@ The details of the wiring and of the host bytes are in each file's header.
 * Not supported: parity, other word lengths, more than one sample per bit, an error report in the receive FIFO. Bytes
   arrive bit-reversed.
 
-**SPI peripheral** (`spi_peripheral_mode0.sm`)
-* Supported (**proved** at the engine's inputs, **tested** at the pins): mode 0, 8 bits MSB first, full duplex (reply bytes
+**SPI master** (`spi_master_mode0.sm` to `spi_master_mode3.sm`)
+* Supported (**proved**, **tested**): all four modes, 8 bits MSB first, full duplex, chip select around every byte.
+* Not supported: chip select held over several bytes, other word lengths.
+
+**SPI peripheral** (`spi_peripheral_mode0.sm` to `spi_peripheral_mode3.sm`)
+* Supported (**proved** at the engine's inputs, **tested** at the pins): all four modes, one program each, 8 bits MSB first, full duplex (reply bytes
   from the transmit FIFO, 0x00 when empty), SCK half period of at least 4 ticks plus 2 clocks of pin synchronizer.
 * Not supported: **chip select** (an engine has only two inputs, so bytes are framed by counting SCK pulses and MISO is
-  never released), modes 1 to 3.
+  never released).
+
+**USB low-speed host** (`usb_ls_host.sm`, 26 states)
+* Supported (**tested** against a model device): whole SETUP, OUT and IN transactions on one engine. The host queues a
+  transaction at once; the engine sends the packets, receives the reply and, after a good CRC16, sends the queued ACK 2 to
+  7.5 bit times later. Nothing is acknowledged after a NAK, a damaged packet or silence (timeout after 18 bit times).
+  Keep-alive too. `sw/host/usb_ls.py` builds the commands and reads the replies.
+* Not supported: the device side, data toggle and retries (host software), detecting that a device was plugged in. A SETUP
+  is 19 bytes and the FIFO holds 8, so the host must write a byte every 5.3 us; the MicroPython library is too slow for
+  that, short transactions (IN) fit. The outputs need the same outside circuit as below.
+
+**10BASE-T Ethernet transmit** (`eth_10base_t_tx.sm`, 26 states)
+* Supported (**tested**, every half bit): link pulses, and frames with preamble, Manchester code at exactly 6 clocks a bit,
+  and the end-of-frame pulse, on a complementary pair of pins. The host works out the CRC-32.
+* A frame is the 14-byte header, 48 bytes of filler from the table, 0 to 8 data bytes and the CRC: the host link is slower
+  than the wire. It needs SCK at 10 MHz without pauses, which the MicroPython library does not reach; link pulses do work
+  with it.
+* Not supported: receiving, collision detection, auto-negotiation. Never tried on a real transformer or switch.
 
 **USB low-speed transmit** (`usb_ls_packet_tx.sm`, `usb_ls_token_tx_eop.sm`)
 * Supported (**tested**): DATA packets with 0 to 8 bytes (CRC16, bit stuffing) and handshakes in one program; tokens (CRC5) in the
@@ -72,7 +94,8 @@ The details of the wiring and of the host bytes are in each file's header.
 **I2C master with reads** (`i2c_master.sm`)
 * Supported (**proved** at the pins, **tested** against a model device): the host builds transactions from START, write,
   read with ACK or NACK, and STOP, so any number of bytes, repeated START and register reads work; clock stretching is
-  honoured.
+  honoured. Up to 390 kHz with every fast-mode time limit kept. At 100 kHz with a device that stretches the clock, set 90
+  kHz: the high time after stretching is otherwise 3.7 us, 4 are asked for.
 * Not supported: arbitration, stopping by itself on a NACK. It uses all 32 states. `i2c_master_write1` and
   `i2c_master_arb` also have proofs. After losing arbitration, `i2c_master_arb` starts the next queued byte at once: it
   does not wait for the winner's STOP and it has no clock synchronisation, so the host must wait for a free bus.

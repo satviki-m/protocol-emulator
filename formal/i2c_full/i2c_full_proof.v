@@ -10,7 +10,7 @@
 //   * read: exactly 9 clock pulses, SDA released for the first 8 and low (ACK) or released (NACK) for the 9th; one result
 //     byte = the 8 sampled levels, first in bit 7
 //   * SDA is sampled on the first tick after the rising edge at which SCL reads high (so stretching is honoured)
-//   * SCL stays low at least 4 ticks and high at least 4 ticks
+//   * SCL stays low at least 6 ticks and high at least 4 ticks
 //   * a command is finished (all of the above happened) before the next one is taken
 `default_nettype none
 `include "table.vh"
@@ -112,7 +112,7 @@ module i2c_full_proof (
       endcase
     end
     if (sda_edge) assert ((op == START && !line) || (op == STOP && line));
-    if (change) assert (since >= 4);
+    if (change) assert (since >= (sck ? 3'd6 : 3'd4));             // a rising edge ends a low time
     if (rx_push) assert (((op == WRITE && edges == 9) || (op == READ && edges == 8)) && !pushed && rx_data == samples);
     if (pop && op != WANT) assert (finished);
 
@@ -129,10 +129,10 @@ module i2c_full_proof (
       D1:   assert (dwell == 0 && (op == op_of(cmd) && cmd >= 1 && c1 == cmd - 4'd1 && nr == 0 && !done && !pushed && idle_pins));
       D2:   assert (dwell == 0 && (op == op_of(cmd) && cmd >= 2 && c1 == cmd - 4'd2 && nr == 0 && !done && !pushed && idle_pins));
 
-      P1:   assert (op == STOP && !sck && !line && edges == 0 && !done_now && since_now + dwell >= 3);
+      P1:   assert (op == STOP && !sck && !line && edges == 0 && !done_now && since_now + dwell >= 5);
       P2:   assert (op == STOP && sck && !line && edges == 1 && !done_now);
       P3:   assert (op == STOP && sck && line && edges == 1 && done_now && !change && since_now + dwell >= 3);
-      S1:   assert (op == START && !sck && line && edges == 0 && !done_now && since_now + dwell >= 3);
+      S1:   assert (op == START && !sck && line && edges == 0 && !done_now && since_now + dwell >= 5);
       S2:   assert (dwell == 0 && (op == START && sck && line && edges == 1 && !done_now));
       S3:   assert (op == START && sck && line && edges == 1 && !done_now && !change && since_now + dwell >= 3);
       S4:   assert (op == START && sck && !line && edges == 1 && done_now && idle_pins);
@@ -140,12 +140,12 @@ module i2c_full_proof (
       WW:   assert (dwell == 0 && (op == WANT && cmd == 2 && nr == 0 && !pushed && idle_pins));
       WL:   assert (dwell == 0 && (op == WRITE && sh == data_q && c0 == 8 && nr == 0 && !pushed && idle_pins));
       B:    assert (op == WRITE && !sck && c0 <= 7 && edges == 4'd7 - c0 && sh == shifted && line == bit_out && !pushed
-                    && since_now + dwell >= 3);
+                    && since_now + dwell >= 5);
       BR:   assert (dwell == 0 && (op == WRITE && sck && c0 <= 7 && edges == 4'd8 - c0 && sh == shifted && line == bit_out && !pushed
                     && waiting_now));
       BH:   assert (op == WRITE && sck && c0 <= 7 && edges == 4'd8 - c0 && sh == shifted && line == bit_out && !pushed
                     && !waiting_now && !change && since_now + dwell >= 3);
-      AK:   assert (op == WRITE && !sck && line && c0 == 0 && edges == 8 && !pushed && since_now + dwell >= 3);
+      AK:   assert (op == WRITE && !sck && line && c0 == 0 && edges == 8 && !pushed && since_now + dwell >= 5);
       AKR:  assert (dwell == 0 && (op == WRITE && sck && line && edges == 9 && !pushed && waiting_now));
       AKS:  assert (op == WRITE && sck && line && edges == 9 && !pushed && !waiting_now && !change && since_now + dwell >= 3);
       PUSH: assert (dwell == 0 && (op == WRITE && sck && line && edges == 9 && pushed && idle_pins));
@@ -154,14 +154,14 @@ module i2c_full_proof (
 
       RD:   assert (dwell == 0 && (op == READ && cmd >= 3 && c1 == cmd - 4'd3 && c0 == 8 && nr == 0 && !pushed && idle_pins));
       RL:   assert (op == READ && cmd >= 3 && c1 == cmd - 4'd3 && !sck && line && c0 <= 7 && edges == 4'd7 - c0 && !pushed
-                    && since_now + dwell >= 3);
+                    && since_now + dwell >= 5);
       RR:   assert (dwell == 0 && (op == READ && cmd >= 3 && c1 == cmd - 4'd3 && sck && line && c0 <= 7 && edges == 4'd8 - c0 && !pushed
                     && waiting_now));
       RS:   assert (op == READ && cmd >= 3 && c1 == cmd - 4'd3 && sck && line && c0 <= 7 && edges == 4'd8 - c0 && !pushed
                     && !waiting_now && !change && since_now + dwell >= 3);
       RP:   assert (dwell == 0 && (op == READ && cmd >= 3 && c1 == cmd - 4'd3 && sck && line && edges == 8 && pushed && idle_pins));
-      MA:   assert (op == READ && cmd == 3 && !sck && !line && edges == 8 && pushed && since_now + dwell >= 3);
-      MN:   assert (op == READ && cmd > 3 && !sck && line && edges == 8 && pushed && since_now + dwell >= 3);
+      MA:   assert (op == READ && cmd == 3 && !sck && !line && edges == 8 && pushed && since_now + dwell >= 5);
+      MN:   assert (op == READ && cmd > 3 && !sck && line && edges == 8 && pushed && since_now + dwell >= 5);
       CK:   assert (dwell == 0 && (op == READ && cmd >= 3 && sck && line == nack && edges == 9 && pushed));
       CKH:  assert (op == READ && cmd >= 3 && sck && line == nack && edges == 9 && pushed && !change && since_now + dwell >= 3);
       default: assert (0);

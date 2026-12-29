@@ -96,3 +96,9 @@ formal/blocks/*_cover/
 formal/can_*/*_cover*/
 formal/*/bounded*/
 formal/can_*/mutant_bmc*
+formal/spi_modes/*.vh
+formal/spi_modes/*.sby
+formal/spi_modes/spi_proof.v
+formal/spi_modes/spi_peripheral_proof.v
+formal/spi_modes/spi_peripheral_cover.v
+formal/spi_modes/mutant*

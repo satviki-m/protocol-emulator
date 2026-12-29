@@ -247,8 +247,8 @@ way. It takes about 15 s a case, so only a sample is run. A second, nastier set 
 
 ## 8. Cost
 
-The detector's size has not been measured by itself in the hardened design. The whole chip, detector included, used
-52 % of the 8x4 core at commit `f7bdec4`.
+The detector's size has not been measured by itself in the hardened design. The whole chip, detector included, uses
+49 % of the 8x4 core.
 
 ## 9. What to prove formally
 
@@ -319,6 +319,4 @@ pads, only when an engine asks, only while the frames are confirmed and `P2` is 
 reset and the bus has been quiet; with the detector off the block is transparent. The controller and the measurement
 have their own proofs ([verification.md](verification.md)).
 
-**Cost (measured, Yosys 0.72 `synth`, generic cells).** The whole chip is 21,126 cells, against 14,353 without the
-detector: about 57 % of the 8x4 core if scaled by the last hardening run without it, against a placement target of
-60 %. That is an estimate, not a hardening result.
+**Cost (Yosys 0.72 `synth`, generic cells).** The whole chip was 21,126 cells, against 14,353 without the detector.

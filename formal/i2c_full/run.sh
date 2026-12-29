@@ -19,5 +19,5 @@ mutant '/state WL /s/c0 = 8/c0 = 7/' "-DTXV=8'h02"
 mutant 's/on c1_zero -> MA;  else -> MN/on c1_zero -> MN;  else -> MA/' "-DTXV=8'h03"
 mutant '/state AK /s/pins sck=0 line=1/pins sck=0/' "-DTXV=8'h02"
 mutant '/state BR /,+1s/on in2_low -> BR;  else -> BH/else -> BH/' "-DTXV=8'h02 -DSTRETCH"
-mutant '/state B  /s/dwell 3/dwell 2/' "-DTXV=8'h02"
+mutant '/state B  /s/dwell 5/dwell 4/' "-DTXV=8'h02"
 clean_mutants

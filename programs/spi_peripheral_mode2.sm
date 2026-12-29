@@ -1,0 +1,32 @@
+# SPI PERIPHERAL, mode 2 (CPOL=1, CPHA=0): spi_peripheral_mode0 with SCK upside down. MOSI is sampled after SCK falls,
+# MISO changes after SCK rises. SCK must be quiet and high while the engine is enabled. Wiring, framing (no chip select)
+# and timing rules are those of spi_peripheral_mode0.
+program spi_peripheral_mode2
+  # between bytes: load a reply if there is one, otherwise wait for the controller's first falling edge.
+  # c0 is loaded on the way out, because state 0 is not "entered" after reset and so could not do it itself.
+  state IDLE  { dwell 0; pins line=0;
+                on tx_nonempty -> LOAD;  on in2_low -> EMPTY;  else -> IDLE }
+  state EMPTY { dwell 0; c0 = 8;
+                else -> BIT }
+  state LOAD  { dwell 0; pull;
+                else -> FIRST }
+  # the first MISO bit must be out before the first falling edge
+  state FIRST { dwell 0; shift_out_msb; c0 = 8;
+                else -> WAITS }
+
+  # SCK is high: wait for the falling edge, then take the MOSI bit
+  state WAITS { dwell 0;
+                on in2_low -> BIT;  else -> WAITS }
+  state BIT   { dwell 0; sample; c0--;
+                on c0_zero -> DONE;  else -> WAITN }
+  # SCK is low: wait for the rising edge, then put out the next MISO bit
+  state WAITN { dwell 0;
+                on in2_high -> NEXT;  else -> WAITN }
+  state NEXT  { dwell 0; shift_out_msb;
+                else -> WAITS }
+
+  # 8 bits done: hand the byte to the host and wait for the last rising edge
+  state DONE  { dwell 0; push;
+                else -> END }
+  state END   { dwell 0;
+                on in2_high -> IDLE;  else -> END }

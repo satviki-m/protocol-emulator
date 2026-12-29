@@ -55,6 +55,36 @@ PRESETS = {
         {"pin_line": "MOSI", "pin_sck": "SCK", "pin_cs": "CS", "pin_in": "MISO"},
         'engine.start()\nengine.send(b"\\x9f")\nprint("received", list(engine.read(1)))\n',
         rate=1000000, master=True),
+    "spi_master_mode1": _preset(
+        "SPI master, mode 1: send a byte and read the answer.",
+        {"pin_line": "MOSI", "pin_sck": "SCK", "pin_cs": "CS", "pin_in": "MISO"},
+        'engine.start()\nengine.send(b"\\x9f")\nprint("received", list(engine.read(1)))\n',
+        rate=1000000, master=True),
+    "spi_peripheral_mode1": _preset(
+        "Be an SPI peripheral, mode 1, without chip select. SCK up to 3.75 MHz.",
+        {"pin_in": "MOSI", "pin_in2": "SCK", "pin_line": "MISO"},
+        "engine.send(b\"\\xa5\")          # the reply to the first byte; SCK must be low and quiet now\n" + _LISTEN,
+        ticks=None, settings={"period": 2}),
+    "spi_master_mode2": _preset(
+        "SPI master, mode 2: send a byte and read the answer.",
+        {"pin_line": "MOSI", "pin_sck": "SCK", "pin_cs": "CS", "pin_in": "MISO"},
+        'engine.start()\nengine.send(b"\\x9f")\nprint("received", list(engine.read(1)))\n',
+        rate=1000000, master=True),
+    "spi_peripheral_mode2": _preset(
+        "Be an SPI peripheral, mode 2, without chip select. SCK up to 3.75 MHz.",
+        {"pin_in": "MOSI", "pin_in2": "SCK", "pin_line": "MISO"},
+        "engine.send(b\"\\xa5\")          # the reply to the first byte; SCK must be high and quiet now\n" + _LISTEN,
+        ticks=None, settings={"period": 2}),
+    "spi_master_mode3": _preset(
+        "SPI master, mode 3: send a byte and read the answer.",
+        {"pin_line": "MOSI", "pin_sck": "SCK", "pin_cs": "CS", "pin_in": "MISO"},
+        'engine.start()\nengine.send(b"\\x9f")\nprint("received", list(engine.read(1)))\n',
+        rate=1000000, master=True),
+    "spi_peripheral_mode3": _preset(
+        "Be an SPI peripheral, mode 3, without chip select. SCK up to 3.75 MHz.",
+        {"pin_in": "MOSI", "pin_in2": "SCK", "pin_line": "MISO"},
+        "engine.send(b\"\\xa5\")          # the reply to the first byte; SCK must be high and quiet now\n" + _LISTEN,
+        ticks=None, settings={"period": 2}),
     "i2c_master_write1": _preset(
         "I2C master: write one byte. Needs pull-up resistors on SDA and SCL.", _I2C_PINS, _I2C_DEMO,
         rate=100000, settings={"open_drain": 1}, same={"pin_in": "pin_line"}, master=True),
@@ -111,6 +141,30 @@ engine.send(bytes([0x00, 0x01, 0x4B]))              # queue it BEFORE starting (
 engine.start()
 print("sent")
 """, rate=1500000, settings=dict(USB_DATA, stuffing=1, nrzi=1), engine=1),
+    "usb_ls_host": _preset(
+        "Be a USB low-speed host: whole SETUP, OUT and IN transactions (needs a transceiver or gates for D+).",
+        dict(_USB_OUTPUTS, pin_in="D-", pin_in2="D+"),
+        """# Read from endpoint 1 of device 0: an IN token, the reply, and an ACK that the engine sends if the reply is good.
+# sw/host/usb_ls.py makes these bytes. Longer transactions need a host link that keeps up with the wire (5.3 us a byte).
+engine.send(bytes([4, 0x01, 0x96, 0x01, 0x05, 0]))        # queue the token and "receive" BEFORE starting
+engine.start()
+engine.send(bytes([2, 0x01, 0x4B]))
+print("PID, data and status", list(engine.read(12, timeout_ms=10)))
+""", rate=1500000, settings=dict(USB_DATA, stuffing=1, nrzi=1, resync=1, pulse_timeout=144), engine=1),
+    # one tick per clock: a bit is 6 clocks at 60 MHz
+    "eth_10base_t_tx": _preset(
+        "Send 10BASE-T Ethernet link pulses and frames. Needs a 60 MHz clock, a line driver and a transformer.",
+        {"pin_sck": "TD+", "pin_cs": "TD-", "pin_line": "nothing (scratch pin P5 to P10, leave open)"},
+        """engine.start()
+# Link pulses, one every 16 ms: the link light of the other side comes on. Sending frames needs a host link at 10 MHz
+# (see the top of programs/eth_10base_t_tx.sm), which this library's does not reach.
+for _ in range(200):
+    engine.send(b"\\x00")
+    start = time.ticks_ms()
+    while time.ticks_diff(time.ticks_ms(), start) < 16:
+        pass
+print("done")
+""", ticks=None, settings={"period": 1}, same={"pin_in": "pin_line"}),
     "can_error_frame": _preset(
         "Watch a CAN bus for error frames (and send one on request).", {"pin_line": "CAN bus"},
         "# engine.send(b\"\\x00\") makes it send an error flag. Received: 1 = another node's, 2 = ours.\n" + _LISTEN,
@@ -151,7 +205,7 @@ if len(result) == 5 and not any(r & 1 for r in result[:3]):
     print("read", list(result[3:]))
 else:
     print("no answer", list(result))
-""", rate=100000, settings={"open_drain": 1}, same={"pin_in": "pin_line", "pin_in2": "pin_sck"}, master=True, ticks=9),
+""", rate=100000, settings={"open_drain": 1}, same={"pin_in": "pin_line", "pin_in2": "pin_sck"}, master=True, ticks=11),
     # fixed timing: the tick periods below are for a 60 MHz chip clock
     "onewire_master": _preset(
         "1-Wire master (reset, read, write). Needs a pull-up resistor and a 60 MHz chip clock.", {"pin_line": "DQ"},
