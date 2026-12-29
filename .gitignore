@@ -104,3 +104,8 @@ formal/spi_modes/spi_peripheral_cover.v
 formal/spi_modes/mutant*
 formal/sram_fifo/*/
 formal/sram_fifo/*.sby
+formal/*/table.vh
+formal/*/variant.vh
+formal/*/mutant*
+formal/*/prove.sby
+formal/*/cover.sby

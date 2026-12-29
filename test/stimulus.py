@@ -243,6 +243,23 @@ def drain_words():
     return smc.encode(order, states, AB)[1]
 
 
+def repeat_words(pause):
+    """Messages of six bytes, each sent 3 times: `keep` marks the first byte, `rewind` goes back to it. `pause`: ticks from
+    the rewind to the next pull; with a short one the front queue is still being filled again."""
+    text = """
+      state IDLE { dwell 0; on tx_nonempty -> KEEP; else -> IDLE }
+      state KEEP { dwell 0; pull; keep; c0 = 5; else -> SEND }
+      state SEND { dwell 0; shift_out; else -> TAKE }
+      state TAKE { dwell 1; pull; c0--; on c0_zero -> LAST; else -> SEND }
+      state LAST { dwell 0; shift_out; c1--; on c1_zero -> DONE; else -> BACK }
+      state BACK { dwell %d; rewind; else -> AGAIN }
+      state AGAIN { dwell 0; pull; c0 = 5; else -> SEND }
+      state DONE { dwell 0; c1 = 3; else -> IDLE }
+    """ % pause
+    order, states = smc.parse(text)
+    return smc.encode(order, states, AB)[1]
+
+
 def noise(rng):
     """A second wire nobody uses: irregular pulses, so that it is not taken for a clock."""
     level = 1
@@ -431,10 +448,10 @@ def session(seed, cycles=30000, program=None):
     if program == "long queue":                         # engine 0 with far more bytes waiting than its first 8, drained
         s.activity, s.pins = 0, 0                       # quiet inputs: the detector must not start and take the engine
         s.select(0)                                     # as fast as an engine can while the host adds more
-        s.load(0, drain_words())
         s.write(0x0E, 13)
         while len(s.cycles) < cycles:
             s.control(0)
+            s.load(0, drain_words() if rng.random() < 0.5 else repeat_words(rng.choice([0, 1, 2, 5])))
             if rng.random() < 0.3:
                 s.write(0x15, 0)                        # empty the queue, now and then with bytes still in it
             s.write(0x04, rng.choice([1, 24]))              # a byte leaves every 4 clocks, or about as fast as they come

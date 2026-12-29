@@ -76,5 +76,13 @@ check hc165          hc165_rx             's/on tx_nonempty -> PULL/on never -> 
 check i2s_tx         i2s_tx               's/on tx_nonempty -> START;  else -> IDLE/on never -> START;  else -> IDLE/'
 check onewire        onewire_master       's/on tx_nonempty -> CMD/on never -> CMD/'
 check ps2_rx         ps2_rx               's/on in2_low -> START/on never -> START/'
+check uart_tx_frames uart_tx_parity       's/on tx_nonempty -> START/on never -> START/'
+check uart_tx_frames uart_tx_2stop        's/on tx_nonempty -> START/on never -> START/'
+check uart_rx_parity uart_rx_parity       's/on in_low -> START/on never -> START/'
+check spi_long       spi_master_long_mode0 's/on tx_nonempty -> CMD/on never -> CMD/g'
+check spi_long       spi_master_long_mode1 's/on tx_nonempty -> CMD/on never -> CMD/g'
+check spi_long       spi_master_long_mode2 's/on tx_nonempty -> CMD/on never -> CMD/g'
+check spi_long       spi_master_long_mode3 's/on tx_nonempty -> CMD/on never -> CMD/g'
+check ps2_tx         ps2_tx               's/on tx_nonempty -> HOLD/on never -> HOLD/'
 rm -rf "$work"
 exit $status
