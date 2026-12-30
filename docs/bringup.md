@@ -186,7 +186,7 @@ and no enumeration. **Do not plug these pins into a computer's USB port.**
 ## 6. Never run on hardware
 
 * Everything: the board setup, the MicroPython library, the page's **Run on the board**, every demo here.
-* The 60 MHz clock. The last finished layout run missed it at the slow corner; see [verification.md](verification.md).
+* The 60 MHz clock. The layout meets it on paper, also at the slow corner; see [verification.md](verification.md).
   If demos fail in odd ways, try `board.connect(clock_hz=30000000)` and halve every bit rate.
 * Electrical behaviour: pad levels and speed, open drain with real pull-ups, noise and ringing.
 * Every real device named above. The models in the tests were written in this project.

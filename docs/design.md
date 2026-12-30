@@ -2,7 +2,7 @@
 
 One document for what the chip does, how it is built, how it was checked and how it meets the
 [competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) requirements. Details are in the linked
-pages. The hardware described has the 2048-byte send queue; the last finished layout (section 7) is of the version before it. **Not yet manufactured.**
+pages. State of the hardware described: commit `91e5041` (pull request 5). **Not yet manufactured.**
 
 Contents: [1 Summary](#1-summary) · [2 Architecture](#2-architecture) · [3 Programming it](#3-programming-it) ·
 [4 Protocols](#4-protocols) · [5 Protocol detector](#5-protocol-detector) · [6 Verification](#6-verification) ·
@@ -159,7 +159,7 @@ Five layers. Full claim tables, assumptions and gaps: [verification.md](verifica
 | Random whole-chip simulation | every output pin on every clock against a cycle-accurate Python model, random tables and host traffic | 104 of 104 sessions, 7.3 million clocks, 266 of 266 coverage bins |
 | Mutation testing | `test/mutate_random.py` plants bugs in the RTL; the random test must notice each | 19 of 19 caught |
 | Directed simulation (cocotb) and host tests | protocols against models of the other side; software against a fake chip | 64 protocol tests and 2 detector tests; pass |
-| Gate level | the layout netlist under the cocotb tests (detector tests skipped) | pass on the last finished layout |
+| Gate level | the layout netlist under the cocotb tests (detector tests skipped) | pass |
 
 The main formal results:
 
@@ -181,17 +181,19 @@ agreement is not independent confirmation. Nothing has run on an FPGA board or s
 
 ## 7. Physical results
 
-These are of commit `479c304`, **before** the SRAM block and the longer queues. The first layout of the new version routed
-without violations but stopped at a power report that misreads the SRAM block's outline, and missed 60 MHz by 0.56 ns at
-the slow corner; both are being corrected. The block takes 6.6 % of the core.
+The layout of commit `91e5041`, with the SRAM block. How it got there: [verification.md](verification.md#5-physical).
 
 | Measure | Result |
 |---------|--------|
-| Tiny Tapeout flow | passes, with precheck and gate-level test (pull request 3, commit `479c304`) |
-| Timing | 60 MHz (16.6 ns) met at the slow corner with 1.27 ns to spare, which is about 65 MHz |
-| Area | 49 % of the 8x4 core, 39,899 cells without fill, 4,777 of them flip-flops |
+| Tiny Tapeout flow | passes, with precheck and gate-level test (pull request 5) |
+| Timing | 60 MHz (16.6 ns) met at the slow corner with 2.17 ns to spare, which is about 69 MHz; no hold violations |
+| Area | 65 % of the 8x4 core. The SRAM block is 6.6 %. About 46,500 cells without fill, 4,962 of them flip-flops |
+| Layout against netlist (LVS) | match, the SRAM block's power pins included |
 
-The slowest path is inside engine 1, from the saved branch condition of the current state.
+The slowest path is inside engine 1, from the received byte to the receive CRC.
+
+Not covered: a voltage-drop figure (the report is off, see the link above). The tool still warns that some signals are slower
+or more heavily loaded than its limits; timing is met with them.
 
 ## 8. Requirements
 

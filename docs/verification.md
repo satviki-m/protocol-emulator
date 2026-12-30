@@ -10,8 +10,8 @@ older claim table is in [history.md, section 9.4](history.md#94-what-is-proved-a
 | **tested** | simulation with chosen or random stimulus |
 | **not checked** | nothing in the repository checks it |
 
-Updated for the version with the 2048-byte send queue. The layout results (section 5) and code coverage are still those of
-commit `479c304`, before it.
+Updated for the version with the 2048-byte send queue. The code coverage figures are still those of commit
+`479c304`, before it.
 
 **Short version.** The engine is proved equal to a second description of it for any program table; 42 of the 56 programs
 have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 13 have
@@ -175,8 +175,10 @@ answers into "unknown". None of this says how a real wire behaves.
 
 | Run | Result |
 |-----|--------|
-| gds on pull request 3, commit `479c304` | layout, precheck and gate-level test passed; **60 MHz met** at the slow corner |
-| the same run | 1.27 ns of slack at the slow corner (about 65 MHz); 49 % of the 8x4 core, 39,899 cells without fill |
+| gds on pull request 5, commit `91e5041` | layout, precheck and gate-level test passed; **60 MHz met** at the slow corner |
+| the same run | 2.17 ns of slack at the slow corner (about 69 MHz); no hold violations; 65 % of the 8x4 core, about 46,500 cells without fill |
+| the same run, LVS | layout and netlist match, power pins of the SRAM block included; the block itself is a black box to the check |
+| before the SRAM block, commit `479c304` | passed too: 1.27 ns of slack, 49 % of the core, 39,899 cells |
 
 Earlier runs missed 60 MHz at the slow corner (53.7 to 56.0 MHz); the fixes moved decisions into flip-flops and are
 covered by the proofs and the random test. The first layout with the SRAM block routed without violations but stopped at

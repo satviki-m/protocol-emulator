@@ -2,9 +2,8 @@
 
 A chip that is told its protocol after it is made. Entry for the
 [Jane Street protocol-emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/)
-(Tiny Tapeout, IHP 130 nm CMOS5L, 8x4 tiles). **Not yet manufactured.** The last version with a finished
-layout passes precheck and the gate-level test and meets 60 MHz at the slow corner; the current one, with an SRAM block for the
-send queue, is being laid out ([status](#status)).
+(Tiny Tapeout, IHP 130 nm CMOS5L, 8x4 tiles). **Not yet manufactured.** The design
+passes layout, precheck and the gate-level test and meets 60 MHz at the slow corner ([status](#status)).
 
 ## What it is
 
@@ -109,8 +108,8 @@ independent confirmation.
 | Detector, 12,000 synthetic cases | 83.4 % right, 16.3 % "unknown", 0.17 % wrong guess (flagged), 0.10 % wrong but "known" | the Python model on simulated waveforms |
 | the same, without heavy jitter, long spikes or short captures (6,000) | 97.2 % right | the same |
 | Detector, 11,800 harder cases | 79.1 % right, 20.3 % "unknown", 0.58 % wrong guess, 0.06 % wrong but "known" | the same |
-| Size | 49 % of the 8x4 core | layout of commit `479c304`, before the SRAM block (6.6 % of the core more) and the longer queues |
-| Timing | 60 MHz met with 1.27 ns to spare at the slow corner (about 65 MHz) | the same |
+| Size | 65 % of the 8x4 core | layout of commit `91e5041`, SRAM block included |
+| Timing | 60 MHz met with 2.17 ns to spare at the slow corner (about 69 MHz) | the same |
 
 Nothing has run on an FPGA board or silicon, or against a real device.
 
