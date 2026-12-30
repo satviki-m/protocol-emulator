@@ -23,6 +23,7 @@ module regs_proof (
   wire [107:0] crc_cfg;
   wire [29:0]  out_pin;
   wire [19:0]  in_pin;
+  wire [9:0]   select_pin;
   wire [15:0]  pulse_long, pulse_timeout;
   wire [1:0]   pulse_rx;
   wire [31:0]  match_cfg;
@@ -32,7 +33,7 @@ module regs_proof (
       .clk(clk), .rst_n(rst_n), .addr(addr), .raddr(raddr), .wdata(wdata), .wr_pulse(wr_pulse), .rd_pulse(rd_pulse), .rdata(rdata),
       .enable(enable), .stuff_en(stuff_en), .nrzi_en(nrzi_en), .open_drain(open_drain), .resync_en(resync_en),
       .period(period), .irq_level(irq_level), .stuff_cfg(stuff_cfg), .crc_cfg(crc_cfg),
-      .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx), .match_cfg(match_cfg), .out_pin(out_pin), .in_pin(in_pin),
+      .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx), .match_cfg(match_cfg), .out_pin(out_pin), .in_pin(in_pin), .select_pin(select_pin),
       .tbl_we(tbl_we), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata), .tx_push(tx_push), .rx_pop(rx_pop),
       .fifo_clear(fifo_clear), .tx_byte(tx_byte), .busy(busy), .rx_head(rx_head), .fifo_flags(fifo_flags),
       .auto_report(auto_report));
@@ -43,7 +44,7 @@ module regs_proof (
   reg [4:0]  tstate;
   reg [55:0] stage;
   // per engine
-  reg [4:0]  ctrl [0:1], pline [0:1], psck [0:1], pcs [0:1], pin1 [0:1], pin2 [0:1], stf [0:1], width [0:1];
+  reg [4:0]  ctrl [0:1], pline [0:1], psck [0:1], pcs [0:1], pin1 [0:1], pin2 [0:1], psel [0:1], stf [0:1], width [0:1];
   reg [15:0] per [0:1], poly [0:1], init [0:1], resid [0:1];
   reg [3:0]  irq [0:1];
   reg        inv [0:1];
@@ -61,7 +62,7 @@ module regs_proof (
         ctrl[e] <= 0; per[e] <= 1; irq[e] <= 1;
         plong[e] <= 8'hFF; ptime[e] <= 8'hFF; pmode[e] <= 1'b0;
         mval[e] <= 8'h00; mmask[e] <= 8'hFF;
-        pline[e] <= 31; psck[e] <= 31; pcs[e] <= 31; pin1[e] <= 31; pin2[e] <= 31;
+        pline[e] <= 31; psck[e] <= 31; pcs[e] <= 31; pin1[e] <= 31; pin2[e] <= 31; psel[e] <= 31;
       end
       stf[0] <= 5'h05;  width[0] <= 15; poly[0] <= 16'h4599; init[0] <= 0;       resid[0] <= 0;        inv[0] <= 0;  // CAN
       stf[1] <= 5'h16;  width[1] <= 5;  poly[1] <= 16'h0005; init[1] <= 16'h001F; resid[1] <= 16'h000C; inv[1] <= 1; // USB
@@ -79,6 +80,7 @@ module regs_proof (
         if (addr == 7'h10) pcs[g] <= wdata[4:0];
         if (addr == 7'h11) pin1[g] <= wdata[4:0];
         if (addr == 7'h17) pin2[g] <= wdata[4:0];
+        if (addr == 7'h27) psel[g] <= wdata[4:0];
         if (addr == 7'h18) width[g] <= wdata[4:0];
         if (addr == 7'h19) poly[g][7:0] <= wdata;
         if (addr == 7'h1A) poly[g][15:8] <= wdata;
@@ -116,7 +118,7 @@ module regs_proof (
     if (raddr == 7'h2E) want = {4'd0, auto_report[44:41]};
     if (raddr == 7'h2F) want = {4'd0, auto_report[48:45]};
     if (raddr == 7'h13) want = flags[2] ? 8'd0 : g ? rx_head[15:8] : rx_head[7:0];
-    if (raddr >= 7'h0E && raddr <= 7'h11 || raddr == 7'h17) want = 8'd31;            // no engine selected: no pin
+    if (raddr >= 7'h0E && raddr <= 7'h11 || raddr == 7'h17 || raddr == 7'h27) want = 8'd31;            // no engine selected: no pin
     if (ok) begin
       if (raddr == 7'h03) want = ctrl[g];
       if (raddr == 7'h04) want = per[g][7:0];
@@ -126,6 +128,7 @@ module regs_proof (
       if (raddr == 7'h10) want = pcs[g];
       if (raddr == 7'h11) want = pin1[g];
       if (raddr == 7'h17) want = pin2[g];
+      if (raddr == 7'h27) want = psel[g];
       if (raddr == 7'h18) want = width[g];
       if (raddr == 7'h19) want = poly[g][7:0];
       if (raddr == 7'h1A) want = poly[g][15:8];
@@ -157,7 +160,7 @@ module regs_proof (
       assert (period[16*e +: 16] == per[e] && irq_level[4*e +: 4] == irq[e] && stuff_cfg[5*e +: 5] == stf[e]);
       assert (crc_cfg[54*e +: 54] == {inv[e], resid[e], init[e], poly[e], width[e]});
       assert (out_pin[15*e +: 15] == {pcs[e], psck[e], pline[e]});
-      assert (in_pin[10*e +: 10] == {pin2[e], pin1[e]});
+      assert (in_pin[10*e +: 10] == {pin2[e], pin1[e]} && select_pin[5*e +: 5] == psel[e]);
       assert (pulse_long[8*e +: 8] == plong[e] && pulse_timeout[8*e +: 8] == ptime[e] && pulse_rx[e] == pmode[e]);
       assert (match_cfg[16*e +: 16] == {mmask[e], mval[e]});
       // pulses go to the selected engine only

@@ -454,7 +454,7 @@ class Detector:
         table = [(0x04, 65 if w else self.period & 0xFF), (0x05, 0 if w else self.period >> 8),
                  (0x0E, 5 if w else 31), (0x0F, 31), (0x10, 31), (0x11, 31 if w else data_pin),
                  (0x17, 31 if w else clock_pin), (0x20, 0x05), (0x18, 15), (0x19, 0x99), (0x1A, 0x45), (0x1B, 0),
-                 (0x1C, 0), (0x1D, 0), (0x1E, 0), (0x1F, 0), (0x24, 0)]
+                 (0x1C, 0), (0x1D, 0), (0x1E, 0), (0x1F, 0), (0x24, 0), (0x27, 31)]
         return table[n] if n < len(table) else (0x15, 0)
 
     def bridge(self, rx_empty, rx_head, tx_full):

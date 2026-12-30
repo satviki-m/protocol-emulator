@@ -208,10 +208,11 @@ module autodetect (
       5'd14: begin setup_addr = 7'h1E; setup_data = 8'd0; end
       5'd15: begin setup_addr = 7'h1F; setup_data = 8'd0; end
       5'd16: begin setup_addr = 7'h24; setup_data = 8'd0; end                           // MODE: plain pin input
+      5'd17: begin setup_addr = 7'h27; setup_data = 8'd31; end                          // no select pin
       default: begin setup_addr = 7'h15; setup_data = 8'd0; end                         // empty the FIFOs
     endcase
   end
-  localparam [4:0] SETUP_LAST = 5'd17;
+  localparam [4:0] SETUP_LAST = 5'd18;
 
   always @* begin
     bus_wr = 1'b0; bus_addr = 7'h02; bus_wdata = {7'd0, which};

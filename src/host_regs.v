@@ -23,6 +23,8 @@
 //  0x24 MODE        RW      bit0 receive pulse widths: recv_* and `sample` take "was the last pulse long?"
 //  0x25 MATCH       RW      condition `rx_match` holds when the received byte equals MATCH in the bits set in MASK (reset 0x00)
 //  0x26 MASK        RW      ... (reset 0xFF: all 8 bits compared)
+//  0x27 PIN_SELECT  RW      select pin: while this pin is high the engine is held in reset and drives nothing (chip select of an
+//                           SPI peripheral); 31 = none, always selected (reset)
 //  0x28 AUTO        RW      protocol detector. Write bit0: 1 start, 0 stop. Read: bit0 on, 1 loaded, 2 known,
 //                           3 bytes lost, 4 transmit gate open
 //  0x29 AUTO_ENTRY  R       signature that matched; 0x2A/0x2B features, 0x2C..0x2E bit time in clocks, 0x2F frame length
@@ -62,6 +64,7 @@ module host_regs #(
     output wire [N*54-1:0]  crc_cfg,        // per engine: {invert, residue[15:0], init[15:0], poly[15:0], width[4:0]}
     output wire [N*3*5-1:0] out_pin,
     output wire [N*10-1:0]  in_pin,         // per engine: input pin 1 (low 5 bits), input pin 2
+    output wire [N*5-1:0]   select_pin,     // per engine: pin that must be low for the engine to run (31: none)
     // table writes
     output wire [N-1:0]     tbl_we,
     output wire [AB-1:0]    tbl_waddr,
@@ -83,7 +86,7 @@ module host_regs #(
                    A_PIN_LINE = 7'h0E, A_PIN_SCK = 7'h0F, A_PIN_CS = 7'h10, A_PIN_IN = 7'h11,
                    A_TX = 7'h12, A_RX = 7'h13, A_FIFO_STATUS = 7'h14, A_FIFO_CLEAR = 7'h15, A_TBL_B6 = 7'h16, A_PIN_IN2 = 7'h17,
                    A_CRC_WIDTH = 7'h18, A_CRC_POLY = 7'h19, A_CRC_INIT = 7'h1B, A_CRC_RESIDUE = 7'h1D, A_CRC_INVERT = 7'h1F, A_STUFF = 7'h20, A_IRQ_LEVEL = 7'h21,
-                   A_PULSE_LONG = 7'h22, A_PULSE_TIMEOUT = 7'h23, A_MODE = 7'h24, A_MATCH = 7'h25, A_MASK = 7'h26,
+                   A_PULSE_LONG = 7'h22, A_PULSE_TIMEOUT = 7'h23, A_MODE = 7'h24, A_MATCH = 7'h25, A_MASK = 7'h26, A_PIN_SELECT = 7'h27,
                    A_AUTO = 7'h28, A_AUTO_ENTRY = 7'h29, A_AUTO_FEAT = 7'h2A, A_AUTO_UNIT = 7'h2C, A_AUTO_FRAME = 7'h2F;
 
   reg [4:0]  ctrl      [0:N-1];
@@ -93,6 +96,7 @@ module host_regs #(
   reg [4:0]  pin_cs    [0:N-1];
   reg [4:0]  pin_in    [0:N-1];
   reg [4:0]  pin_in2   [0:N-1];
+  reg [4:0]  pin_sel   [0:N-1];
   reg [3:0]  irq_at    [0:N-1];
   reg [4:0]  stuff     [0:N-1];             // stuffing rule, see stuff_cfg
   reg [53:0] crc       [0:N-1];             // CRC settings, see crc_cfg
@@ -125,7 +129,7 @@ module host_regs #(
         // CRC at reset: even engines CAN-15, odd engines USB-5 (so the shipped programs work without any setup)
         crc[i] <= (i % 2 == 0) ? {1'b0, 16'h0000, 16'h0000, 16'h4599, 5'd15}
                                : {1'b1, 16'h000C, 16'h001F, 16'h0005, 5'd5};
-        pin_line[i] <= 5'd31;  pin_sck[i] <= 5'd31;  pin_cs[i] <= 5'd31;  pin_in[i] <= 5'd31;  pin_in2[i] <= 5'd31;
+        pin_line[i] <= 5'd31;  pin_sck[i] <= 5'd31;  pin_cs[i] <= 5'd31;  pin_in[i] <= 5'd31;  pin_in2[i] <= 5'd31;  pin_sel[i] <= 5'd31;
       end
     end else if (wr_pulse) begin
       case (addr)
@@ -149,6 +153,7 @@ module host_regs #(
         A_PIN_CS:   pin_cs[s]   <= wdata[4:0];
         A_PIN_IN:   pin_in[s]   <= wdata[4:0];
         A_PIN_IN2:  pin_in2[s]  <= wdata[4:0];
+        A_PIN_SELECT: pin_sel[s] <= wdata[4:0];
         A_IRQ_LEVEL:     irq_at[s]      <= wdata[3:0];
         A_STUFF:         stuff[s]       <= wdata[4:0];
         A_PULSE_LONG:    long_at[s]     <= wdata;
@@ -192,6 +197,7 @@ module host_regs #(
       assign out_pin[(e*3+2)*5 +: 5] = pin_cs[e];
       assign in_pin[e*10 +: 5]       = pin_in[e];
       assign in_pin[e*10+5 +: 5]     = pin_in2[e];
+      assign select_pin[e*5 +: 5]    = pin_sel[e];
       assign tbl_we[e]     = wr_pulse && mine && (addr == A_TBL_COMMIT) && !ctrl[e][0];   // only while disabled
       assign tx_push[e]    = wr_pulse && mine && (addr == A_TX);
       assign rx_pop[e]     = rd_pulse && mine && (raddr == A_RX);
@@ -229,6 +235,7 @@ module host_regs #(
       A_PIN_CS:     rdata = {3'd0, sel_ok ? pin_cs[s]   : 5'd31};
       A_PIN_IN:     rdata = {3'd0, sel_ok ? pin_in[s]   : 5'd31};
       A_PIN_IN2:    rdata = {3'd0, sel_ok ? pin_in2[s]  : 5'd31};
+      A_PIN_SELECT: rdata = {3'd0, sel_ok ? pin_sel[s]  : 5'd31};
       A_IRQ_LEVEL:     rdata = {4'd0, sel_ok ? irq_at[s] : 4'd0};
       A_STUFF:         rdata = {3'd0, sel_ok ? stuff[s] : 5'd0};
       A_PULSE_LONG:    rdata = sel_ok ? long_at[s] : 8'd0;

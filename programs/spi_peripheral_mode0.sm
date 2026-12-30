@@ -1,7 +1,10 @@
 # SPI PERIPHERAL (the other end of spi_master_mode0): mode 0 (CPOL=0, CPHA=0), 8 bits, MSB first.
 # Wiring: input pin 1 = MOSI, input pin 2 = SCK, `line` = MISO.
-# There is NO chip-select input (an engine has only two inputs): bytes are framed by counting 8 SCK pulses, so the
-# controller must send whole bytes, and SCK must be quiet and low while the engine is enabled. MISO is always driven.
+# Chip select: give the engine a select pin (PIN_SELECT). While it is high the engine rests and MISO is released, and every
+# message starts with a fresh byte; leave 8 ticks and 4 clocks from CS low to the first SCK edge. Without a select pin
+# bytes are framed by counting 8 SCK pulses, so the controller must send whole bytes, SCK must be quiet and low while the
+# engine is enabled, and MISO is always driven.
+# A reply is taken from the FIFO as soon as the byte before it is done, so one queued beyond the end of a message is lost.
 # For each byte the host gets the byte received on MOSI. The byte answered on MISO is the next one in the transmit FIFO,
 # loaded between bytes; with an empty FIFO the answer is 0x00.
 # MOSI is sampled after SCK rises, MISO changes after SCK falls. Keep each SCK half period at least 4 ticks plus 2 clocks

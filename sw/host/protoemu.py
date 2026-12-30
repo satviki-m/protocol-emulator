@@ -18,6 +18,7 @@ PIN_LINE, PIN_SCK, PIN_CS, PIN_IN, TX, RX, FIFO_STATUS, FIFO_CLEAR, TBL_B6, PIN_
 CRC_WIDTH, CRC_POLY, CRC_INIT, CRC_RESIDUE, CRC_INVERT, STUFF, IRQ_LEVEL = 0x18, 0x19, 0x1B, 0x1D, 0x1F, 0x20, 0x21
 PULSE_LONG, PULSE_TIMEOUT, MODE = 0x22, 0x23, 0x24      # the pulse timer; MODE bit 0 is pulse_rx
 MATCH, MASK = 0x25, 0x26                               # condition rx_match: received byte == MATCH in the MASK bits
+PIN_SELECT = 0x27                                      # the engine rests while this pin is high
 # the protocol detector's report (docs/autodetect.md, section 5)
 AUTO, AUTO_ENTRY, AUTO_FEATURES, AUTO_UNIT, AUTO_FRAME = 0x28, 0x29, 0x2A, 0x2C, 0x2F
 
@@ -42,7 +43,8 @@ FEATURE_NAMES = ("clocked", "data idles high", "clock idles high", "data changes
 
 _COMMON_RESET = {"period": 1, "stuffing": 0, "nrzi": 0, "open_drain": 0, "resync": 0, "irq_level": 1,
                  "pulse_long": 255, "pulse_timeout": 255, "pulse_rx": 0, "match": 0x00, "mask": 0xFF,
-                 "pin_line": 31, "pin_sck": 31, "pin_cs": 31, "pin_in": 31, "pin_in2": 31}
+                 "pin_line": 31, "pin_sck": 31, "pin_cs": 31, "pin_in": 31, "pin_in2": 31,
+                 "pin_select": 31}
 # Even engines reset to CAN rules (CRC-15, stuff after 5 equal bits), odd ones to USB (CRC-5, stuff after 6 ones).
 _EVEN_RESET = {"stuff_limit": 5, "stuff_only_ones": 0,
                "crc_width": 15, "crc_poly": 0x4599, "crc_init": 0, "crc_residue": 0, "crc_invert": 0}
@@ -247,7 +249,7 @@ class Engine:
         s = self.settings
         write = self.chip.write
         for addr, name in ((PIN_LINE, "pin_line"), (PIN_SCK, "pin_sck"), (PIN_CS, "pin_cs"),
-                           (PIN_IN, "pin_in"), (PIN_IN2, "pin_in2"), (IRQ_LEVEL, "irq_level"),
+                           (PIN_IN, "pin_in"), (PIN_IN2, "pin_in2"), (PIN_SELECT, "pin_select"), (IRQ_LEVEL, "irq_level"),
                            (PULSE_LONG, "pulse_long"), (PULSE_TIMEOUT, "pulse_timeout"), (MODE, "pulse_rx"),
                            (MATCH, "match"), (MASK, "mask"),
                            (CRC_WIDTH, "crc_width"), (CRC_INVERT, "crc_invert")):

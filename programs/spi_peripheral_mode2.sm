@@ -1,5 +1,5 @@
 # SPI PERIPHERAL, mode 2 (CPOL=1, CPHA=0): spi_peripheral_mode0 with SCK upside down. MOSI is sampled after SCK falls,
-# MISO changes after SCK rises. SCK must be quiet and high while the engine is enabled. Wiring, framing (no chip select)
+# MISO changes after SCK rises. SCK must be quiet and high while the engine is enabled. Wiring, framing, chip select
 # and timing rules are those of spi_peripheral_mode0.
 program spi_peripheral_mode2
   # between bytes: load a reply if there is one, otherwise wait for the controller's first falling edge.

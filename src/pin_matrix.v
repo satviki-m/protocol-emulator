@@ -15,10 +15,12 @@ module pin_matrix #(
 ) (
     input  wire [N*3*5-1:0] out_pin,       // pin number for each engine's (line, sck, cs_n), 5 bits each
     input  wire [N*3-1:0]   out_val,       // current value of each of those signals
-    input  wire [N-1:0]     out_en,        // engine enabled: its outputs may drive pins
+    input  wire [N-1:0]     out_en,        // engine enabled and selected: its outputs may drive pins
     input  wire [N-1:0]     out_od,        // open-drain mode
     input  wire [N*10-1:0]  in_pin,        // pin numbers each engine reads its two inputs from (input 1, then input 2)
     output wire [N*2-1:0]   in_val,        // what each engine reads
+    input  wire [N*5-1:0]   select_pin,    // pin that selects each engine when it is low
+    output wire [N-1:0]     deselect,      // that pin is high: the engine must rest
     // chip pins
     input  wire [4:0]       pins_in_low,   // P0..P4
     input  wire [7:0]       uio_in,        // P11..P18
@@ -39,6 +41,8 @@ module pin_matrix #(
       wire [4:0] sel2 = in_pin[e*10+5 +: 5];
       assign in_val[e*2]   = (sel1 <= 5'd18) ? pin_level[sel1] : 1'b1;      // unconnected input reads 1 (idle high)
       assign in_val[e*2+1] = (sel2 <= 5'd18) ? pin_level[sel2] : 1'b1;
+      wire [4:0] pin = select_pin[e*5 +: 5];
+      assign deselect[e]   = (pin <= 5'd18) && pin_level[pin];              // no select pin: always selected
     end
 
     for (p = 5; p <= 18; p = p + 1) begin : write_side

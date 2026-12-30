@@ -86,12 +86,12 @@ module autodetect_proof (input wire clk);
     // ---- 3, 4 ----
     if (bus_wr) begin
       assert (bus_busy && active);
-      assert (bus_addr >= 7'h02 && bus_addr <= 7'h24 && bus_addr != 7'h12 && bus_addr != 7'h13 &&
+      assert (bus_addr >= 7'h02 && (bus_addr <= 7'h24 || bus_addr == 7'h27) && bus_addr != 7'h12 && bus_addr != 7'h13 &&
               bus_addr != 7'h14 && bus_addr != 7'h21 && bus_addr != 7'h22 && bus_addr != 7'h23);
       if (bus_addr == 7'h03) assert (bus_wdata == 8'h00 || bus_wdata == 8'h01 || bus_wdata == 8'h13);
       if (bus_addr >= 7'h04) assert (!en[sel]);                      // configuration only of a stopped engine
       if (bus_addr == 7'h0E) assert (bus_wdata == (sel ? 8'd5 : 8'd31));
-      if (bus_addr == 7'h0F || bus_addr == 7'h10) assert (bus_wdata == 8'd31);
+      if (bus_addr == 7'h0F || bus_addr == 7'h10 || bus_addr == 7'h27) assert (bus_wdata == 8'd31);
     end
     // ---- 5 ----
     if (known) assert (entry <= 4'd8 && ((features ^ e_value) & e_mask) == 16'd0);
@@ -115,7 +115,7 @@ module autodetect_proof (input wire clk);
       case (p_part)
         L_STOP:  begin assert (p_step <= 1); if (p_step == 1) assert (sel == p_which); end
         L_TABLE: begin assert (p_step <= 8  && sel == p_which && !en[p_which]); end
-        L_SETUP: begin assert (p_step <= 17 && sel == p_which && !en[p_which]); end
+        L_SETUP: begin assert (p_step <= 18 && sel == p_which && !en[p_which]); end
         default: begin assert (p_step <= 1 && p_which); if (p_step == 1) assert (sel == 1'b1); end
       endcase
     end

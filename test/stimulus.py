@@ -149,6 +149,7 @@ class Stimulus:
             self.write(addr, 11 + addr - 0x0E if shared else self.random_pin_number("out"))
         for addr in (0x11, 0x17):
             self.write(addr, self.random_pin_number("in"))
+        self.write(0x27, self.random_pin_number("in") if rng.random() < 0.25 else 31)      # select pin
         if rng.random() < 0.6:
             self.write(0x18, rng.choice([1, 5, 8, 15, 16, rng.randrange(1, 17)]))
             for addr in (0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E):

@@ -2525,6 +2525,63 @@ async def test_spi_peripheral_modes(dut):
             assert await read_all(host, 3) == [0xA5, 0x0F, 0xC1], f"mode {mode}"
 
 
+@cocotb.test()
+async def test_spi_peripheral_chip_select(dut):
+    """The SPI peripheral with a select pin, all modes: MISO is driven only while selected, traffic for another device is
+    ignored, and a message cut off inside a byte does not shift the next one."""
+    PIN_SELECT = 0x27
+    host = await start(dut)
+    for mode in range(4):
+        idle, trailing = spi_edges(mode)
+
+        def pins(mosi, sck, cs):
+            dut.uio_in.value = 0xC5 | mosi << 1 | sck << 3 | cs << 4 | 1 << 5
+
+        async def message(data, half, bits=None, cs=0):
+            """`bits`: stop after that many, as a controller that gives up does."""
+            left, back = 8 * len(data) if bits is None else bits, []
+            pins(1, idle, cs)
+            await ClockCycles(dut.clk, 24)
+            for byte in data:
+                value = 0
+                for i in range(7, -1, -1):
+                    if not left:
+                        break
+                    left -= 1
+                    for phase in (0, 1):
+                        level = idle ^ (phase if not trailing else 1 - phase)
+                        if phase == 1:
+                            assert int(dut.uio_oe.value) & 1 == (not cs), "MISO is driven only while selected"
+                            value = value << 1 | (int(dut.uio_out.value) & 1)
+                        pins(byte >> i & 1, level, cs)
+                        await ClockCycles(dut.clk, half)
+                back.append(value)
+            pins(1, idle, cs)
+            await ClockCycles(dut.clk, half)
+            pins(1, idle, 1)
+            await ClockCycles(dut.clk, 24)
+            assert not int(dut.uio_oe.value) & 1, "MISO is released between messages"
+            return back
+
+        pins(1, idle, 1)
+        await host.write(SEL, 1)
+        await host.write(CTRL, 0)
+        await host.write(FIFO_CLEAR, 0)
+        await host.load_program(1, f"spi_peripheral_mode{mode}")
+        for reg, value in ((PIN_LINE, 11), (PIN_IN, 12), (PIN_IN2, 14), (PIN_SELECT, 15), (PER_LO, 1)):
+            await host.write(reg, value)
+        await host.write(CTRL, CTRL_ENABLE)
+        await message([0x55, 0xAA], 6, cs=1)                    # for somebody else
+        assert await read_all(host, 0) == []
+        for byte in (0x3C, 0x81):
+            await host.write(TX, byte)
+        back = await message([0xA5, 0x0F], 6)
+        assert back == [0x3C, 0x81], f"mode {mode}: controller read {[hex(v) for v in back]}"
+        await message([0xFF, 0xFF], 6, bits=11)                 # one byte and three bits
+        await message([0xC1], 6)
+        assert await read_all(host, 4) == [0xA5, 0x0F, 0xFF, 0xC1], f"mode {mode}"
+
+
 # ---- I2C at 400 kHz ---------------------------------------------------------------------------------------------------
 
 @cocotb.test()

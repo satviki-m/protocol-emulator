@@ -1,6 +1,7 @@
 // engine_block: one complete engine = tick generator + state table + transmit/receive FIFOs + the engine itself.
 // The host configures it through host_regs; the pin side is three output signals and one input.
-// While `enable` is 0 the engine is held in reset (table writes are only accepted then).
+// While `enable` is 0 the engine is held in reset (table writes are only accepted then). So it is while its select pin is
+// high: an SPI peripheral then starts each message afresh, and lets go of MISO in between. The FIFOs keep their bytes.
 `default_nettype none
 module engine_block #(
     parameter AB = 4,                                  // state address bits: 2^AB states
@@ -37,6 +38,8 @@ module engine_block #(
     // pins
     input  wire          pin_in,
     input  wire          pin_in2,                      // second input (USB: the other data line)
+    input  wire          deselect,                     // the select pin is high (chip select of an SPI peripheral)
+    output wire          active,                       // enabled and selected: the outputs may drive pins
     output wire          line,
     output wire          sck,
     output wire          cs_n,
@@ -47,19 +50,20 @@ module engine_block #(
     output wire [7:0]    mem_wdata,
     input  wire [7:0]    mem_rdata
 );
-  wire engine_rst_n = rst_n && enable;
-
   // The input pin is asynchronous to the chip clock: two flip-flops before the engine sees it.
-  reg [1:0] pin_sync_ff, pin2_sync_ff;
+  reg [1:0] pin_sync_ff, pin2_sync_ff, deselect_ff;
   always @(posedge clk) begin
     pin_sync_ff  <= {pin_sync_ff[0],  pin_in};
     pin2_sync_ff <= {pin2_sync_ff[0], pin_in2};
+    deselect_ff  <= {deselect_ff[0],  deselect};
   end
   wire pin_sync  = pin_sync_ff[1];
   wire pin2_sync = pin2_sync_ff[1];
+  assign active  = enable && !deselect_ff[1];
+  wire engine_rst_n = rst_n && active;
 
   wire tick;
-  tick_gen ticker (.clk(clk), .rst_n(rst_n), .run(enable), .period(period), .tick(tick));
+  tick_gen ticker (.clk(clk), .rst_n(rst_n), .run(active), .period(period), .tick(tick));
 
   wire [(1<<AB)*W-1:0] tbl;
   table_mem #(.NS(1 << AB), .W(W), .AB(AB)) table_store (
@@ -107,6 +111,6 @@ module engine_block #(
       .state(state), .c0(), .c1(), .dwell_o(), .sh_o(), .rx_o(), .rx_state_o(), .tx_state_o());
   /* verilator lint_on PINCONNECTEMPTY */
 
-  assign busy       = enable && (state != 0);
+  assign busy       = active && (state != 0);
   assign fifo_flags = {rx_overflow, rx_full, rx_empty, tx_full, tx_empty};
 endmodule

@@ -94,7 +94,8 @@ def make_files(program, settings, source=None, out=OUT):
         f.write(main)
 
     labels = preset["pins"] if preset else {"pin_line": "line", "pin_sck": "sck", "pin_cs": "cs",
-                                            "pin_in": "input", "pin_in2": "second input"}
+                                            "pin_in": "input", "pin_in2": "second input",
+                                            "pin_select": "select"}
     wiring = [[label, "P%d" % image["settings"][key], pin_name(image["settings"][key])]
               for key, label in labels.items() if image["settings"].get(key, smimage.NO_PIN) != smimage.NO_PIN]
     return {"folder": folder, "wiring": wiring, "bit_rate": image["bit_rate"], "engine": image["engine"],

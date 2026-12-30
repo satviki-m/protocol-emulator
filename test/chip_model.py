@@ -36,7 +36,7 @@ REGISTERS = {
     0x1C: ("CRC_INIT_HI", "rw"), 0x1D: ("CRC_RES_LO", "rw"), 0x1E: ("CRC_RES_HI", "rw"),
     0x1F: ("CRC_INVERT", "rw"), 0x20: ("STUFF", "rw"), 0x21: ("IRQ_LEVEL", "rw"),
     0x22: ("PULSE_LONG", "rw"), 0x23: ("PULSE_TIMEOUT", "rw"), 0x24: ("MODE", "rw"),
-    0x25: ("MATCH", "rw"), 0x26: ("MASK", "rw"),
+    0x25: ("MATCH", "rw"), 0x26: ("MASK", "rw"), 0x27: ("PIN_SELECT", "rw"),
     0x28: ("AUTO", "rw"), 0x29: ("AUTO_ENTRY", "r"), 0x2A: ("AUTO_FEAT_LO", "r"), 0x2B: ("AUTO_FEAT_HI", "r"),
     0x2C: ("AUTO_UNIT0", "r"), 0x2D: ("AUTO_UNIT1", "r"), 0x2E: ("AUTO_UNIT2", "r"), 0x2F: ("AUTO_FRAME", "r"),
 }
@@ -58,7 +58,7 @@ def goals():
     g["engine events"] = ["resync", "stuff error seen", "crc ok pushed", "crc bad pushed", "refill from fifo",
                           "pull from empty fifo", "tx overflow (push when full)", "rx overflow",
                           "rx fifo full", "tx fifo full", "irq raised", "pin conflict", "open drain releases a pin",
-                          "read own chip output", "dwell 0", "dwell 31", "reset while running"]
+                          "read own chip output", "dwell 0", "dwell 31", "reset while running", "deselected"]
     g["register read"] = [n for a, (n, m) in sorted(REGISTERS.items()) if "r" in m] + ["unmapped"]
     g["register write"] = [n for a, (n, m) in sorted(REGISTERS.items()) if "w" in m] + ["unmapped", "read-only"]
     g["register access, no engine selected"] = ["read", "write"]
@@ -201,6 +201,7 @@ class Engine:
         self.tx, self.rx = LongFifo() if index == 0 else Fifo(fifo_bug, 8), Fifo(fifo_bug, 16)
         self.sync = [0, 0]          # the two input synchronisers: [first flop, second flop] for each pin
         self.sync2 = [0, 0]
+        self.deselect = [0, 0]
         self.count = 0              # tick generator
         self.miso_q = 0
         self.cur = 0
@@ -214,10 +215,11 @@ class Engine:
         self.x_err = 0
         self.timer = self.pulse = self.seen = 0     # pulse timer: ticks since an edge, last width, edge since entry
 
-    def step(self, rst_n, cfg, pin1, pin2, tbl_we, waddr, wdata, tx_push, tx_byte, rx_pop, clear):
+    def step(self, rst_n, cfg, pin1, pin2, deselect, tbl_we, waddr, wdata, tx_push, tx_byte, rx_pop, clear):
         """One clock. `cfg` is the register set of this engine; pin1/pin2 are the raw inputs from the pin matrix."""
         cov = self.cov
-        enable, stuff_en, nrzi_en, resync_en = cfg.ctrl & 1, cfg.ctrl >> 1 & 1, cfg.ctrl >> 2 & 1, cfg.ctrl >> 4 & 1
+        enable = cfg.ctrl & 1 and not self.deselect[1]      # and selected
+        stuff_en, nrzi_en, resync_en = cfg.ctrl >> 1 & 1, cfg.ctrl >> 2 & 1, cfg.ctrl >> 4 & 1
         limit, only_ones = cfg.stuff & 15, cfg.stuff >> 4
         width, poly, init, residue, invert = cfg.width, cfg.poly, cfg.init, cfg.residue, cfg.invert
         miso, miso2 = self.sync[1], self.sync2[1]
@@ -324,6 +326,7 @@ class Engine:
         self.miso_q = miso
         self.sync = [pin1, self.sync[0]]
         self.sync2 = [pin2, self.sync2[0]]
+        self.deselect = [deselect, self.deselect[0]]
         self.count = 0 if (not rst_n or not enable or last) else (self.count + 1) & 0xFFFF
         word0 = self.table[0]
         if tbl_we:
@@ -452,7 +455,7 @@ class Config:
         self.stuff = 0x16 if usb else 0x05
         self.width, self.poly, self.init, self.residue, self.invert = \
             (5, 0x0005, 0x001F, 0x000C, 1) if usb else (15, 0x4599, 0, 0, 0)
-        self.line = self.sck = self.cs = self.in1 = self.in2 = 31
+        self.line = self.sck = self.cs = self.in1 = self.in2 = self.select = 31
 
 
 # address -> (attribute, shift, bits) for the per-engine registers
@@ -462,8 +465,8 @@ PER_ENGINE = {0x03: ("ctrl", 0, 5), 0x04: ("period", 0, 8), 0x05: ("period", 8, 
               0x1C: ("init", 8, 8), 0x1D: ("residue", 0, 8), 0x1E: ("residue", 8, 8), 0x1F: ("invert", 0, 1),
               0x20: ("stuff", 0, 5), 0x21: ("irq", 0, 4),
               0x22: ("long", 0, 8), 0x23: ("timeout", 0, 8), 0x24: ("mode", 0, 1),
-              0x25: ("match", 0, 8), 0x26: ("mask", 0, 8)}
-PIN_REGS = (0x0E, 0x0F, 0x10, 0x11, 0x17)
+              0x25: ("match", 0, 8), 0x26: ("mask", 0, 8), 0x27: ("select", 0, 5)}
+PIN_REGS = (0x0E, 0x0F, 0x10, 0x11, 0x17, 0x27)
 
 
 class Chip:
@@ -483,6 +486,10 @@ class Chip:
         self.auto_report = [0] * 8
         self.rst_sync = [0, 0]      # src/project.v: the two flip-flops the board's rst_n passes through
 
+    def active(self, e):
+        """Enabled, and its select pin (two flip-flops late) is not high."""
+        return self.cfg[e].ctrl & 1 and not self.engines[e].deselect[1]
+
     def read_register(self, a):
         ok = self.sel < N
         if a == 0x00:
@@ -490,7 +497,7 @@ class Chip:
         if 0x28 <= a <= 0x2F:
             return self.auto_report[a - 0x28]
         if a == 0x01:
-            return sum((self.cfg[e].ctrl & 1 and self.engines[e].state != 0) << e for e in range(N))
+            return sum((self.active(e) and self.engines[e].state != 0) << e for e in range(N))
         if a == 0x02:
             return self.sel
         if a == 0x06:
@@ -525,7 +532,7 @@ class Chip:
         # ---- pins (combinational) ----
         outs = []                                   # (engine, is cs, pin, value) in priority order
         for i, (c, e) in enumerate(zip(self.cfg, self.engines)):
-            if c.ctrl & 1:
+            if self.active(i):
                 for is_cs, pin, val in ((0, c.line, e.line), (0, c.sck, e.sck), (1, c.cs, e.cs)):
                     outs.append((i, is_cs, pin, val))
         mid, uio_out, uio_oe, seen = 0, 0, 0, set()
@@ -551,6 +558,10 @@ class Chip:
                 inputs.append((pins >> sel) & 1 if sel <= 18 else 1)
                 if 5 <= sel <= 10:
                     cov.hit("engine events", "read own chip output")
+        deselected = [int(c.select <= 18 and (pins >> c.select) & 1) for c in self.cfg]
+        for c, e in zip(self.cfg, self.engines):
+            if c.ctrl & 1 and e.deselect[1]:
+                cov.hit("engine events", "deselected")
         irq = int(any(c.irq and e.rx.level >= c.irq for c, e in zip(self.cfg, self.engines)))
         if irq:
             cov.hit("engine events", "irq raised")
@@ -630,7 +641,7 @@ class Chip:
             had = [False] + had[1:]
         for i, (c, e) in enumerate(zip(self.cfg, self.engines)):
             mine = ok and self.sel == i
-            e.step(rst_n, c, inputs[2 * i], inputs[2 * i + 1],
+            e.step(rst_n, c, inputs[2 * i], inputs[2 * i + 1], deselected[i],
                    tbl_we=wr and mine and a == 0x0D and not c.ctrl & 1, waddr=self.tbl_state,
                    wdata=self.staging & ((1 << W) - 1),
                    tx_push=(wr and mine and a == 0x12) or (i == 1 and move),

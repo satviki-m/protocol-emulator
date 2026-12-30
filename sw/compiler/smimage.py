@@ -17,6 +17,7 @@ everything except the pins. A setting that neither gives keeps the chip's reset 
     stuffing, nrzi, open_drain, resync                        0 or 1
     pin_line, pin_sck, pin_cs                                 P5..P18 or none
     pin_in, pin_in2                                           P0..P18 or none
+    pin_select                                                P0..P18 or none (the engine rests while it is high)
     irq_level         received bytes that raise IRQ, 0..8 (0: never)
     pulse_long, pulse_timeout  0..255 ticks (pulse timer)     pulse_rx  0 or 1 (sample pulse widths)
     match, mask       0..255: condition rx_match = received byte equals match in the bits set in mask (reset 0, 0xFF)
@@ -50,7 +51,7 @@ RANGES = {
 DEFAULT_CLOCK = 60000000                 # info.yaml
 MAX_RATE_ERROR = 0.02                    # for protocols without a clock wire
 # the lowest usable pin of each signal: P0..P4 are inputs only (src/pin_matrix.v)
-PINS = {"pin_line": 5, "pin_sck": 5, "pin_cs": 5, "pin_in": 0, "pin_in2": 0}
+PINS = {"pin_line": 5, "pin_sck": 5, "pin_cs": 5, "pin_in": 0, "pin_in2": 0, "pin_select": 0}
 
 
 def parse_setting(item):
@@ -115,7 +116,7 @@ def check_pins(settings, preset):
     """Fill in the pins that default to another one, and reject pin choices that cannot work."""
     if preset:
         for key, label in preset["pins"].items():
-            if settings.get(key, NO_PIN) == NO_PIN:
+            if key != "pin_select" and settings.get(key, NO_PIN) == NO_PIN:      # a chip select may be left out
                 raise smc.CompileError("choose a pin for %s (%s=P..)" % (label, key))
         for key, other in preset["same"].items():
             settings.setdefault(key, settings[other])

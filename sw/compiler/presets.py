@@ -80,8 +80,8 @@ PRESETS = {
         {"pin_line": "MOSI", "pin_sck": "SCK", "pin_cs": "CS", "pin_in": "MISO"},
         _SPI_LONG_DEMO, rate=1000000, master=True) for mode in range(4)},
     "spi_peripheral_mode1": _preset(
-        "Be an SPI peripheral, mode 1, without chip select. SCK up to 3.75 MHz.",
-        {"pin_in": "MOSI", "pin_in2": "SCK", "pin_line": "MISO"},
+        "Be an SPI peripheral, mode 1, with or without chip select. SCK up to 3.75 MHz.",
+        {"pin_in": "MOSI", "pin_in2": "SCK", "pin_line": "MISO", "pin_select": "CS"},
         "engine.send(b\"\\xa5\")          # the reply to the first byte; SCK must be low and quiet now\n" + _LISTEN,
         ticks=None, settings={"period": 2}),
     "spi_master_mode2": _preset(
@@ -90,8 +90,8 @@ PRESETS = {
         'engine.start()\nengine.send(b"\\x9f")\nprint("received", list(engine.read(1)))\n',
         rate=1000000, master=True),
     "spi_peripheral_mode2": _preset(
-        "Be an SPI peripheral, mode 2, without chip select. SCK up to 3.75 MHz.",
-        {"pin_in": "MOSI", "pin_in2": "SCK", "pin_line": "MISO"},
+        "Be an SPI peripheral, mode 2, with or without chip select. SCK up to 3.75 MHz.",
+        {"pin_in": "MOSI", "pin_in2": "SCK", "pin_line": "MISO", "pin_select": "CS"},
         "engine.send(b\"\\xa5\")          # the reply to the first byte; SCK must be high and quiet now\n" + _LISTEN,
         ticks=None, settings={"period": 2}),
     "spi_master_mode3": _preset(
@@ -100,8 +100,8 @@ PRESETS = {
         'engine.start()\nengine.send(b"\\x9f")\nprint("received", list(engine.read(1)))\n',
         rate=1000000, master=True),
     "spi_peripheral_mode3": _preset(
-        "Be an SPI peripheral, mode 3, without chip select. SCK up to 3.75 MHz.",
-        {"pin_in": "MOSI", "pin_in2": "SCK", "pin_line": "MISO"},
+        "Be an SPI peripheral, mode 3, with or without chip select. SCK up to 3.75 MHz.",
+        {"pin_in": "MOSI", "pin_in2": "SCK", "pin_line": "MISO", "pin_select": "CS"},
         "engine.send(b\"\\xa5\")          # the reply to the first byte; SCK must be high and quiet now\n" + _LISTEN,
         ticks=None, settings={"period": 2}),
     "i2c_master_write1": _preset(
@@ -231,8 +231,8 @@ if engine.status()["rx_overflow"]:
 """, rate=115200),
     # the other side makes the clock: a period of 2 allows SCK up to clock/16 (a half period of 4 ticks)
     "spi_peripheral_mode0": _preset(
-        "Be an SPI peripheral, mode 0, without chip select. SCK up to 3.75 MHz.",
-        {"pin_in": "MOSI", "pin_in2": "SCK", "pin_line": "MISO"},
+        "Be an SPI peripheral, mode 0, with or without chip select. SCK up to 3.75 MHz.",
+        {"pin_in": "MOSI", "pin_in2": "SCK", "pin_line": "MISO", "pin_select": "CS"},
         "engine.send(b\"\\xa5\")          # the reply to the first byte; SCK must be low and quiet now\n" + _LISTEN,
         ticks=None, settings={"period": 2}),
     # no bit rate: a phase of the program is 24 ticks, so one tick per clock gives the LEDs' timing at 60 MHz
