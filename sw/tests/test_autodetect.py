@@ -401,6 +401,45 @@ def traffic():
             ("CAN", can(frames, 500000), ("bus",)))
 
 
+class CleanUartTest(unittest.TestCase):
+    """The arithmetic between the proofs of formal/clean_uart. Together they say: a clean 8N1 signal becomes known."""
+
+    # rate: how far the sender's clock may be off, in 1/1000, with edges 0.4 % of a bit early or late
+    REAL_SENDERS = {1200: 12, 2400: 12, 4800: 12, 9600: 12, 19200: 12, 38400: 12, 57600: 12, 115200: 12}
+    # at higher rates only bit times of a whole number of clocks are covered: these
+    WHOLE_CLOCKS = {230400: (257, 264), 460800: (130, 132), 921600: (65, 65), 1000000: (60, 60)}
+
+    def check_bit_time(self, t, rate):
+        """A sender with t clocks per bit whose levels are off by d at most: what clean_uart_proof.v lets the unit be."""
+        d = t // 58
+        rows = [r for r in autodetect.RATE_WINDOWS if not r[2] and r[0] <= t + d and r[1] >= t - d]
+        self.assertEqual({r[4] for r in rows}, {rate}, t)                      # no other rate's window
+        self.assertEqual(sum(min(r[1], t + d) - max(r[0], t - d) + 1 for r in rows), 2 * d + 1, t)     # and all covered
+        for row in rows:
+            loaded = 8 * row[3]
+            self.assertLessEqual(abs(loaded - t) * 52, t)                      # what clean_watch_proof.v asks for
+            # formal/uart_rx: data bit i is read 11 + 8i ticks after the tick that saw the start bit, the stop bit 76 ticks
+            # after it, so up to a tick later than that after the edge. Edges are off by d each, from the one before.
+            tick = loaded / 8
+            for bit, read in [(1 + i, 11 + 8 * i) for i in range(8)] + [(9, 76)]:
+                self.assertGreater(read * tick - 0.5, bit * t + (bit + 1) * d if bit < 9 else 8.5 * t + 9 * d)
+                self.assertLess((read + 1) * tick + 0.5, (bit + 1) * (t - d))
+
+    def test_every_real_sender_up_to_115200(self):
+        for rate, off in self.REAL_SENDERS.items():
+            exact = CLOCK / rate
+            for t in range(round(exact * (1 - off / 1000)), round(exact * (1 + off / 1000)) + 1):
+                self.check_bit_time(t, rate)
+                # its bit time lies within half a clock of t, a level has 9 bits at most between two edges that count, and
+                # an edge is seen up to a clock late: all that has to fit into d
+                self.assertLessEqual(9 * 0.5 + 1 + 0.004 * t, t // 58)
+
+    def test_whole_clocks_above(self):
+        for rate, (first, last) in self.WHOLE_CLOCKS.items():
+            for t in range(first, last + 1):
+                self.check_bit_time(t, rate)
+
+
 class CheckerTest(unittest.TestCase):
     """`known`: the frames received after the match obey the protocol, and none has been wrong since."""
 

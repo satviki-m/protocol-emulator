@@ -41,6 +41,8 @@ jobs:
         run: sh formal/autodetect/run.sh sby
       - name: The detector calls a protocol known only while its frames obey the rules, for any signal (and 11 mutants)
         run: sh formal/known/run.sh sby
+      - name: A clean UART signal is measured right, gets the right receiver and becomes known (and 8 mutants)
+        run: sh formal/clean_uart/run.sh sby
       - name: Detector measurement safety, and the bit time found on a clean signal
         run: sh formal/detect_measure/run.sh sby
       - name: Byte FIFO flags for any history (and the wrapped-pointer mutant)

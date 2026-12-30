@@ -1,0 +1,43 @@
+[options]
+mode prove
+depth 2
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal detect_measure.v
+read -formal drift.v
+read -formal DEFINES clean_uart_proof.v
+hierarchy -top clean_uart_proof
+proc
+prep -top clean_uart_proof
+flatten
+memory_map
+connect -set p_sub dut.sub
+connect -set p_units dut.units
+connect -set p_width0 dut.width[0]
+connect -set p_total dut.ones_total
+connect -set p_ones dut.ones
+connect -set p_level dut.level
+connect -set p_edges0 dut.edges[0]
+connect -set p_edges1 dut.edges[1]
+connect -set p_measured dut.measured
+connect -set p_off_grid dut.off_grid
+connect -set p_max_low dut.max_low
+connect -set p_best dut.best
+connect -set p_best_index dut.best_index
+connect -set p_has10 dut.has10
+connect -set p_in_frame dut.in_frame
+connect -set p_bits3 dut.frame[3].bits
+connect -set p_streak3 dut.frame[3].streak
+connect -set p_strobe dut.strobe
+connect -set p_measure dut.measure
+connect -set p_single dut.single
+connect -set p_rounded dut.rounded
+connect -set p_remainder dut.remainder
+
+[files]
+../../src/detect_measure.v
+drift.v
+clean_uart_proof.v

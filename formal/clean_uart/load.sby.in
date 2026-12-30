@@ -1,0 +1,42 @@
+[options]
+mode prove
+depth 2
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal clean_load_proof.v
+read -formal autodetect.v
+read -formal autodetect_rom.v
+hierarchy -top clean_load_proof
+proc
+prep -top clean_load_proof
+flatten
+memory_map
+connect -set p_state dut.state
+connect -set p_index dut.index
+connect -set p_step dut.step
+connect -set p_part dut.part
+connect -set p_which dut.which
+connect -set p_row dut.row
+connect -set p_prog dut.prog
+connect -set p_matched_prog dut.matched_prog
+connect -set p_uart_rate dut.uart_rate
+connect -set p_period dut.period
+connect -set p_half dut.half
+connect -set p_standard_period dut.standard_period
+connect -set p_standard_half dut.standard_half
+connect -set p_data_bits dut.data_bits
+connect -set p_features dut.features
+connect -set p_inverted dut.inverted
+connect -set p_falling dut.falling
+connect -set p_quiet dut.quiet
+connect -set p_needed dut.needed
+connect -set p_a dut.a
+connect -set p_decide dut.decide
+
+[files]
+../../src/autodetect.v
+../../src/autodetect_rom.v
+clean_load_proof.v
