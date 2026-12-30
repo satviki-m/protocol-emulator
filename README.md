@@ -61,7 +61,7 @@ says what each does not do.
 | Audio and expansion | I2S in and out, 74HC595 and 74HC165 shift registers |
 | Network | 10BASE-T Ethernet, transmit only, whole frames up to 1518 bytes |
 
-Required by the competition: UART, SPI and I2C. Not covered: SPI with chip select as a peripheral, an I2C target that can
+Required by the competition: UART, SPI and I2C. Not covered: an I2C target that can
 be read (writes only so far), a USB device, receiving Ethernet.
 
 ## Three demos
@@ -86,7 +86,9 @@ Details, assumptions and gaps: [docs/verification.md](docs/verification.md).
 | The host side works: SPI slave, registers, byte FIFOs, pin matrix | block by block |
 | Programs behave as their protocol requires on the wire, in the parts stated | **42 of the 56** (two because their tables are identical to the UART ones); one more has a bounded check; 13 have neither |
 | The detector cannot drive the observed bus unless every safeguard holds | the transmit gate |
-| The detector's controller behaves, and its measurements stay in range | not that recognition is correct |
+| The detector calls a protocol **known only while its frames obey the rules** | any signal, noise included; UART, SPI, I2C, CAN |
+| **A clean UART signal is always recognised and becomes known** | 8N1, 1200 to 115200 baud, sender within 1.2 %; [exact terms](docs/autodetect.md#4a-what-known-means-and-what-is-proved-about-it). Not proved for the other protocols |
+| The detector's controller behaves, and its measurements stay in range | for anything the measurement reports |
 
 The golden models and monitors were written inside the project, mostly by AI agents, so agreement with them is not
 independent confirmation.
@@ -104,11 +106,11 @@ independent confirmation.
 
 | Measure | Result | Read it as |
 |---------|--------|------------|
-| Random whole-chip test against a Python model | 104 of 104 sessions agree, 266 of 266 coverage bins | simulation; the model was written from the RTL, detector included |
-| Detector, 12,000 synthetic cases | 83.4 % right, 16.3 % "unknown", 0.17 % wrong guess (flagged), 0.10 % wrong but "known" | the Python model on simulated waveforms |
-| the same, without heavy jitter, long spikes or short captures (6,000) | 97.2 % right | the same |
-| Detector, 11,800 harder cases | 79.1 % right, 20.3 % "unknown", 0.58 % wrong guess, 0.06 % wrong but "known" | the same |
-| Size | 65 % of the 8x4 core | layout of commit `91e5041`, SRAM block included |
+| Random whole-chip test against a Python model | 108 of 108 sessions agree, 271 of 271 coverage bins | simulation; the model was written from the RTL, detector included |
+| Detector, 12,000 synthetic cases | 81.4 % right, 18.2 % "unknown", 0.38 % wrong guess (flagged), **none wrong and called known** | the Python model on simulated waveforms |
+| the same, without heavy jitter, long spikes or short captures (6,000) | 98.8 % right | the same |
+| Detector, 9,800 harder cases | 74.9 % right, 24.2 % "unknown", 0.86 % wrong guess, **none wrong and called known** | the same |
+| Size | 65 % of the 8x4 core | layout of commit `91e5041`, SRAM block included; the latest hardware changes are not in it yet |
 | Timing | 60 MHz met with 2.17 ns to spare at the slow corner (about 69 MHz) | the same |
 
 Nothing has run on an FPGA board or silicon, or against a real device.

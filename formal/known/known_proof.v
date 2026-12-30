@@ -3,7 +3,7 @@
 //
 // The rules are written here a second time, from the protocols and not from src/detect_measure.v. Each rule set turns the
 // wires into `good` (a frame ended that obeyed all rules) and `broken` (a rule was broken). `run` counts the good ones
-// since the last broken one. Proved, for every signal, every bit time and every setting:
+// since the last broken rule (the first of them may have begun before that). Proved, for every signal, every bit time and every setting:
 //   UART          known -> the latest 15 or more frames: 1 stop bit, right parity, every edge within a quarter bit of the
 //                 grid of the loaded bit time, and the byte the receiver delivered is the byte on the wire
 //   SPI, clocked  known -> the latest 4 or more bursts: whole bytes, no clock pulse under 3/4 of the shortest, and the data

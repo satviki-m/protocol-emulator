@@ -115,8 +115,8 @@ clock must be a sixth of the chip clock or slower. Tables are loaded again after
 
 | Family | Programs | Speed in the presets |
 |--------|----------|----------------------|
-| UART | send, receive; with even or odd parity; two stop bits; MIDI, DMX512, LIN master | 115200 (MIDI 31250, DMX 250k) |
-| SPI | master (single bytes, or messages of any length under one chip select) and peripheral, modes 0 to 3 | 1 MHz master, peripheral up to 3.75 MHz |
+| UART | send, receive, up to 1 Mbit/s; with even or odd parity; two stop bits; MIDI, DMX512, LIN master | 115200 (MIDI 31250, DMX 250k) |
+| SPI | master (single bytes, or messages of any length under one chip select) and peripheral, modes 0 to 3 | 1 MHz master, peripheral up to 3.75 MHz, with chip select |
 | I2C | master (write, read, repeated START, stretching), arbitration, write-only target | 100 kHz; master up to 390 kHz and target at 400 kHz within the fast-mode limits |
 | CAN | send (waits for a quiet bus, sends again after a lost arbitration), receive 0 to 8 bytes, acknowledge, error frames | 500 kbit/s |
 | USB low speed | host: whole SETUP, OUT and IN transactions with automatic ACK; separate token and packet programs | 1.5 Mbit/s |
@@ -133,20 +133,26 @@ Speeds are set by the tick period, so others are possible within the engine's li
 1. **Listen** on `P11` and `P12` through a glitch filter (4 clocks, then 64 after a failed attempt, alternating).
 2. **Measure** with counters only: bit time, idle levels, which wire is a clock, frame length (7 to 12 bit times, and
    only after 12 good frames in a row).
-3. **Match** 16 features against stored signatures: UART, SPI modes 0 to 3, I2C, CAN (NEC and 1-Wire are named only).
+3. **Match** 16 features against stored signatures: UART (also with parity), SPI modes 0 to 3, I2C, CAN (NEC and 1-Wire are named only).
 4. Otherwise **infer** a generic clocked or asynchronous receiver from what was measured, and flag it as inferred.
 5. Otherwise say **unknown** and listen again.
 6. **Load** the receiver from ROM into engine 0 and repeat the bytes on `P5` at 115200.
+7. **Check** every frame by the rules of the protocol: after 15 good UART frames in a row (4 clocked bursts or CAN frames) it is
+   **known**; one bad frame takes that back, and 15 bad ones make it listen again.
 
-The host, if any, is told: loaded, known or inferred, the features, the bit time and the frame length.
+Two things are proved of this on the RTL: **a protocol is called known only while its frames obey the rules, whatever the
+signal**, and **a clean UART signal (8N1, 1200 to 115200 baud) is always recognised and becomes known**. What clean means, and
+what is only tested: [autodetect.md, section 4a](autodetect.md#4a-what-known-means-and-what-is-proved-about-it).
 
-**Sending is off unless all four hold:** a stored signature matched (never an inferred one); the same result over 31
-frames in a row; the transmit-enable pin is high and was seen low since reset; and the pad only ever pulls low. Only
+The host, if any, is told: loaded, matched, known or inferred, the features, the bit time and the frame length.
+
+**Sending is off unless all four hold:** a stored signature matched (never an inferred one); 31 good frames in a
+row; the transmit-enable pin is high and was seen low since reset; and the pad only ever pulls low. Only
 UART, I2C and CAN can qualify.
 
-Accuracy on **synthetic waveforms in the Python model** (12,000 cases): 83.4 % right, 16.3 % unknown, 0.17 % wrong guess
-flagged as such, 0.10 % wrong but reported as known. Without heavy jitter, long spikes or short captures (6,000 cases),
-97.2 % right. It has not been tried on a real wire. Design, rules and limits: [autodetect.md](autodetect.md).
+Accuracy on **synthetic waveforms in the Python model** (12,000 cases): 81.4 % right, 18.2 % unknown, 0.38 % wrong guess flagged
+as such, **none wrong and called known** (nor in 31,600 further cases). Without heavy jitter, long spikes or short captures
+(6,000 cases), 98.8 % right. It has not been tried on a real wire. Design, rules and limits: [autodetect.md](autodetect.md).
 
 ## 6. Verification
 
@@ -154,11 +160,11 @@ Five layers. Full claim tables, assumptions and gaps: [verification.md](verifica
 
 | Layer | What | Result on this hardware |
 |-------|------|-------------------------|
-| Formal proof (SymbiYosys, k-induction) | 41 proof sets in `formal/` | all pass |
+| Formal proof (SymbiYosys, k-induction) | 43 proof sets in `formal/` | all pass |
 | Non-vacuity | `formal/vacuity.sh`: each program suite must fail for a program that does nothing | 41 of 41 |
-| Random whole-chip simulation | every output pin on every clock against a cycle-accurate Python model, random tables and host traffic | 104 of 104 sessions, 7.3 million clocks, 266 of 266 coverage bins |
-| Mutation testing | `test/mutate_random.py` plants bugs in the RTL; the random test must notice each | 19 of 19 caught |
-| Directed simulation (cocotb) and host tests | protocols against models of the other side; software against a fake chip | 64 protocol tests and 2 detector tests; pass |
+| Random whole-chip simulation | every output pin on every clock against a cycle-accurate Python model, random tables and host traffic | 108 of 108 sessions, 8.0 million clocks, 271 of 271 coverage bins |
+| Mutation testing | `test/mutate_random.py` plants bugs in the RTL; the random test must notice each | 22 of 22 caught |
+| Directed simulation (cocotb) and host tests | protocols against models of the other side; software against a fake chip | 65 protocol tests and 2 detector tests; pass |
 | Gate level | the layout netlist under the cocotb tests (detector tests skipped) | pass |
 
 The main formal results:
@@ -169,7 +175,8 @@ The main formal results:
 * **42 of the 56 programs** have proofs about their wire behaviour (two through an identical table), one more has a
   bounded check, 13 have neither.
 * **The transmit gate is proved**: the chip cannot drive the observed bus without every safeguard. The detector's
-  controller and parts of its measurement are proved; that it *recognizes* correctly is tested only.
+  controller is proved, that `known` is never wrong, and that a clean UART signal becomes known; recognition of the other
+  protocols is tested only.
 
 * **The long send queue is proved** to deliver every byte once and in order, and to return to the marked byte.
 
@@ -181,7 +188,8 @@ agreement is not independent confirmation. Nothing has run on an FPGA board or s
 
 ## 7. Physical results
 
-The layout of commit `91e5041`, with the SRAM block. How it got there: [verification.md](verification.md#5-physical).
+The layout of commit `91e5041`, with the SRAM block. **It does not contain the latest hardware changes** (chip select, ticks of
+half a clock, the detector's frame checks); they still need a run. How it got there: [verification.md](verification.md#5-physical).
 
 | Measure | Result |
 |---------|--------|
@@ -227,7 +235,7 @@ Suggested and stretch goals:
 | SPI modes 0 to 3 | all four, both roles, each proved; the master also with long messages |
 | I2C 100 and 400 kHz | both; the master's SCL is 99 or 390 kHz |
 | Protocols at the same time; controller and target roles | two engines; SPI and I2C have both roles, I2C target writes only |
-| A unique capability | the on-chip protocol detector with its proved transmit gate |
+| A unique capability | the on-chip protocol detector: what it calls known is proved to obey the protocol, and so is its transmit gate |
 | Video or demo (optional) | not done |
 
 Judging weighs flexibility first, then the protocols shown, unique capability, and design and verification quality.
@@ -245,7 +253,7 @@ hardware. **Not shown:** a protocol chosen after the hardware was frozen.
 * A bit needs several 60 MHz clocks: 10 Mbit/s Ethernet, at 6 clocks a bit, is the limit.
 * The host link carries at most about 5 Mbit/s of data. Ethernet needs 10 on
   the wire, and the MicroPython library is slower than USB's 1.5, so those frames are queued in engine 0 first.
-* The detector does not load 1 Mbit/s receivers, does not receive frames of 11 bit times or more, and cannot know bit
+* The detector receives frames of 11 bit times only if the last data bit is a parity bit, none of 12, and cannot know bit
   order, inversion or meaning from listening.
 * CAN and USB need a transceiver or other outside circuit.
 * The detector's report pins `P5` to `P8` always drive while it is on: do not wire them to the unknown device.

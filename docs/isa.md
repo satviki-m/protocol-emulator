@@ -94,7 +94,9 @@ Conditions are 5-bit codes. Codes 0 to 15 are the ones above, in the order `alwa
 
 ## Settings outside the table
 
-Set per engine by the host: tick period; bit stuffing (run length, ones only or either value), NRZI, CRC width,
+Set per engine by the host: tick period, with half a clock more if MODE (0x24) bit 1 is set (ticks then take turns at
+`period` and `period + 1` clocks: 7.5 gives 8 ticks a bit at 1 Mbit/s); a select pin (0x27): while it is high the engine is
+held in reset and drives nothing, which is the chip select of an SPI peripheral; bit stuffing (run length, ones only or either value), NRZI, CRC width,
 polynomial, start value, residue and inversion; open drain; receive resynchronisation (an input edge during a `recv_*`
 state moves the next sample to mid-bit); pulse thresholds, and a mode in which `sample` and `recv_*` take "was the last
 pulse long?" instead of the input level; MATCH (0x25) and MASK (0x26) for `rx_match`, an address match without

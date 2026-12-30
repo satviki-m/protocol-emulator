@@ -44,7 +44,7 @@ receive a bit through the stream blocks), and which state comes next on which co
 | Helpers in hardware | bit stuffing, NRZI, CRC of 1 to 16 bits, receive resynchronisation, arbitration and open drain |
 | Queues | 2048 bytes to send in engine 0 (an SRAM block), 8 in engine 1; 16 received bytes in each |
 | Programs | 56 in `programs/`, many covering only part of their protocol ([programs.md](programs.md)) |
-| Detector | recognizes UART, SPI, I2C and CAN timing, or infers a simple receiver; only listens unless four safeguards hold |
+| Detector | recognizes UART, SPI, I2C and CAN, checks every frame before it says so, or infers a simple receiver; only listens unless four safeguards hold |
 | Host software | compiler, upload image builder, MicroPython library, a local web page |
 
 ## Why believe it works
@@ -54,8 +54,10 @@ receive a bit through the stream blocks), and which state comes next on which co
 * **42 of the 56 programs** have proofs about their wire behaviour, two of them because their tables are identical to the
   UART ones; one more has a bounded check.
 * The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved.
-* The detector's **transmit gate is proved**: the chip cannot drive the observed bus without every safeguard. Its controller and
-  parts of its measurement are proved too; that it recognizes correctly is tested only.
+* The detector's **transmit gate is proved**: the chip cannot drive the observed bus without every safeguard. It is also
+  proved that a protocol is called known only while its frames obey the rules, for any signal, and that a clean UART signal
+  is always recognised ([what clean means](autodetect.md#4a-what-known-means-and-what-is-proved-about-it)). For the other
+  protocols the second is tested only.
 * The gaps are listed in [verification.md](verification.md), with the detector's accuracy and false-confidence numbers.
 
 ## What is not done

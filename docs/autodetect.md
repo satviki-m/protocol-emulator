@@ -13,11 +13,15 @@ passes the bytes on, with no host.
 2. **Measure.** Counters and timers only; no sample buffer, no divider, no multiplier.
 3. **Decide** after 255 edges on either input (all its counter holds), or after 17 ms of silence following at least 8. A
    sender that never pauses is therefore decided too.
-4. **Match** the measurements against stored signatures. A match is a **known** protocol.
+4. **Match** the measurements against stored signatures. A match is only a candidate (`matched`).
 5. Else **infer** a way to receive it: a generic template filled with the measured parameters.
 6. Else **unknown**: clear and listen again.
 7. **Load** the program from ROM into engine 0 through the table write port, set its tick period and pins, and enable it
    **once both inputs have been idle** for 10 units (clocked: 4 half periods), so that it starts on a word boundary.
+
+8. **Check.** While the receiver runs, every frame is judged by the rules of the protocol that was named. After enough good
+   ones in a row the protocol is **known**; the first bad one takes that back; 15 bad ones without becoming known in between,
+   and it listens again.
 
 The engine gets no output pin, so detection never drives the signal it listens to. Traffic used for learning is not
 received: the first bytes are lost.
@@ -93,7 +97,7 @@ host-writable ones could be added in front of them without changing anything els
 | 4 | `CHANGES_LOW` | data changes while the clock is low |
 | 5 | `ON_GRID` | pulses are whole numbers of units |
 | 6 | `LOW_LE9` | no low pulse over 9 units |
-| 7 | `FRAME10` | frames of 10 units (12 good in a row) |
+| 7 | `FRAME10` | frames of 10 units (12 good in a row), or of 11 whose last data bit is always the right parity bit |
 | 8 | `LEAD_NEC` | a low of 8 to 10 ms |
 | 9 | `LEAD_1WIRE` | a low of 440 to 960 us |
 | 10 | `PRESENCE` | then high 10 to 70 us, low 60 to 240 us |
@@ -112,8 +116,8 @@ host-writable ones could be added in front of them without changing anything els
 | SPI mode 1 | 0, 3 | 2, 4, 15 | `clocked_rx`, falling edge |
 | SPI mode 2 | 0, 2, 3 | 4, 15 | `clocked_rx`, falling edge |
 | SPI mode 3 | 0, 2, 4 | 3, 15 | `clocked_rx` |
-| CAN | 1, 5, 11, 13 | 0, 14 | `can_frame_rx_var` |
-| UART | 1, 5, 6, 7, 12 | 0, 14 | `uart_rx` |
+| CAN | 1, 5, 11, 13 | 0, 7, 8, 14 | `can_frame_rx_var` |
+| UART | 1, 5, 6, 7, 12 | 0, 8, 14 | `uart_rx`, or `uart_rx_parity` for frames of 11 |
 
 ## 4. Protocols nobody has defined
 
@@ -124,7 +128,7 @@ Two generic receivers cover a signal that matches nothing:
 | a clock, and data that changes in only one half of it | `clocked_rx`: sample one edge of B, push every 8 bits (`sw/model/templates/`) | which input is the clock, the edge after which data holds still |
 | no clock, pulses on a grid, frames of 7 to 10 units (12 good in a row) | `uart_rx`: start bit, sample each bit time | bit time, idle level, data bits = length - 2 |
 
-The host is told only one thing about how sure the chip is: **known** (a signature matched) or **inferred**.
+The host is told how sure the chip is: **known**, **matched** (named, but not checked yet) or **inferred**.
 
 **What a passive listener cannot know:**
 
@@ -135,8 +139,43 @@ The host is told only one thing about how sure the chip is: **known** (a signatu
   about half were reported unknown, a quarter right, and 19 % got a wrong framing flagged inferred (2 flagged known).
 * what any byte means, checksums, which side is talking, and **what to reply**.
 
-It can also be plainly wrong: a match says the timing fits, not that the sender is that protocol. A clocked protocol with
-its own framing but SPI's timing is reported as SPI.
+Even **known** is a statement about the signal, not about the sender: the latest frames all obeyed the rules of section 4a.
+A protocol of somebody's own that obeys the same rules is, on the wire, the same thing.
+
+## 4a. What "known" means, and what is proved about it
+
+| Protocol | A good frame | Known after |
+|----------|--------------|-------------|
+| UART | every pulse a whole number of bits, a good stop bit, and the byte the receiver delivered is the byte on the wire; with parity, the right parity bit | 15 in a row |
+| SPI | a burst between two gaps is a whole number of 8 clocks, and the data moved only in the half of the clock the mode allows | 4 in a row |
+| I2C | a burst is START, one or more groups of 9 clocks, STOP or repeated START, and data moved only while the clock was low | 4 in a row |
+| CAN | the receiver found the CRC right | 4 in a row |
+
+**Guarantee 1: `known` is never wrong in this sense, for any signal at all**, noise included (`formal/known`, by induction on
+the RTL). Whenever `known` is set, that many frames have ended well since a rule was last broken (the first of them may be the
+frame in which that happened).
+
+**Guarantee 2: a clean UART signal is always recognised** (`formal/clean_uart`, by induction, for signals of any length and
+any data). Clean means:
+
+* 8 data bits, no parity, one stop bit; idle high; the second wire still;
+* a sender's clock within **1.2 %** of 1200, 2400, 4800, 9600, 19200, 38400, 57600 or 115200 baud, and edges up to **0.4 %**
+  of a bit early or late. At 230400 to 1M the proof covers only bit times of a whole number of 60 MHz clocks (257 to 264,
+  130 to 132, 65, 60), since a rounding of one clock is already more than the 1/58 of a bit it allows. Real signals at those
+  rates are tested, not proved;
+* frames follow each other at once or after a pause: high for 12 bits or more, under 17 ms;
+* among the first 12 pulses is a single bit, and among the measured ones a low level of 3 bits or more;
+* the first pause comes early enough for 15 frames after it within the 255 edges measured (10 frames in are enough);
+* the bytes do not also read as 15 good frames of a shorter length (one byte repeated without a pause can);
+* a pause of 10 bits or more comes after the measurement, and the next frame does not begin within the two clocks in which the
+  receiver is switched on.
+
+Then the bit time is measured within 1/58, the frame length is 10, the signature is UART and no other, the receiver is loaded
+with the timing of the exact rate within 648 clocks, starts in the next pause, and **from its 16th frame on the
+protocol is known and stays known**. The proofs join through some arithmetic (which rate a bit time belongs to, when the
+receiver samples), which `CleanUartTest` in `sw/tests/test_autodetect.py` checks for every bit time allowed.
+
+There is no such proof for SPI, I2C, CAN, parity or the inferred protocols: those are tested (section 7a).
 
 **Optional calibration byte.** If the user's sender can send `0x01` first, two compares and two flip-flops settle the bit
 order: it arrives as is, or mirrored, or calibration failed (`calibrate()` in the model). Cheap enough to include. It
@@ -144,23 +183,22 @@ settles nothing about meaning or replies, and nothing depends on it.
 
 ## 5. Reporting, and bytes with no host
 
-Proposed for the RTL (pin and register numbers are suggestions):
-
 * `P4` high at reset starts detection. A host can also start it, or stay in charge as today.
 * `P2` = transmit enable (section 6); `P3` = the next byte received is the calibration byte.
-* `P6` = a program is loaded and running; `P7` = it was a signature match; `P8` = bytes were lost (sticky).
-* Registers for a host, if there is one (numbers as in the RTL being written; `sw/host/protoemu.py` follows them):
+* `P6` = a program is loaded and running; `P7` = the protocol is known; `P8` = bytes were lost (sticky).
+* Registers for a host, if there is one (`sw/host/protoemu.py` reads them):
 
   | Address | Access | Content |
   |---------|--------|---------|
-  | `0x28` | RW | write bit 0: 1 start, 0 stop. Read: bit 0 on, 1 loaded, 2 known, 3 bytes lost, 4 transmit allowed |
+  | `0x28` | RW | write bit 0: 1 start, 0 stop. Read: bit 0 on, 1 loaded, 2 known, 3 bytes lost, 4 transmit allowed, 5 matched, 6 the parity is odd |
   | `0x29` | R | matched signature, counted from 0 in the order of the table in section 3 |
   | `0x2A`, `0x2B` | R | the features, low byte first |
   | `0x2C` to `0x2E` | R | the bit time in clocks, low byte first (20 bits) |
   | `0x2F` | R | frame length in bit times, 0 for none |
 
-  **Confidence:** loaded and known = a signature matched; loaded and not known = **inferred**; known and not loaded =
-  recognized but not receivable (it keeps listening). While the detector loads an engine, host reads return other
+  **Confidence:** loaded and known = the frames obey the protocol; loaded and matched = named, not checked yet; loaded and
+  neither = **inferred**; matched and not loaded = recognized but not receivable (it keeps listening). While the detector
+  loads an engine, host reads return other
   registers, so read the report until two passes agree.
 * **Received bytes go out on a UART, `P5`, 115200 8N1:** engine 1 is loaded with `uart_tx` and a byte mover pops engine
   0's RX FIFO into engine 1's TX FIFO. No host is involved. A source faster than 115200 overflows the queues (16 bytes, then 8) on
@@ -173,8 +211,8 @@ Proposed for the RTL (pin and register numbers are suggestions):
 
 | # | Safeguard | How it is enforced |
 |---|-----------|--------------------|
-| 1 | A stored signature matched; never an inferred protocol | the gate takes the loader's `known` flag |
-| 2 | The same result over 31 frames in a row | a 5-bit count; one frame that disagrees, or a much shorter pulse, clears it |
+| 1 | A stored signature matched; never an inferred protocol | the gate takes the controller's `matched` flag and the signature |
+| 2 | 31 good frames in a row (section 4a) | a 5-bit count; one bad frame clears it |
 | 3 | The user set the transmit-enable pin | `P2` high, **and seen low since reset**, so a switch left on does nothing; low stops at once |
 | 4 | Pull low only | in automatic mode the pad's output is tied 0 and its enable is ANDed with the gate |
 
@@ -185,15 +223,11 @@ ways, so pulling that wire would fight it. **I2C** (`i2c_master_arb`) and **CAN*
 SPI is left out (the reply wire is not one of the two observed, and there is no matching role), and NEC and 1-Wire have no
 program.
 
-What the gate checks per frame: UART, a good stop bit and every pulse on the bit grid; I2C, 9 clocks per byte at the same
-clock rate; CAN, a burst that obeys bit stuffing. For CAN the RTL should count the receiver's **CRC-good** frames instead,
-which is stronger than what the model does.
-
 What this does **not** protect against:
 
 * Open drain needs a pull-up, and only avoids fights on wires where nobody drives high. Safeguard 4 cannot see how the
   other side drives.
-* "Known" means the timing fits, not that the guess is right.
+* Confirmed means that the frames obey the rules of section 4a, not that the sender expects an answer.
 * The gate watches, it does not know **what** to send; the bytes still come from a host or another source.
 * Nothing is judged while the chip itself is sending.
 * `i2c_master_arb` starts as soon as it has a byte. The RTL should also wait for an idle bus before it lets a frame start.
@@ -202,12 +236,12 @@ What this does **not** protect against:
 
 * A stream with **no idle time at all** is identified but its bytes are not passed on: the receiver is enabled only after
   10 bit times of quiet, so that it starts on a word boundary.
-* 1 Mbit/s CAN and UART are recognized but **not loaded**: the receivers use 8 ticks a bit and 60 MHz gives 7.5 clocks
-  a tick. A 4-tick variant of each would fix it. The same happens at any rate the tick period misses by over 3 %. At
-  460800 baud the margin is thin: a measurement error of 1 % can tip the settings over.
+* A tick can last a whole or a half number of clocks (7.5 at 1 Mbit/s). An inferred serial protocol is not loaded if 8 such
+  ticks miss its bit time by over 3 %; a matched one always gets the timing of its exact rate.
 * The generic clocked receiver needs a half period of 8 clocks or more (checked on the RTL up to 3.75 MHz).
-* The report pin `P7` means known **and** loaded; bit 2 of register `0x28` means known only.
-* Frames of 11 units and more (8 data bits with parity, 9 data bits) are not received.
+* Frames of 11 units are received if the last data bit is a parity bit (8E1, 8O1). 9 data bits, and 12 units, are not.
+* An I2C master that holds the clock low for more than four half periods between bytes splits its bursts, and stays "unknown"
+  or matched. So does an SPI master that pauses inside a byte.
 * NEC and 1-Wire are only named: the detector's ROM has no receiver for them. Both need pulse widths, not bit sampling
   (`nec_tx` and `onewire_master` in `programs/` transmit).
 * USB, WS2812, Manchester and anything using more than two wires are not recognized.
@@ -220,50 +254,51 @@ What this does **not** protect against:
 
 `python sw/model/stress.py` makes 12,000 random cases (12 kinds of traffic, 10 conditions, 100 each; synthetic
 waveforms) and scores each. **Right**: correct, with settings that would receive it. **Unknown**: nothing loaded, nothing
-claimed. **Guess**: wrong, but flagged inferred. **Wrong-known**: flagged known and wrong. Like the chip, a case keeps
+claimed. **Guess**: wrong, but flagged inferred or only matched. **Wrong-known**: called known at any moment, and wrong. Like the chip, a case keeps
 making attempts, with the two filters in turn, for as long as its traffic lasts.
 
 | Condition | right | unknown | guess | wrong-known |
 |-----------|------:|--------:|------:|------------:|
-| clean | 98.8 | 1.0 | 0.1 | 0.1 |
-| jitter 5 % of a bit | 98.8 | 0.5 | 0.2 | 0.4 |
-| jitter 15 % | 57.3 | 42.7 | 0.0 | 0.0 |
-| listening starts mid-message | 90.3 | 9.4 | 0.1 | 0.2 |
-| spikes of 1 to 3 clocks | 99.2 | 0.7 | 0.1 | 0.0 |
-| spikes of 6 to 60 clocks | 82.2 | 17.0 | 0.5 | 0.2 |
-| sender stops after about 24 edges | 52.6 | 47.3 | 0.0 | 0.1 |
-| about 60 edges | 61.7 | 38.2 | 0.2 | 0.0 |
-| about 150 edges | 94.2 | 5.8 | 0.0 | 0.0 |
-| sender never pauses | 98.8 | 0.8 | 0.5 | 0.0 |
-| **all** | **83.4** | **16.3** | **0.17** | **0.10** |
+| clean | 99.6 | 0.4 | 0.0 | 0 |
+| jitter 5 % of a bit | 99.6 | 0.4 | 0.0 | 0 |
+| jitter 15 % | 48.9 | 51.1 | 0.0 | 0 |
+| listening starts mid-message | 95.5 | 4.4 | 0.1 | 0 |
+| spikes of 1 to 3 clocks | 99.7 | 0.3 | 0.0 | 0 |
+| spikes of 6 to 60 clocks | 81.2 | 15.3 | 3.4 | 0 |
+| sender stops after about 24 edges | 44.2 | 55.7 | 0.1 | 0 |
+| about 60 edges | 53.6 | 46.2 | 0.2 | 0 |
+| about 150 edges | 91.8 | 8.1 | 0.1 | 0 |
+| sender never pauses | 99.8 | 0.2 | 0.0 | 0 |
+| **all** | **81.4** | **18.2** | **0.38** | **0** |
 
-(Percent. Part of "right" is correctly saying nothing for noise, Manchester and 8E1.) The first five rows and the last
-are 97.2 % right together. The wrong-known cases left are mostly a serial signal whose bit time was measured a few per
-cent off.
+(Percent. Part of "right" is correctly saying nothing for noise and Manchester.) Without heavy jitter, long
+spikes and short captures (5 of the 10 conditions) 98.8 % are right.
 
-**On the Verilog.** `python sw/model/stress_rtl.py` runs the same cases on `src/` in Icarus and scores them the same
-way. It takes about 15 s a case, so only a sample is run. A second, nastier set and what it found:
-[verification.md](verification.md), section 4a.
+**No answer was called known and wrong**, here or in the other sets (43,600 cases in all; [verification.md](verification.md),
+section 4a). Before the frames were checked it was 1 in 1,000. The price is about 2.5 points more "unknown", nearly all of it
+in short or very jittery captures. A sender that never pauses is recognised, but stays "matched": its receiver cannot
+start, so there are no frames to check.
+
+**On the Verilog.** `python sw/model/stress_rtl.py` lets `src/` decide the same cases in Icarus and compares each decision with
+the model's, field by field. It takes seconds a case, so only a sample is run. The checks after the decision are compared
+by the random whole-chip test. A second, nastier set and what it found: [verification.md](verification.md), section 4a.
 
 ## 8. Cost
 
-The detector's size has not been measured by itself in the hardened design. The whole chip, detector included, uses
-49 % of the 8x4 core.
+The detector's size has not been measured by itself in the hardened design. The whole chip, detector included, used 65 % of
+the 8x4 core before the checks of section 4a were added; the layout with them has not been run yet.
 
-## 9. What to prove formally
+## 9. What is proved
 
-1. **Listen only:** unless all four safeguards of section 6 hold, no output enable of `P11` or `P12` is set, and in
-   automatic mode their output value is always 0. Dropping `P2` clears the enables in the same clock or the next.
-2. **Safe loading:** the loader writes the table only while that engine is disabled, writes exactly the ROM program's
-   words in range, and enables only after the last one.
-3. **Honest flag:** `known` is set only if the loaded entry satisfies the masked compare.
-4. **No wrap:** every measuring counter saturates.
-5. **Non-interference:** with detection off, the table port, pins and FIFOs behave exactly as without the block.
-6. **Ends:** after the decision condition, `loaded` or "listening again" follows within a bounded number of clocks.
-7. **Gate:** the count is below 31 after any disagreeing frame; the enable pin must have been seen low.
-8. **Byte mover:** every popped byte is pushed once, in order, or the lost flag is set.
+| Property | Where |
+|----------|-------|
+| Listen only: no pad of the observed bus is driven unless every safeguard of section 6 holds, and never high | `formal/tx_gate` |
+| The controller: off unless asked, a host stop holds, it writes only what it needs and only to a stopped engine, `known` only for a loaded receiver whose signature matched | `formal/autodetect` |
+| Counters do not wrap, a frame length needs 12 good frames, confirmation 31, results hold still after listening | `formal/detect_measure` |
+| `known` only while the frames obey the rules, for any signal | `formal/known` |
+| A clean UART signal is recognised and becomes known | `formal/clean_uart` |
 
-And in simulation, the RTL against the model on the same waveforms: the same features, result and parameters.
+Each folder also has broken copies of the design that must fail. Details: [verification.md](verification.md).
 
 ## 10. What has been checked
 
@@ -285,13 +320,12 @@ And in simulation, the RTL against the model on the same waveforms: the same fea
 | `P3` | `ui[6]` | the next byte received is the calibration byte 0x01 | input |
 | `P4` | `ui[7]` | high as reset is released: start detecting | input |
 | `P5` | `uo[2]` | received bytes, UART 115200 8N1 | **yes, without the enable pin** |
-| `P6`, `P7`, `P8` | `uo[3]` to `uo[5]` | loaded, known, bytes lost | **yes, without the enable pin** |
+| `P6`, `P7`, `P8` | `uo[3]` to `uo[5]` | loaded, known (section 4a), bytes lost | **yes, without the enable pin** |
 
 **Do not wire `P5` to `P8` to the unknown device.** The safety rule covers driving the observed bus (`P11`, `P12`) only.
 The chip's own report pins always drive.
 
-Registers: `0x28` write bit 0 = 1 start, 0 stop; read bit 0 on, 1 loaded, 2 known, 3 bytes lost, 4 transmit gate open.
-`0x29` matched signature, `0x2A`/`0x2B` features, `0x2C` to `0x2E` bit time in clocks, `0x2F` frame length. The host's
+Registers: section 5. The host's
 writes are dropped while the detector is loading (about 700 clocks); a write to `0x28` always gets through, and reads
 return the register asked for. The loader leaves `SEL` at 0. Stopping the detector hands `P11` and `P12` back to the
 host, with no gate, and leaves the engines as they are (partly loaded if stopped during a load): disable them first.
@@ -309,7 +343,6 @@ to the model:
 * It opens only after the bus has been quiet for 10 bit times (I2C: 4 half periods) with no engine asking to pull. An
   engine that was started while the gate was shut may therefore have to finish its byte first.
 * On I2C and CAN, frames are not judged from our first pull until the bus is quiet again.
-* For CAN it counts bursts that obey bit stuffing, like the model, **not** CRC-good frames yet (section 6).
 
 For a clocked bus the receiver is enabled once the clock has rested, and the data line has held still, for 4 half
 periods.

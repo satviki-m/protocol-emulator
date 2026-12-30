@@ -55,7 +55,10 @@ Not covered by `engine`: table memory, tick generator, input synchronizers. The 
 | `byte_fifo` with `deep` | order of the data | **bounded**, 20 cycles; not in CI | | |
 | `sram_fifo` | the 2048-byte send queue delivers every byte once and in order, never overflows, and `rewind` gives the marked byte and all after it again | **proved** | the SRAM block behaves as its simulation model (one access a clock) | cover; 12 broken copies |
 | `tx_gate` | the detector's two bus pads never drive high, and pull only when a signature matched, frames are confirmed, the enable pin is high and was low since reset, and the bus has been quiet; transparent with the detector off | **proved** | the block alone: its inputs are free, so not what the detector reports on them | cover; 6 broken copies |
-| `autodetect` | the detector's controller: off unless asked; a host stop holds; writes only the registers it needs, only to a stopped engine, never open drain; pads pulled only for a matched I2C, CAN or UART signature; bytes move safely | **proved** | the measurement is left free; that the states after a program load are reachable is not checked | 2 broken copies |
+| `autodetect` | the detector's controller: off unless asked; a host stop holds; writes only the registers it needs, only to a stopped engine, never open drain; pads pulled only for a matched I2C, CAN or UART signature; bytes move safely | **proved** | the measurement is left free; that the states after a program load are reachable is not checked | 8 broken copies |
+| `known` | the detector says known only while enough frames have ended well since the last time a rule of the protocol was broken (UART, UART with parity, SPI, I2C, CAN), judged by a separate checker written from the rules | **proved**, for any signal | what the controller hands over, which `autodetect` proves; the CAN verdict is the receiver's CRC | covers: each protocol does become known; 11 broken copies |
+| `clean_uart` | a clean 8N1 signal is measured right, loads the UART receiver with the right timing within 648 clocks, never has a frame counted wrong, and is known from its 16th frame on | **proved**, for signals of any length: 52 jobs that build on each other | the class of signals in [autodetect.md](autodetect.md#4a-what-known-means-and-what-is-proved-about-it); that the receiver delivers its bytes rightly comes from `uart_rx`; the arithmetic between the parts is a unit test | real signals simulated through the assumptions and invariants; 8 broken copies |
+| `blocks`: tick generator | a tick every `period` clocks, or `period` and `period + 1` in turn | **proved** | | cover |
 | `detect_measure` | a bit time is at least 4 clocks and its counter stays below it; sampling is in mid-bit; frame length 0 or 7 to 12, and none under 12 good frames; transmit confirmation only after 31; no verdict on under 8 changes | **proved** | inputs as the glitch filter leaves them, controller sequence assumed | 4 broken copies |
 | `detect_measure`, clean signal | on a signal with a bit time of 4 to 7 clocks and any data, the measured time is never shorter, and exact once a single bit was seen | **bounded**: 60 clocks | not the protocol name or the frame length | cover; 2 broken copies |
 
@@ -71,7 +74,7 @@ other property, so a wrong one makes the job fail.
 | `uart_rx` | glitch rejection, sample instants, the byte delivered only with a high stop bit, framing flag; any waveform | proved, depth 4 | reset first | yes | 4 |
 | `spi_master_mode0` | framing, MOSI bits and edges, received byte equals the sampled MISO | proved, depth 8 | FIFO holds its byte | yes | none |
 | `spi_master_mode1` to `3`, `spi_peripheral_mode1` to `3` (`formal/spi_modes`) | the same as for mode 0, each against the rules of its mode | proved, depth 4 to 8 | those of the mode 0 proofs | yes | 4 each |
-| `spi_peripheral_mode0` | both directions against a mode 0 controller | proved, depth 4 | each SCK level lasts 4 ticks or more; a reply is queued 8 ticks ahead; whole bytes only (no chip select) | yes | 4 |
+| `spi_peripheral_mode0` | both directions against a mode 0 controller | proved, depth 4 | each SCK level lasts 4 ticks or more; a reply is queued 8 ticks ahead; whole bytes only (chip select held low) | yes | 4 |
 | `i2c_master_write1` | start, data, ACK or NACK, stop | proved, depth 8 | the target pulls SDA only in the ACK slot; no clock stretching | yes | one, in the workflow |
 | `i2c_master_arb` | the same, plus releasing the bus on lost arbitration | proved, depth 8 | another master acts only inside the address, data and ACK window | yes | none |
 | `can_frame_tx` | every bit from start of frame to the last CRC bit, stuff bits, arbitration, result byte; starts only after 11 recessive bits; goes back to the first byte after a lost arbitration | proved, depth 4 | reset first | a whole frame | 4 |
@@ -104,7 +107,7 @@ of a real waveform; that is tested only.
 
 ## 4. Simulation
 
-**Directed tests** (`test/test.py`, 64 tests, and `test/test_detect.py`, 2, in CI): each protocol against a Python model
+**Directed tests** (`test/test.py`, 65 tests, and `test/test_detect.py`, 2, in CI): each protocol against a Python model
 of the other side, the host interface, FIFO overflow flag from reset, interrupt level, two engines watching each other,
 clock skew for USB, error frames. The two detector tests go through the chip's pins only: a UART and a made-up protocol
 are found, reported on `P5`, and `P12` is pulled only when the safeguards hold. They are skipped on the gate netlist. No
@@ -116,7 +119,7 @@ and SPI host traffic, and each shipped program. It prints a functional coverage 
 single lines of the RTL and expects the random test to notice each. The model was written from the RTL, so this finds
 disagreement between two descriptions, not a wrong intention. The model includes the pulse timer, the protocol detector
 and its transmit gate (`test/detector_model.py`, written to follow the RTL clock by clock). With
-all 56 programs: **104 of 104 sessions** (7.3 million clocks) agree and all 266 functional coverage bins are hit; 19 of 19
+all 56 programs: **108 of 108 sessions** (8.0 million clocks) agree and all 271 functional coverage bins are hit; 22 of 22
 planted bugs are caught. The detector's part is a comparison with a second description of
 the same RTL, not with the Python model of section 4a.
 
@@ -136,9 +139,9 @@ chip. Never on a board. `test_bringup.py` runs the demos of [bringup.md](bringup
 unless `BRINGUP=1`, so CI does not run it.
 
 **Protocol auto-detection.** The Python model is tested with synthetic waveforms; accuracy numbers are in
-[autodetect.md](autodetect.md), section 7a. The RTL is in the chip (section 11 there). The only tests of
-it here are the two in `test_detect.py`; the co-simulation with the model that section 11's history reports is not in the
-repository.
+[autodetect.md](autodetect.md), section 7a. The RTL is in the chip (section 11 there). It is
+tested by the two tests in `test_detect.py`, clock by clock by the random test, and its decisions are compared with the
+Python model by `sw/model/stress_rtl.py`.
 
 **Pulse-width timer.** Inside the `engine` proof. `servo_rx`, `nec_rx` and `dht_rx` use it, each with a proof and a test.
 
@@ -148,28 +151,28 @@ repository.
 ## 4a. Detector accuracy and false confidence
 
 Synthetic waveforms, 100 cases per kind of traffic and condition; how often the Python model is **right**, says
-**unknown** (safe), makes a wrong **guess** flagged as inferred, or is **wrong but says known**.
+**unknown** (safe), makes a wrong **guess** (flagged as inferred, or only matched), or is **wrong but says known**, at any moment.
 
 | Run | cases | right | unknown | guess | wrong-known |
 |-----|------:|------:|--------:|------:|------------:|
-| `sw/model/stress.py`, seeds 0 to 99 | 12,000 | 83.4 | 16.3 | 0.17 | 0.10 |
-| the same, seeds 5000 to 5099 | 12,000 | 83.3 | 16.5 | 0.17 | 0.08 |
-| `sw/model/stress_extra.py`, seeds 0 to 99 | 11,800 | 79.1 | 20.3 | 0.58 | 0.06 |
-| the same, seeds 5000 to 5099 | 11,800 | 79.0 | 20.3 | 0.62 | 0.16 |
+| `sw/model/stress.py`, seeds 0 to 99 | 12,000 | 81.4 | 18.2 | 0.38 | **0** |
+| the same, seeds 5000 to 5099 | 12,000 | 81.4 | 18.3 | 0.36 | **0** |
+| `sw/model/stress_extra.py`, seeds 0 to 99 | 9,800 | 74.9 | 24.2 | 0.86 | **0** |
+| the same, seeds 5000 to 5099 | 9,800 | 74.6 | 24.3 | 1.06 | **0** |
 
 (Percent.) `stress_extra.py` adds traffic no receiver fits (WS2812, PWM, pulse distance, a lone clock, a quadrature
 encoder, random bits on a standard bit grid), two-wire cases, inverted and two-stop-bit serial, slow rising edges and a
 sender 3 % off. It found that **random bits on a standard grid were believed**: about a third got a receiver, 3.7 % of
-them as a known UART, because 8 good frames in a row happen by chance. The model now asks for **12**: for that traffic the
-guesses fell to 3.1 % and wrong-known to 0.3 %. The first set lost 0.9 points of "right" to "unknown".
+them as a known UART, because 8 good frames in a row happen by chance. The model then asked for **12**, which left
+0.3 %, and now checks every frame after the match as well, which left none. Before that check 0.06 to 0.16 % of the answers in
+these sets were wrong and called known; it cost about 2.5 points of "right", in short or very jittery captures.
 
 The RTL asks for 12 as well (`FRAMES_NEEDED` in `src/detect_measure.v`). The table is the model's. A sample of the
-`stress.py` cases is run on the Verilog with `sw/model/stress_rtl.py`.
+`stress.py` cases is decided by the Verilog too, with `sw/model/stress_rtl.py`, which compares it with the model field by field.
 
-What is left: a quadrature encoder is read as a clocked bus about 15 % of the time (flagged as a guess); 8E1, two-stop-bit
-and spiky traffic sometimes gets a guess; most remaining wrong-known answers are a UART whose bit time was measured about
-4 % off, just beyond what the 8-tick receiver tolerates. Slow edges, as on a weak open-drain pull-up, turn about half of
-answers into "unknown". None of this says how a real wire behaves.
+What is left are guesses: I2C hit by long spikes is sometimes taken for a serial signal; a short piece of 1 Mbit/s UART can
+match CAN (it is not called known); a quadrature encoder is read as a serial signal now and then. Slow edges, as on a weak
+open-drain pull-up, turn about half of the answers into "unknown". None of this says how a real wire behaves.
 
 ## 5. Physical
 
@@ -211,9 +214,9 @@ check of the whole chip beyond the gate-level test. No silicon, pad speed or jit
 
 **Not checked**
 
-* **That the detector recognizes correctly**: the matching, the ROM's contents and registers `0x28` to `0x2F` are only
-  tested. Nor whether the gate's inputs mean what their names say.
-* Table memory, tick generator, input synchronizers, `engine_block` and the top level as formal properties.
+* **That the detector recognizes correctly**, except a clean UART signal: for SPI, I2C, CAN and parity it is tested only, as
+  are the detector's registers `0x28` to `0x2F`.
+* Table memory, input synchronizers, `engine_block` and the top level as formal properties.
 * Two engines together: pins shared, one reading the other.
 * 13 of the 56 programs have no formal result at all (`usb_ls_host` and `eth_10base_t_tx` among them), and one has only the bounded check.
 * `explore/` holds checks of design variants. CI runs none of them, and they are not claims about `src/`.

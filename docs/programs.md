@@ -54,8 +54,10 @@ The details of the wiring and of the host bytes are in each file's header.
 **SPI peripheral** (`spi_peripheral_mode0.sm` to `spi_peripheral_mode3.sm`)
 * Supported (**proved** at the engine's inputs, **tested** at the pins): all four modes, one program each, 8 bits MSB first, full duplex (reply bytes
   from the transmit FIFO, 0x00 when empty), SCK half period of at least 4 ticks plus 2 clocks of pin synchronizer.
-* Not supported: **chip select** (an engine has only two inputs, so bytes are framed by counting SCK pulses and MISO is
-  never released).
+* Chip select (**tested**; setting `pin_select`, register `0x27`, optional): while the pin is high the engine is held in
+  reset, so that each message starts on a byte boundary, and MISO is released. A byte the master cuts short is dropped. The proofs are about
+  the program while it is selected.
+* Not supported: words that are not 8 bits.
 
 **USB low-speed host** (`usb_ls_host.sm`, 26 states)
 * Supported (**tested** against a model device): whole SETUP, OUT and IN transactions on one engine. The host queues a

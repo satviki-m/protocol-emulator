@@ -25,7 +25,7 @@ stop it with Ctrl+C.
 | `uart_tx_2stop` | Send serial data with two stop bits |
 | `spi_master_mode0` to `spi_master_mode3` | SPI master: send a byte and read the answer |
 | `spi_master_long_mode0` to `spi_master_long_mode3` | SPI master: messages of any length, chip select low throughout |
-| `spi_peripheral_mode0` to `spi_peripheral_mode3` | SPI peripheral, without chip select |
+| `spi_peripheral_mode0` to `spi_peripheral_mode3` | SPI peripheral; `pin_select` takes the master's chip select |
 | `i2c_master_write1`, `i2c_master_arb` | I2C master writing one byte; `_arb` backs off if another master wins |
 | `i2c_target` | I2C target (slave): receives the bytes a master writes to its address |
 | `can_frame_tx` | Send CAN frames: waits for a quiet bus, and on engine 0 sends again after losing it |
@@ -63,6 +63,8 @@ Make an image on the computer, then upload it from your own code on the board:
 ```
 python sw/compiler/smimage.py programs/uart_tx.sm uart_tx.json pin_line=P11 bit_rate=115200
 ```
+
+(The tick period may end in .5: at 1 Mbit/s with 8 ticks a bit it is 7.5 clocks.)
 
 Save this as `main.py` in the same folder:
 

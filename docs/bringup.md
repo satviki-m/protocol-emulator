@@ -34,7 +34,8 @@ a proof of the transmit gate, two chip-level tests (`test/test_detect.py`) and t
 * Keep `P2` (`ui[5]`) **low**: high permits sending. Keep it low for a first look at any bus.
 * `P4` (`ui[7]`) high as reset ends starts detection without a host. `board.connect()` holds it low during reset.
 * Never on a bus that controls something that can hurt: a car's CAN bus, mains equipment, motors.
-* The answer is marked **known** or a **guess**. A guess can be wrong, and even "known" means only that the timing fits.
+* The answer is marked **known**, **matched** or a **guess**. A guess can be wrong. Known means that the latest frames all
+  obeyed the rules of that protocol, not that the sender is what you think it is.
 
 ## 2. Set up
 
@@ -163,8 +164,9 @@ TXD: it is low while the engine is stopped, which holds the whole bus dominant.
 Read the warnings in section 1 first. Keep `ui[5]` low. Wire a 3.3 V UART adapter's TX to `uio[0]` (`P11`), set it to
 115200 8N1, open the page (`python sw/ui/app.py`), press **Find out**, and send a few sentences while it listens.
 
-Expect `KNOWN protocol (a stored signature matched): UART`, a bit rate near 115200, and then what you type coming out of
-`P5` (`uo[2]`) as a UART at 115200. It needs at least 12 good frames; a single short word is not enough. A result that
+Expect `KNOWN protocol (a stored signature matched, and the latest frames were all right): UART`, a bit rate near 115200, and then what you type coming out of
+`P5` (`uo[2]`) as a UART at 115200. It needs about 25 characters to find the
+settings, a pause, and 16 more to be sure; a single short word is not enough. A result that
 starts with `GUESS` was set up from timing alone. The detector keeps running: reset the board or write 0 to register
 `0x28` to stop it. **This demo has not been run anywhere**, not even in simulation from the repository.
 

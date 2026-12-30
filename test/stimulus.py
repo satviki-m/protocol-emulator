@@ -318,10 +318,11 @@ def traffic(kind, rng):
             if kind == "turncoat" and clock == 100:         # a good UART, and then something else on the same wire
                 kind = "junk"
             if kind == "uart30":
-                # 30 good frames, then a pulse off the bit grid, over and over: one frame short of what opens the gate
+                # 30 good frames, silence, and a pulse off the bit grid, over and over. The last frame would only count when
+                # another one starts, but the end of the pulse's own counts: in the silence the count is 30, one short
                 sent += 1
                 if sent % 31 == 0:
-                    for n, level in ((20 * bit, 1), (bit * 3 // 2, 0), (20 * bit, 1)):
+                    for n, level in ((40 * bit, 1), (bit * 3 // 2, 0), (20 * bit, 1)):
                         for _ in range(n):
                             yield level, next(other)
             if kind in ("uart", "uart7", "uart1m", "uart30", "uartpar", "turncoat"):
@@ -395,6 +396,10 @@ def detector_session(s, kind, cycles):
                 s.write(0x05, 0)
                 s.write(0x0E, pad)
                 s.control(1 | 8)                            # open drain
+        if kind == "uart30":                                # nothing else: is the gate still shut?
+            s.read(0x28)
+            s.idle(200)
+            continue
         action = rng.random()
         if action < 0.25:
             s.read(rng.randrange(0x28, 0x30))

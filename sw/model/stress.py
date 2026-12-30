@@ -342,8 +342,11 @@ def attempt(runs):
     detector = autodetect.Detector(CLOCK, levels=(runs[0][0], runs[0][1]))
     used = 0
     for a, b, n in runs:
-        detector.segment(a, b, n)
-        used += n
+        # the chip decides within a long silence and listens again in the rest of it: do not take that as one piece
+        for part in (min(n, autodetect.SAT + 1), max(n - autodetect.SAT - 1, 0)):
+            if part and not detector.done:
+                detector.segment(a, b, part)
+                used += part
         if detector.done:
             break
     if not detector.done:                   # the traffic ran out first: the chip is still listening

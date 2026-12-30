@@ -22,7 +22,8 @@ MUTANTS = [
     ("pin_matrix.v", "(k % 3 != 2)", "1'b1", "cs_n can be open drain"),
     ("host_regs.v", "irq_at[i] <= 4'd1;", "irq_at[i] <= 4'd2;", "IRQ reset level"),
     ("host_regs.v", "&& !ctrl[e][0];", ";", "table writable while the engine runs"),
-    ("tick_gen.v", "(count + 16'd1 >= period)", "(count >= period)", "tick one clock late"),
+    ("tick_gen.v", "count + 16'd1 >= period", "count >= period", "tick one clock late"),
+    ("tick_gen.v", "longer <= half && !longer", "longer <= half", "a period of x.5 clocks counts as x + 1"),
     ("host_spi_slave.v", "if (bit_count == 4'd15 && is_write) begin", "if (bit_count == 4'd15) begin",
      "a read access also writes"),
     ("stuff_tracker.v", "assign stuff_due = due;", "assign stuff_due = (run > limit);", "stuff bit a bit late"),
@@ -38,6 +39,7 @@ MUTANTS = [
     ("sram_fifo.v", "{3'd0, arriving} < 4'd8;", "4'd0 < 4'd8;", "a byte arrives with no room for it"),
     ("sram_fifo.v", "mark <= rd;", "mark <= rd_next;", "`rewind` misses the first byte of the message"),
     ("queue_sram.v", "16'hFF00 : 16'h00FF", "16'hFFFF : 16'h00FF", "a byte overwrites its neighbour in the SRAM"),
+    ("detect_measure.v", "= off_grid_w || (start_w", "= (start_w", "an edge off the bit grid is not held against the signal"),
     ("detect_measure.v", "&& count == 5'd31;", "&& count >= 5'd30;", "the gate trusts one frame too few"),
 ]
 
