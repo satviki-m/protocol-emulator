@@ -11,7 +11,7 @@ from cocotb.triggers import ClockCycles, RisingEdge, ValueChange
 from test import (CTRL, CTRL_ENABLE, CTRL_OPEN_DRAIN, PER_LO, PIN_LINE, SEL, TX, Host)
 
 AUTO, AUTO_ENTRY = 0x28, 0x29
-ON, LOADED, KNOWN, ALLOWED = 1, 2, 4, 16
+ON, LOADED, KNOWN, ALLOWED, MATCHED = 1, 2, 4, 16, 32
 GATES = os.getenv("GATES") == "yes"            # over a million clocks a test: too slow on the gate netlist
 TX_ENABLE, START = 0x20, 0x80                 # ui_in[5] = P2, ui_in[7] = P4
 P5_BIT = 520                                  # clocks per bit of the report UART (115200 baud at 60 MHz)
@@ -128,7 +128,7 @@ async def test_detects_uart_and_gates_the_reply(dut):
     """921600 baud UART: recognised, passed on to P5, and P12 is pulled only with the enable pin and 31 good frames."""
     host, wires = await power_up(dut)
     await learn(dut, wires, WORDS, bit=65)
-    assert await host.read(AUTO) == ON | LOADED | KNOWN
+    assert await host.read(AUTO) == ON | LOADED | MATCHED      # a signature matched, but nothing has proved it yet
     assert await host.read(AUTO_ENTRY) == 8                     # the UART signature
 
     got = []
@@ -142,6 +142,7 @@ async def test_detects_uart_and_gates_the_reply(dut):
 
     for word in WORDS[:40]:                                     # enough good frames in a row to be sure
         await wires.frame(word, bit=65)
+    assert await host.read(AUTO) == ON | LOADED | MATCHED | KNOWN
     await load_reply_transmitter(host)
     await host.write(TX, 0xA5)                                  # enable pin still low: the gate stays shut
     await ClockCycles(dut.clk, 3000)

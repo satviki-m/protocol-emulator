@@ -16,7 +16,7 @@ import time
 ID, STATUS, SEL, CTRL, PER_LO, PER_HI, TBL_STATE, TBL_B0, TBL_COMMIT = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0D
 PIN_LINE, PIN_SCK, PIN_CS, PIN_IN, TX, RX, FIFO_STATUS, FIFO_CLEAR, TBL_B6, PIN_IN2 = 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17
 CRC_WIDTH, CRC_POLY, CRC_INIT, CRC_RESIDUE, CRC_INVERT, STUFF, IRQ_LEVEL = 0x18, 0x19, 0x1B, 0x1D, 0x1F, 0x20, 0x21
-PULSE_LONG, PULSE_TIMEOUT, MODE = 0x22, 0x23, 0x24      # the pulse timer; MODE bit 0 is pulse_rx
+PULSE_LONG, PULSE_TIMEOUT, MODE = 0x22, 0x23, 0x24      # the pulse timer; MODE bit 0 is pulse_rx, bit 1 half a clock more per tick
 MATCH, MASK = 0x25, 0x26                               # condition rx_match: received byte == MATCH in the MASK bits
 PIN_SELECT = 0x27                                      # the engine rests while this pin is high
 # the protocol detector's report (docs/autodetect.md, section 5)
@@ -33,7 +33,7 @@ CTRL_FLAGS = (("stuffing", 2), ("nrzi", 4), ("open_drain", 8), ("resync", 16))
 TX_EMPTY, TX_FULL, RX_EMPTY, RX_FULL, RX_OVERFLOW = 1, 2, 4, 8, 16
 
 # AUTO bits
-AUTO_ON, AUTO_LOADED, AUTO_KNOWN, AUTO_LOST, AUTO_TX_ALLOWED = 1, 2, 4, 8, 16
+AUTO_ON, AUTO_LOADED, AUTO_KNOWN, AUTO_LOST, AUTO_TX_ALLOWED, AUTO_MATCHED, AUTO_ODD = 1, 2, 4, 8, 16, 32, 64
 # the stored signatures in the chip's order, and the feature bits from bit 0 (sw/model/autodetect.py)
 SIGNATURE_NAMES = ("NEC infrared", "1-Wire", "I2C", "SPI mode 0", "SPI mode 1", "SPI mode 2", "SPI mode 3", "CAN", "UART")
 FEATURE_NAMES = ("clocked", "data idles high", "clock idles high", "data changes while clock high",
@@ -79,12 +79,15 @@ def describe(report):
     confidence, protocol = report["confidence"], report["protocol"]
     if confidence is None:
         return "Nothing identified."
-    lines = [{"known": "KNOWN protocol (a stored signature matched): ",
+    lines = [{"known": "KNOWN protocol (a stored signature matched, and the latest frames were all right): ",
+              "matched": "PROBABLY (a stored signature matched, but not enough good frames in a row yet): ",
               "inferred": "GUESS (no signature matched, set up from the timing alone): ",
               "named": "RECOGNIZED but this chip cannot receive it: "}[confidence] + str(protocol)]
     if report["bit_rate"]:
         lines.append("about %d bit/s%s" % (report["bit_rate"],
                                            ", %d bits per frame" % report["frame_bits"] if report["frame_bits"] else ""))
+    if report["parity"]:
+        lines.append(report["parity"] + " parity")
     if report["loaded"]:
         lines.append("Received bytes come out of P5 (115200 8N1).")
     if report["lost_bytes"]:
@@ -146,7 +149,9 @@ class Chip:
     def detection(self, clock_hz=60000000):
         """What the detector says now, as a dict. `confidence` is the flag to look at:
 
-            "known"     a stored signature matched, and a receiver is running
+            "known"     a stored signature matched, and by the rules of that protocol the latest frames were all right
+            "matched"   a stored signature matched and its receiver is running, but there were not enough good frames in a
+                        row yet, or the latest one was wrong
             "inferred"  no signature matched: a generic receiver was set up from the timing. Treat it as a guess
             "named"     a signature matched, but the chip cannot receive it (it keeps listening)
             None        nothing identified yet
@@ -162,24 +167,28 @@ class Chip:
             raise OSError("the detector's report does not hold still")
         flags, entry, features_lo, features_hi, unit_0, unit_1, unit_2, frame = values
         features = features_lo | features_hi << 8
-        loaded, known = bool(flags & AUTO_LOADED), bool(flags & AUTO_KNOWN)
-        confidence = ("known" if known else "inferred") if loaded else ("named" if known else None)
+        loaded, matched = bool(flags & AUTO_LOADED), bool(flags & AUTO_MATCHED)
+        confidence = ("known" if flags & AUTO_KNOWN else "matched" if matched else "inferred") if loaded else \
+            "named" if matched else None
         protocol = None
-        if known and entry < len(SIGNATURE_NAMES):
+        if matched and entry < len(SIGNATURE_NAMES):
             protocol = SIGNATURE_NAMES[entry]
         elif loaded:
             protocol = "clocked" if features & 1 else "asynchronous"
         report = {"on": bool(flags & AUTO_ON), "loaded": loaded, "confidence": confidence, "protocol": protocol,
                   "lost_bytes": bool(flags & AUTO_LOST), "transmit_allowed": bool(flags & AUTO_TX_ALLOWED),
                   "features": [name for bit, name in enumerate(FEATURE_NAMES) if features >> bit & 1],
-                  "bit_clocks": None, "bit_rate": None, "frame_bits": None}
+                  "bit_clocks": None, "bit_rate": None, "frame_bits": None, "parity": None}
         unit = unit_0 | unit_1 << 8 | (unit_2 & 15) << 16
         if confidence and not features & 1 and 0 < unit < 0xFFFFF:      # a bit time only means something with no clock
             report.update(bit_clocks=unit, bit_rate=int(clock_hz / unit + 0.5), frame_bits=frame or None)
+            if matched and frame == 11:
+                report["parity"] = "odd" if flags & AUTO_ODD else "even"
         return report
 
     def detect(self, timeout_ms=30000, clock_hz=60000000):
-        """Start detecting and wait until a receiver is running. Returns detection(); on a timeout it says why not.
+        """Start detecting and wait until the protocol is known, or a receiver runs for one that no signature matches.
+        Returns detection(); on a timeout it says what there is.
 
         The detector stays on: received bytes come out of P5 as a UART, 115200 8N1. Call stop_detection() when done.
         """
@@ -187,7 +196,7 @@ class Chip:
         start = _ticks_ms()
         while True:
             report = self.detection(clock_hz)
-            if report["loaded"] or _ticks_diff(_ticks_ms(), start) >= timeout_ms:
+            if report["confidence"] in ("known", "inferred") or _ticks_diff(_ticks_ms(), start) >= timeout_ms:
                 return report
 
     def engine(self, number):
@@ -250,11 +259,15 @@ class Engine:
         write = self.chip.write
         for addr, name in ((PIN_LINE, "pin_line"), (PIN_SCK, "pin_sck"), (PIN_CS, "pin_cs"),
                            (PIN_IN, "pin_in"), (PIN_IN2, "pin_in2"), (PIN_SELECT, "pin_select"), (IRQ_LEVEL, "irq_level"),
-                           (PULSE_LONG, "pulse_long"), (PULSE_TIMEOUT, "pulse_timeout"), (MODE, "pulse_rx"),
+                           (PULSE_LONG, "pulse_long"), (PULSE_TIMEOUT, "pulse_timeout"),
                            (MATCH, "match"), (MASK, "mask"),
                            (CRC_WIDTH, "crc_width"), (CRC_INVERT, "crc_invert")):
             write(addr, s[name])
-        for addr, name in ((PER_LO, "period"), (CRC_POLY, "crc_poly"),
+        period = int(s["period"])                      # 7.5: ticks of 7 and 8 clocks in turn
+        write(MODE, s["pulse_rx"] | (s["period"] != period) << 1)
+        write(PER_LO, period & 0xFF)
+        write(PER_LO + 1, period >> 8)
+        for addr, name in ((CRC_POLY, "crc_poly"),
                            (CRC_INIT, "crc_init"), (CRC_RESIDUE, "crc_residue")):
             write(addr, s[name] & 0xFF)
             write(addr + 1, s[name] >> 8)

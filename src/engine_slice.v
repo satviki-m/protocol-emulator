@@ -38,6 +38,7 @@ module engine_slice #(
     output wire            bit_sent,   // a send_* op runs this cycle (observation point for the checks)
     output wire            rx_push,    // engine hands rx_data to the host this cycle
     output wire [7:0]      rx_data,
+    output wire            rx_status,  // with rx_push: rx_data is {stuff error, CRC ok}, not data
     output reg             line,
     output reg             sck,
     output reg             cs_n,
@@ -181,6 +182,7 @@ module engine_slice #(
     if (!rst_n || rx_start_now) stuff_error_seen <= 1'b0;
     else if (recv_now && rx_err) stuff_error_seen <= 1'b1;
   assign rx_state_o = {stuff_error_seen, rx_pipe_state};
+  assign rx_status = (nw_blk == 4'd15);
   assign rx_data = (nw_blk == 4'd15) ? {6'd0, stuff_error_seen, rx_crc_ok} :
                    (nw_blk == 4'd7)  ? width :                                  // push_time
                    (nw_blk == 4'd6)  ? {4'd0, c0} : rx;            // push_status / push_c0 / push

@@ -60,6 +60,7 @@ module host_regs #(
     output wire [N*8-1:0]   pulse_long,
     output wire [N*8-1:0]   pulse_timeout,
     output wire [N-1:0]     pulse_rx,
+    output wire [N-1:0]     half,                     // ticks of half a clock more
     output wire [N*16-1:0]  match_cfg,      // per engine: {mask[7:0], match[7:0]}
     output wire [N*54-1:0]  crc_cfg,        // per engine: {invert, residue[15:0], init[15:0], poly[15:0], width[4:0]}
     output wire [N*3*5-1:0] out_pin,
@@ -79,7 +80,7 @@ module host_regs #(
     input  wire [N*8-1:0]   rx_head,       // each engine's oldest received byte
     input  wire [N*5-1:0]   fifo_flags,    // per engine: {rx_overflow, rx_full, rx_empty, tx_full, tx_empty}
     // protocol detector: {frame length[48:45], unit[44:25], features[24:9], entry[8:5], allowed, lost, known, loaded, on}
-    input  wire [48:0]      auto_report
+    input  wire [50:0]      auto_report
 );
   localparam [6:0] A_ID = 7'h00, A_STATUS = 7'h01, A_SEL = 7'h02, A_CTRL = 7'h03, A_PER_LO = 7'h04, A_PER_HI = 7'h05,
                    A_TBL_STATE = 7'h06, A_TBL_B0 = 7'h07, A_TBL_COMMIT = 7'h0D,
@@ -102,7 +103,7 @@ module host_regs #(
   reg [53:0] crc       [0:N-1];             // CRC settings, see crc_cfg
   reg [7:0]  long_at   [0:N-1];
   reg [7:0]  idle_at   [0:N-1];
-  reg        mode      [0:N-1];
+  reg  [1:0]  mode      [0:N-1];                      // {half, pulse_rx}
   reg [7:0]  match_v   [0:N-1];
   reg [7:0]  mask_v    [0:N-1];
   reg [7:0]  sel;
@@ -123,7 +124,7 @@ module host_regs #(
       for (i = 0; i < N; i = i + 1) begin
         ctrl[i] <= 5'd0;  per[i] <= 16'd1;
         irq_at[i] <= 4'd1;                                // interrupt as soon as one byte waits
-        long_at[i] <= 8'hFF;  idle_at[i] <= 8'hFF;  mode[i] <= 1'b0;
+        long_at[i] <= 8'hFF;  idle_at[i] <= 8'hFF;  mode[i] <= 2'b00;
         match_v[i] <= 8'h00;  mask_v[i] <= 8'hFF;          // rx_match: rx == 0x00
         stuff[i] <= (i % 2 == 0) ? 5'h05 : 5'h16;     // CAN: limit 5, either value; USB: limit 6, ones only
         // CRC at reset: even engines CAN-15, odd engines USB-5 (so the shipped programs work without any setup)
@@ -158,7 +159,7 @@ module host_regs #(
         A_STUFF:         stuff[s]       <= wdata[4:0];
         A_PULSE_LONG:    long_at[s]     <= wdata;
         A_PULSE_TIMEOUT: idle_at[s]     <= wdata;
-        A_MODE:          mode[s]        <= wdata[0];
+        A_MODE:          mode[s]        <= wdata[1:0];
         A_MATCH:         match_v[s]     <= wdata;
         A_MASK:          mask_v[s]      <= wdata;
         A_CRC_WIDTH:     crc[s][4:0]    <= wdata[4:0];
@@ -189,7 +190,7 @@ module host_regs #(
       assign stuff_cfg[e*5 +: 5] = stuff[e];
       assign pulse_long[e*8 +: 8] = long_at[e];
       assign pulse_timeout[e*8 +: 8] = idle_at[e];
-      assign pulse_rx[e] = mode[e];
+      assign {half[e], pulse_rx[e]} = mode[e];
       assign match_cfg[e*16 +: 16] = {mask_v[e], match_v[e]};
       assign irq_level[e*4 +: 4] = irq_at[e];
       assign out_pin[(e*3+0)*5 +: 5] = pin_line[e];
@@ -240,7 +241,7 @@ module host_regs #(
       A_STUFF:         rdata = {3'd0, sel_ok ? stuff[s] : 5'd0};
       A_PULSE_LONG:    rdata = sel_ok ? long_at[s] : 8'd0;
       A_PULSE_TIMEOUT: rdata = sel_ok ? idle_at[s] : 8'd0;
-      A_MODE:          rdata = {7'd0, sel_ok ? mode[s] : 1'b0};
+      A_MODE:          rdata = {6'd0, sel_ok ? mode[s] : 2'b00};
       A_MATCH:         rdata = sel_ok ? match_v[s] : 8'd0;
       A_MASK:          rdata = sel_ok ? mask_v[s] : 8'd0;
       A_CRC_WIDTH:     rdata = {3'd0, sel_crc[4:0]};
@@ -251,7 +252,7 @@ module host_regs #(
       A_CRC_RESIDUE:   rdata = sel_crc[44:37];
       A_CRC_RESIDUE + 1: rdata = sel_crc[52:45];
       A_CRC_INVERT:    rdata = {7'd0, sel_crc[53]};
-      A_AUTO:             rdata = {3'd0, auto_report[4:0]};
+      A_AUTO:             rdata = {1'b0, auto_report[50:49], auto_report[4:0]};
       A_AUTO_ENTRY:       rdata = {4'd0, auto_report[8:5]};
       A_AUTO_FEAT:        rdata = auto_report[16:9];
       A_AUTO_FEAT + 7'd1: rdata = auto_report[24:17];

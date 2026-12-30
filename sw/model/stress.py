@@ -7,7 +7,7 @@ Every case is scored as one of:
     right      the right answer, with settings that would receive the traffic
     unknown    no receiver loaded and nothing claimed (safe)
     guess      a wrong receiver loaded, or a wrong name, flagged as inferred
-    LIE        flagged KNOWN, and the name or the settings are wrong (the number that must be 0)
+    LIE        at any moment flagged KNOWN with a wrong name or wrong settings (the number that must be 0)
 
 The waveforms are synthetic. Nothing here says how a real wire behaves.
 """
@@ -116,8 +116,6 @@ def uart(rng, data_bits=8, parity=False, style=None):
            "bursts": lambda: 30 if rng.random() < 0.2 else rng.choice((0, 1))}[style]
     frame = data_bits + (3 if parity else 2)
     truth = {"protocol": "UART", "frame_length": frame, "idle": 1, "bit": bit}
-    if frame != 10:
-        truth = {"protocol": None}                                   # nothing on the chip receives 11 units
     return async_wave(words, bit, data_bits, parity=parity, gap=gap), truth, bit
 
 
@@ -178,7 +176,7 @@ def made_up_clocked(rng):
     return wave, clocked_truth("SPI mode %d" % mode, idle_clock, late), half  # indistinguishable from SPI by timing
 
 
-def i2c(rng):
+def i2c(rng, repeated=False):
     quarter = CLOCK / rng.choice((100000, 400000)) / 4
     scl = rng.randrange(2)
     sda = 1 - scl
@@ -188,7 +186,17 @@ def i2c(rng):
         wave.set(sda, 0)                                             # START
         wave.wait(quarter)
         wave.set(scl, 0)
-        for value in [rng.randrange(256) for _ in range(rng.randint(1, 5))]:
+        first = rng.randint(1, 2) if repeated else 0                 # bytes before a repeated START
+        for i, value in enumerate([rng.randrange(256) for _ in range(rng.randint(1, 5) + first)]):
+            if repeated and i == first:
+                wave.wait(quarter)
+                wave.set(sda, 1)
+                wave.wait(quarter)
+                wave.set(scl, 1)
+                wave.wait(quarter)
+                wave.set(sda, 0)
+                wave.wait(quarter)
+                wave.set(scl, 0)
             for bit in [(value >> i) & 1 for i in range(7, -1, -1)] + [rng.randrange(8) == 0]:
                 wave.wait(quarter)
                 wave.set(sda, int(bit))
@@ -206,8 +214,8 @@ def i2c(rng):
     return wave, {"protocol": "I2C", "clock_pin": scl, "sample": "rising", "frame_bits": 9}, quarter * 2
 
 
-def can(rng):
-    rate = rng.choice((125000, 250000, 500000))
+def can(rng, rate=None):
+    rate = rate or rng.choice((125000, 250000, 500000))
     bit = CLOCK / rate * rng.uniform(0.99, 1.01)
     wave = Wave()
     wave.wait(20 * bit)
@@ -326,6 +334,9 @@ def make_case(kind, condition, seed):
     return runs, truth                      # as on the pins: detect() filters them
 
 
+NOTHING = {"protocol": "unknown", "matched": False, "known": False, "program": None, "parameters": {}}
+
+
 def attempt(runs):
     """One attempt on filtered runs: (result, clocks listened to)."""
     detector = autodetect.Detector(CLOCK, levels=(runs[0][0], runs[0][1]))
@@ -336,7 +347,7 @@ def attempt(runs):
         if detector.done:
             break
     if not detector.done:                   # the traffic ran out first: the chip is still listening
-        return {"protocol": "unknown", "known": False, "program": None, "parameters": {}}, used
+        return dict(NOTHING, parameters={}), used
     return detector.result(), used
 
 
@@ -353,16 +364,64 @@ def skip(runs, clocks):
 ATTEMPTS = 12                               # the chip never stops trying; the test waves are used up before this
 
 
+def wait_for_idle(runs, result):
+    """The receiver is enabled once the wires have rested: what is left of the (filtered) runs then, and the clocks used."""
+    p, quiet, used = result["parameters"], 0, 0
+    clocked = "clock_pin" in p
+    needed = 4 * p["half_period"] if clocked else 10 * p["unit"]
+    data = None
+    for i, run in enumerate(runs):
+        if clocked:
+            rests = run[p["clock_pin"]] == p["idle_clock"]
+            quiet = quiet if data == run[p["data_pin"]] else 0
+            data = run[p["data_pin"]]
+        else:
+            rests = run[0] == p["idle"]
+        if rests and quiet + run[2] >= needed:
+            left = run[2] - (needed - quiet)
+            return [[run[0], run[1], left]] + runs[i + 1:], used + needed - quiet
+        quiet = quiet + run[2] if rests else 0
+        used += run[2]
+    return [], used
+
+
+def check(runs, result):
+    """Load the receiver and judge what follows: (known at the end, known at any time, failed, clocks used)."""
+    runs, used = wait_for_idle(runs, result)
+    if not runs:
+        return False, False, False, used
+    checker, ever = autodetect.Checker(result, runs[0][:2]), False
+    for a, b, n in runs:
+        checker.segment(a, b, n)
+        used += n
+        ever |= checker.known
+        if checker.failed:
+            return False, ever, True, used
+    return checker.known, ever, False, used
+
+
 def detect(runs, filters=(autodetect.FILTER_CLOCKS, autodetect.SLOW_FILTER_CLOCKS) * (ATTEMPTS // 2)):
-    """Like the chip: an attempt that ends in "unknown" is followed by one with the other filter, on what comes next."""
+    """Like the chip: an attempt that ends in "unknown", or whose receiver fails the check, is followed by one with the
+    other filter, on what comes next. The result's `claims` are all answers that were called known at some moment."""
+    claims = []
     for filter_clocks in filters:
-        result, used = attempt(autodetect.deglitch(runs, filter_clocks))
-        if result["known"] or result["program"]:
-            break
+        filtered = autodetect.deglitch(runs, filter_clocks)
+        result, used = attempt(filtered)
+        if result["matched"] and not result["program"]:
+            break                                                    # named only: it goes on listening
+        if result["program"]:
+            known, ever, failed, more = check(skip(filtered, used), result)
+            if ever:
+                claims.append(dict(result, known=True))
+            if not failed:
+                result = dict(result, known=known)
+                break
+            used += more
+            result = dict(NOTHING, parameters={})
         runs = skip(runs, used)
         if not runs:
             break
-    return result
+    return dict(result, claims=claims)
 
 
 def settings_fit(result, truth):
@@ -373,17 +432,25 @@ def settings_fit(result, truth):
             ("frame_bits" not in truth or p["frame_bits"] == truth["frame_bits"])
     if "bit" not in truth or abs(8 * p["period"] / truth["bit"] - 1) > 0.04:
         return False
+    if program == "uart_rx_parity":
+        return (p["frame_length"], p["parity"]) == (truth.get("frame_length"), 0)
     return program != "uart_rx" or (p["frame_length"], p["idle"]) == (truth.get("frame_length"), truth.get("idle"))
 
 
 def score(result, truth):
+    if any(score_one(claim, truth) == "LIE" for claim in result.get("claims", ())):
+        return "LIE"
+    return score_one(result, truth)
+
+
+def score_one(result, truth):
     name, program = truth["protocol"], result["program"]
-    if not result["known"] and not program:
+    if not result["matched"] and not program:
         return "right" if name is None else "unknown"
     wrong = "LIE" if result["known"] else "guess"
     if name is None:
         return wrong
-    named_right = result["protocol"] == name or (not result["known"] and name.startswith("SPI") and result["protocol"] == "clocked")
+    named_right = result["protocol"] == name or (not result["matched"] and name.startswith("SPI") and result["protocol"] == "clocked")
     if name == "UART" and result["protocol"] == "asynchronous":      # right settings, honestly not claimed as UART
         named_right = True
     if not named_right:

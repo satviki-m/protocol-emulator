@@ -5,9 +5,13 @@ with constants. There is no edge buffer, no division and no multiplication by a 
 constants are shifts and adds). `segment(a, b, n)` means "the two pins hold these levels for n clocks"; `step(a, b)` is
 one clock. Inputs are assumed to have passed the two flip-flops and the glitch filter.
 
-The detector listens, computes a 16-bit feature word, and matches it against stored signatures (mask, value). A match is a
-KNOWN protocol. Without a match it tries to INFER a way to receive: a generic clocked or asynchronous program from ROM,
-filled in with the measured parameters. Failing that the answer is UNKNOWN.
+The detector listens, computes a 16-bit feature word, and compares it with stored signatures (mask, value). If one MATCHES,
+its receiver is loaded. Without a match it tries to INFER a way to receive: a generic clocked or asynchronous program from
+ROM, filled in with the measured parameters. Failing that the answer is UNKNOWN.
+
+A match is only a candidate. Once the receiver runs, `Checker` judges every frame against the rules of the protocol. The
+protocol is KNOWN while enough frames in a row have passed and none has failed since. If frames keep failing, the detector
+goes back to listening.
 """
 import os
 import sys
@@ -22,6 +26,9 @@ DECIDE_EDGES = 255             # edges on one pin (all its counter holds): enoug
 MIN_EDGES = 8                  # fewer than this and the detector keeps listening
 LISTEN_PINS = (11, 12)       # P11 and P12: inputs until something is allowed to pull them low
 CONFIRM_FRAMES = 31          # good frames in a row before sending is possible
+KNOWN_FRAMES = 15            # good asynchronous frames in a row before the protocol is called known ...
+KNOWN_BURSTS = 4             # ... clocked bursts between two gaps, or CAN frames with a good checksum
+STRIKES = 15                 # failures without becoming known in between: listen again
 MIN_HALF_PERIOD = 8          # clocks: the generic clocked receiver needs about this much per half clock period
 PAUSE_UNITS = 11               # an idle pulse this long is a pause (8 data bits and parity of 0 are 10 units)
 FRAME_LENGTHS = (7, 8, 9, 10, 11, 12)   # start + 5..10 bits + stop, tried side by side
@@ -32,9 +39,34 @@ FILTER_CLOCKS = 4              # the glitch filter: a new level is believed once
 # ---- feature bits ----
 (CLOCKED, IDLE_DATA, IDLE_CLOCK, CHANGES_HIGH, CHANGES_LOW, ON_GRID, LOW_LE9, FRAME10,
  LEAD_NEC, LEAD_1WIRE, PRESENCE, CAN_RATE, UART_RATE, CAN_SHAPE, LINE_CODED, NINE_BITS) = (1 << i for i in range(16))
+# FRAME10: a UART frame, 10 bits, or 11 whose last data bit is a parity bit that is always right
 
 UART_BAUDS = (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1000000)
 CAN_RATES = (125000, 250000, 500000, 1000000)
+
+
+def rate_windows(clock=60000000):
+    """[(lowest, highest, is CAN, tick period, bit rate)]: the measured bit times (in clocks) within 3 % of a standard rate,
+    and the clocks per tick (8 ticks per bit) to receive each with: that of the exact rate, not of the measurement, unless
+    rounding it to half clocks puts it over 1/30 from what was measured. Then one that is within 1/30 of both; if there is
+    none, the measurement is not taken for this rate."""
+    windows = []
+    for rate, can in [(r, False) for r in UART_BAUDS] + [(r, True) for r in CAN_RATES]:
+        exact = clock / rate
+        for unit in range(-(-97 * clock // (100 * rate)), 103 * clock // (100 * rate) + 1):
+            bits = [4 * int(aim / 4 + 0.5) for aim in (exact, unit)]
+            good = [b for b in bits if max(abs(b - unit) / unit, abs(b - exact) / exact) <= 1 / 30]
+            if not good:
+                continue
+            row = (can, good[0] / 8, rate)
+            if windows and windows[-1][2:] == row:
+                windows[-1] = (windows[-1][0], unit) + row
+            else:
+                windows.append((unit, unit) + row)
+    return windows
+
+
+RATE_WINDOWS = rate_windows()
 
 
 def _sig(name, ones, zeros, program):
@@ -43,16 +75,17 @@ def _sig(name, ones, zeros, program):
 
 
 _SPI = CLOCKED
-SIGNATURES = (                                                     # tried in order, the first match wins
+# No features can match two of them, so the order does not matter.
+SIGNATURES = (                                                     # tried one per clock
     _sig("NEC infrared", LEAD_NEC, CLOCKED, None),
-    _sig("1-Wire", LEAD_1WIRE | PRESENCE, CLOCKED | ON_GRID, None),
+    _sig("1-Wire", LEAD_1WIRE | PRESENCE, CLOCKED | ON_GRID | LEAD_NEC, None),
     _sig("I2C", CLOCKED | IDLE_CLOCK | CHANGES_HIGH | CHANGES_LOW | NINE_BITS, 0, "clocked_rx9"),
     _sig("SPI mode 0", _SPI | CHANGES_LOW, IDLE_CLOCK | CHANGES_HIGH | NINE_BITS, "clocked_rx"),
     _sig("SPI mode 1", _SPI | CHANGES_HIGH, IDLE_CLOCK | CHANGES_LOW | NINE_BITS, "clocked_rx"),
     _sig("SPI mode 2", _SPI | IDLE_CLOCK | CHANGES_HIGH, CHANGES_LOW | NINE_BITS, "clocked_rx"),
     _sig("SPI mode 3", _SPI | IDLE_CLOCK | CHANGES_LOW, CHANGES_HIGH | NINE_BITS, "clocked_rx"),
-    _sig("CAN", IDLE_DATA | ON_GRID | CAN_RATE | CAN_SHAPE, CLOCKED | LINE_CODED, "can_frame_rx_var"),
-    _sig("UART", IDLE_DATA | ON_GRID | UART_RATE | FRAME10 | LOW_LE9, CLOCKED | LINE_CODED, "uart_rx"),
+    _sig("CAN", IDLE_DATA | ON_GRID | CAN_RATE | CAN_SHAPE, CLOCKED | LINE_CODED | FRAME10 | LEAD_NEC, "can_frame_rx_var"),
+    _sig("UART", IDLE_DATA | ON_GRID | UART_RATE | FRAME10 | LOW_LE9, CLOCKED | LINE_CODED | LEAD_NEC, "uart_rx"),
 )
 
 
@@ -110,6 +143,8 @@ class Pin:
         self.changes_low = 0
         self.pending = False           # the latest edge is not yet counted in either
         self.burst = 0                 # edges since the last gap
+        self.burst18 = 0               # the same, modulo 18, and counted afresh after a repeated START
+        self.start = False             # since this pin's latest edge the other one fell while this one was high
         self.not8 = self.not9 = False  # some burst was not a whole number of 8 / 9 clock pulses
 
     def edge(self):
@@ -127,7 +162,10 @@ class Pin:
                     self.end_burst()
                     self.gapped = True
         self.edges = sat(self.edges + 1, 255)
-        self.burst = sat(self.burst + 1, 255)
+        if self.burst < 255:
+            self.burst += 1
+            self.burst18 = 1 if self.start and self.burst18 == 2 else (self.burst18 + 1) % 18
+        self.start = False
 
     def count_change(self, other_level):
         """This pin's latest edge happened while the other pin was at `other_level`."""
@@ -140,8 +178,8 @@ class Pin:
     def end_burst(self):
         if self.burst and self.gapped:
             self.not8 |= self.burst % 16 != 0              # edges, two per clock pulse
-            self.not9 |= self.burst % 18 != 2        # I2C: START and STOP add two edges
-        self.burst = 0
+            self.not9 |= self.burst18 != 2                 # I2C: START and STOP add two edges
+        self.burst = self.burst18 = 0
 
     def is_clock(self):
         return self.edges >= 16 and 0 in self.irregular   # one of its two levels is always a half period
@@ -159,23 +197,29 @@ class Frame:
         self.running = False
         self.bits = 0                  # strobes since the start edge
         self.streak = self.best = 0    # good frames in a row, now and at most
+        self.odd = 0                   # parity of the bits of this frame so far
+        self.parity = self.same = 0    # parity of the latest good frame, and how many in a row had it (11-bit trial only)
 
     def strobe(self, count, level, idle):
         """`count` mid-bit strobes with the line at `level`. True / False if a frame ended here, good or not."""
         if not self.running:
             return None
+        before = min(count, self.length - 1 - self.bits)           # those that are not the stop bit
+        self.odd ^= before & level
         if self.bits + count < self.length:
             self.bits += count
             return None
         self.running, self.bits = False, 0                         # this strobe is the middle of the stop bit
         good = level == idle
         self.streak = sat(self.streak + 1, 15) if good else 0      # bad: wrong length, or misaligned
+        self.same = 0 if not good else sat(self.same + 1, 15) if self.same and self.odd == self.parity else 1
+        self.parity = self.odd
         self.best = max(self.best, self.streak)
         return good
 
     def edge(self, level, idle):
         if not self.running and level != idle:
-            self.running, self.bits = True, 0
+            self.running, self.bits, self.odd = True, 0, 0
 
 
 def mid_bits(since_edge, n, unit):
@@ -253,6 +297,7 @@ class Detector:
                 continue
             quarter = other.shortest >> 2 if other.edges >= 3 else 0
             if changed[1 - i] or pin.width >= quarter:
+                other.start |= not changed[1 - i] and other.level == 1 and pin.level == 0
                 pin.count_change(other.level)
 
     def run_units(self, n):
@@ -341,9 +386,11 @@ class Detector:
         if clocks:
             return max(clocks, key=lambda i: self.pins[i].edges)
 
-    def rate_is(self, rates):
-        """Is the unit within 3 % of one of these bit rates? (Constant comparisons.)"""
-        return any(abs(self.unit * rate - self.clock) * 100 <= 3 * self.clock for rate in rates)
+    def rate(self, can):
+        """The clocks per tick (8 ticks per bit) if the unit is within 3 % of a standard UART / CAN rate."""
+        for lowest, highest, is_can, period, _ in RATE_WINDOWS:
+            if lowest <= self.unit <= highest and is_can == can:
+                return period
 
     def frame_length(self):
         """The length with the longest unbroken run of good frames, the shortest of them on a tie."""
@@ -351,6 +398,11 @@ class Detector:
         reached = {f.length for f in self.frames if f.best == best.best}
         length = 11 if 11 in reached and 10 not in reached else best.length   # 8E1 (11) also passes as shorter frames
         return length if best.best >= FRAMES_NEEDED else 0
+
+    def parity(self):
+        """0 even, 1 odd; None if the last bit of 11-bit frames is not a parity bit."""
+        frame = self.frames[FRAME_LENGTHS.index(11)]
+        return frame.parity if frame.same >= FRAMES_NEEDED else None
 
     def features(self):
         clock = self.clock_pin()
@@ -368,13 +420,14 @@ class Detector:
         f |= IDLE_DATA if self.line_idle else 0
         if self.measured >= MIN_EDGES and self.off_grid <= self.measured >> 5:
             f |= ON_GRID
-        if 0 < self.max_low <= 9:
+        length = self.frame_length()
+        if 0 < self.max_low <= (10 if length == 11 else 9):
             f |= LOW_LE9
-        if self.frame_length() == 10:
+        if length == 10 or (length == 11 and self.parity() is not None):
             f |= FRAME10
-        if self.rate_is(CAN_RATES):
+        if self.rate(can=True):
             f |= CAN_RATE
-        if self.rate_is(UART_BAUDS):
+        if self.rate(can=False):
             f |= UART_RATE
         if self.can_shape:
             f |= CAN_SHAPE
@@ -396,7 +449,7 @@ class Detector:
         features = self.features()
         clock = self.clock_pin()
         signature = match(features)
-        out = {"protocol": "unknown", "known": False, "program": None, "features": features, "parameters": {}}
+        out = {"protocol": "unknown", "matched": False, "known": False, "program": None, "features": features, "parameters": {}}
         p = out["parameters"]
         if clock is not None:
             data = self.pins[1 - clock]
@@ -405,9 +458,13 @@ class Detector:
                      frame_bits=9 if features & NINE_BITS else 8, half_period=self.pins[clock].shortest)
         elif self.unit != SAT:
             p.update(data_pin=0, idle=self.line_idle, unit=self.unit, frame_length=self.frame_length(),
-                     period=max(2, (self.unit + 4) >> 3))      # 8 ticks per bit
+                     period=(self.unit + 2 >> 2) / 2)      # 8 ticks per bit
         if signature:
-            out.update(protocol=signature["name"], known=True, program=signature["program"])
+            out.update(protocol=signature["name"], matched=True, program=signature["program"])
+            if signature["name"] in ("UART", "CAN"):           # the exact rate, not the measured one
+                p["period"] = self.rate(can=signature["name"] == "CAN")
+            if signature["name"] == "UART" and p["frame_length"] == 11:
+                out["program"], p["parity"] = "uart_rx_parity", self.parity()
         elif clock is not None and self.pins[1 - clock].edges >= 4 and \
                 not (features & CHANGES_HIGH and features & CHANGES_LOW):          # no edge to sample on: unknown
             out.update(protocol="clocked", program="clocked_rx9" if features & NINE_BITS else "clocked_rx")
@@ -415,7 +472,7 @@ class Detector:
               and self.unit >= 16 and 7 <= self.frame_length() <= 10):
             out.update(protocol="asynchronous", program="uart_rx")
         # recognized, but beyond what the receivers can do: name it and load nothing
-        if out["program"] in ("uart_rx", "can_frame_rx_var") and abs(8 * p["period"] - p["unit"]) > p["unit"] >> 5:
+        if not signature and out["program"] == "uart_rx" and abs(8 * p["period"] - p["unit"]) > p["unit"] >> 5:
             out["program"] = None                          # 8 ticks per bit miss this bit time by more than 3 %
         elif str(out["program"]).startswith("clocked_rx") and p["half_period"] < MIN_HALF_PERIOD:
             out["program"] = None
@@ -472,6 +529,9 @@ def load(result, pins=LISTEN_PINS):
         if not p["idle"]:
             swap_conditions(states, "in_low", "in_high")
         settings = {"period": p["period"], "pin_in": pins[0]}
+    elif name == "uart_rx_parity":
+        settings = {"period": p["period"], "pin_in": pins[0], "crc_width": 1, "crc_poly": 1, "crc_init": 0,
+                    "crc_residue": p["parity"], "crc_invert": 0}
     else:                                                      # can_frame_rx_var
         settings = dict(CAN_SETTINGS, period=p["period"], pin_in=pins[0], resync=1)
     return image(name, settings, states)
@@ -489,6 +549,231 @@ def calibrate(first_byte, data_bits=8):
         return "mirrored"
 
 
+# ---- is it really that protocol? ----
+
+class Checker:
+    """Judges the traffic once a receiver runs.
+
+    A frame passes if
+      uart_rx, uart_rx_parity   its stop bit is idle, its parity is right, every edge is on the grid of the bit time that
+                                was loaded (not the one measured), and the receiver delivered the same byte as is read
+                                here, where every edge sets the timing right again (it uses only the start bit's). This
+                                is known when the next frame starts,
+      clocked_rx                the burst of clocks between two gaps is a multiple of 8 and the data moved only in the half
+                                of the clock in which it may,
+      clocked_rx9               the burst is a multiple of 9 clocks and one more edge pair (START and STOP), and the data
+                                moved while the clock was high only for these two,
+      can_frame_rx_var          the CRC is right, with no stuffing error.
+    """
+
+    def __init__(self, result, levels):
+        self.program, self.p = result["program"], result["parameters"]
+        self.matched = result["matched"]
+        self.levels, self.widths = list(levels), [0, 0]
+        self.good = self.strikes = 0
+        self.unit = int(8 * self.p["period"]) if "unit" in self.p else SAT
+        # asynchronous
+        self.frame = Frame(self.p.get("frame_length") or 10)
+        self.sub = 0
+        self.byte = 0                      # the data bits of this frame, read in the middle of each
+        self.stopped = self.same = False   # its stop bit was right; the receiver delivered this byte
+        self.receiver = UartReceiver(self.p) if self.program.startswith("uart") else None
+        self.can = CanFrames(self.unit) if self.program == "can_frame_rx_var" else None
+        # clocked
+        self.spoiled = True                # something is wrong with the burst under way, or it is not whole
+        self.burst18 = self.burst = 0
+        self.pending = False               # the latest data edge has not been counted in either half of the clock
+        self.late = self.start = False     # since the clock's edge the data moved where it must not / fell while high
+
+    @property
+    def needed(self):
+        return KNOWN_FRAMES if self.program.startswith("uart") else KNOWN_BURSTS
+
+    @property
+    def known(self):
+        return self.matched and self.good >= self.needed
+
+    @property
+    def failed(self):
+        return self.strikes >= STRIKES
+
+    def judge(self, good, strike=True):
+        self.good = sat(self.good + 1, CONFIRM_FRAMES) if good else 0
+        if self.good >= self.needed:
+            self.strikes = 0
+        elif not good and strike:
+            self.strikes = sat(self.strikes + 1, STRIKES)
+
+    def segment(self, a, b, n):
+        changed = [a != self.levels[0], b != self.levels[1]]
+        if self.program.startswith("clocked"):
+            self.clocked(changed, (a, b), n)
+        elif self.can:
+            good = self.can.segment(a, n)
+            if good is not None:
+                self.judge(good)
+        else:
+            self.uart(changed[0], a, n)
+        for i, level in enumerate((a, b)):
+            if changed[i]:
+                self.levels[i], self.widths[i] = level, 0
+            self.widths[i] = sat(self.widths[i] + n)
+        if self.widths == [SAT, SAT]:                      # 17 ms with nothing: before sending, confirm again
+            self.good = min(self.good, self.needed)
+
+    def uart(self, changed, level, n):
+        idle, frame = self.p["idle"], self.frame
+        bits = self.receiver.bits
+        if changed:
+            units, rest = divmod(self.widths[0] + (self.unit >> 1), self.unit)
+            off_grid = units == 0 or (units < PAUSE_UNITS and abs(rest - (self.unit >> 1)) > self.unit >> 2)
+            starts = not frame.running and level != idle
+            if off_grid or (starts and self.stopped):
+                self.judge(self.same and not off_grid)
+            self.sub = 0
+            if starts:
+                self.stopped = self.same = False
+            frame.edge(level, idle)
+        # the middles of bits in these n clocks, and what the receiver delivers in between
+        delivered = self.receiver.segment(level, n)
+        first = (self.unit >> 1) - self.sub
+        times = range(first if first >= 0 else first % self.unit, n, self.unit) if frame.running else ()
+        for t in times:
+            if delivered and delivered[0] < t:
+                self.same, delivered = self.agrees(delivered[1]), None
+            if 1 <= frame.bits <= bits:
+                self.byte = (self.byte << 1 | level) & ((1 << bits) - 1)
+            good = frame.strobe(1, level, idle)
+            if good is not None:
+                self.stopped = good and (self.program == "uart_rx" or frame.odd == self.p["parity"])
+                if not self.stopped:
+                    self.judge(False)
+                break
+        if delivered:
+            self.same = self.agrees(delivered[1])
+        self.sub += n
+
+    def agrees(self, byte):
+        """The receiver delivered this byte: is it the one read here, with all its bits?"""
+        return (not self.frame.running or self.frame.bits > self.receiver.bits) and byte == self.byte
+
+    def clocked(self, changed, now, n):
+        c, d, half = self.p["clock_pin"], self.p["data_pin"], self.p["half_period"]
+        if changed[c]:
+            self.clock_edge(self.widths[c], half)
+        if self.pending and changed[d]:                    # the data edge before this one was never counted
+            self.data_moved(self.levels[c], 1 - now[d])
+        age = 0 if changed[d] else self.widths[d]
+        self.pending |= changed[d]
+        if self.pending and (changed[c] or age + n >= half >> 2):
+            self.data_moved(now[c], now[d] or changed[c])
+
+    def data_moved(self, clock, data):
+        """An edge within a quarter half period before the clock's belongs to that edge."""
+        self.pending = False
+        nine = self.program == "clocked_rx9"
+        self.late |= clock == (nine or self.p["sample"] == "rising")
+        self.start |= clock and not data
+
+    def clock_edge(self, width, half):
+        nine = self.program == "clocked_rx9"
+        again = nine and self.start and self.burst18 == 2                  # a repeated START
+        if width >= half << 2:                                             # a gap: a burst has ended
+            whole = self.burst18 == 2 if nine else self.burst % 16 == 0
+            if self.burst and not self.spoiled:
+                self.judge(whole, strike=nine)
+            self.burst = self.burst18 = 0
+            self.spoiled = again = False
+        elif width < half - (half >> 2) or (self.late and not again):
+            if not self.spoiled:
+                self.judge(False)
+            self.spoiled = True
+        self.burst += 1
+        self.burst18 = 1 if again else (self.burst18 + 1) % 18
+        self.late = self.start = False
+
+
+class UartReceiver:
+    """What uart_rx and uart_rx_parity make of the line: when they sample, in ticks that do not follow the edges."""
+
+    def __init__(self, p):
+        self.period, self.idle = p["period"], p["idle"]
+        self.bits = 8 if "parity" in p else p["frame_length"] - 2
+        self.samples = p["frame_length"] - 2                   # data and parity bits
+        self.clock, self.count, self.byte = 0, None, 0         # count: samples taken, None: waiting for a start bit
+        self.due = 0                                           # the tick of the next look at the line
+
+    def segment(self, level, n):
+        """n clocks at this level: (clock, byte) if a byte was delivered in them. Never two: a byte has edges."""
+        start, end, out = self.clock, self.clock + n, None
+        self.clock = end
+        if self.count is None:
+            self.due = max(self.due, int(-(-start // self.period)))
+        while self.due * self.period < end:
+            now = self.due * self.period - start
+            if self.count is None:
+                if level == self.idle:
+                    break
+                self.count, self.due = -1, self.due + 3
+            elif self.count < 0:                               # still low: a real start bit
+                self.count, self.byte = (0, 0) if level != self.idle else (None, 0)
+                self.due += 8 if self.count == 0 else 1
+            elif self.count < self.samples:
+                if self.count < self.bits:
+                    self.byte = self.byte << 1 | level
+                self.count += 1
+                self.due += 8 + (self.count == self.samples)
+            else:                                              # a tick after the time of a sample: the stop bit
+                if level == self.idle:
+                    out = (now, self.byte)
+                self.count, self.due = None, self.due + 1
+        return out
+
+
+class CanFrames:
+    """What the CAN receiver reports: for each frame, did the checksum fit, with no stuffing error?"""
+
+    def __init__(self, unit):
+        self.unit, self.level, self.since = unit, 1, 0
+        self.bits, self.quiet = None, 0            # the bits since the start of frame; how many recessive ones when idle
+
+    def segment(self, a, n):
+        if a != self.level:
+            self.level, self.since = a, 0
+            if a == 0 and self.bits is None and self.quiet >= 6:
+                self.bits, self.run, self.stuffed = [], 0, False
+        count, out = mid_bits(self.since, n, self.unit), None
+        self.since += n
+        for _ in range(min(count, 200)):
+            if self.bits is None:
+                self.quiet = self.quiet + 1 if a else 0
+                continue
+            ok = self.bit(a)
+            if ok is not None:
+                out, self.bits, self.quiet = ok, None, 0
+        return out
+
+    def bit(self, b):
+        bits = self.bits
+        if self.run == 5:                          # a stuff bit
+            self.stuffed |= b == self.last
+            self.run, self.last = 1, b
+            return None
+        self.run = self.run + 1 if bits and b == self.last else 1
+        self.last = b
+        bits.append(b)
+        if len(bits) < 19:
+            return None
+        data = 0 if bits[12] else 8 * min(8, int("".join(map(str, bits[15:19])), 2))
+        if len(bits) == 19 + data + 15:
+            crc = 0
+            for x in bits:
+                top = crc >> 14 ^ x
+                crc = crc << 1 & 0x7FFF ^ (0x4599 if top else 0)
+            return crc == 0 and not self.stuffed
+        return None
+
+
 # ---- sending: possible only with every safeguard ----
 
 TX_PROGRAMS = {"UART": "uart_tx", "I2C": "i2c_master_arb", "CAN": "can_frame_tx"}      # keyed by the matched signature
@@ -503,8 +788,8 @@ def load_tx(result, pins=LISTEN_PINS):
     Loading it does not allow it to drive: see TxGate and pad().
     """
     name = TX_PROGRAMS.get(result["protocol"])
-    if not (result["known"] and result["program"] and name):
-        return None
+    if not (result["matched"] and result["program"] and name) or result["program"] == "uart_rx_parity":
+        return None                                            # (the UART transmitter sends no parity)
     p = result["parameters"]
     if name == "i2c_master_arb":
         line = pins[p["data_pin"]]
@@ -524,6 +809,37 @@ def pad(engine_pulls_low, gate_allows):
 
 
 class TxGate:
+    """Decides whether we may send. `allowed` is true only while ALL of these hold:
+
+    1. the result matched a stored signature (never an inferred protocol),
+    2. the last CONFIRM_FRAMES frames all passed the Checker,
+    3. the transmit-enable pin is high, and has been low at some time since reset (a switch left on does nothing),
+    4. and the pads are open drain by construction (pad()).
+    """
+
+    def __init__(self, result, levels=(1, 1)):
+        self.may_send = load_tx(result) is not None
+        self.checker = Checker(result, levels) if result["program"] else None
+        self.seen_low = self.enable = False
+
+    @property
+    def allowed(self):
+        return bool(self.may_send and self.checker.good >= CONFIRM_FRAMES and self.enable and self.seen_low)
+
+    def segment(self, a, b, enable, n):
+        """n clocks with the two pins and the enable pin at these levels."""
+        self.enable = bool(enable)
+        self.seen_low |= not enable
+        if self.checker:
+            self.checker.segment(a, b, n)
+
+
+def pad(engine_pulls_low, gate_allows):
+    """(output enable, output value) of a pad in automatic mode: it can release the wire or pull it low, nothing else."""
+    return (bool(engine_pulls_low and gate_allows), 0)
+
+
+class TxGate:
     """Keeps watching after detection. `allowed` is true only while ALL of these hold:
 
     1. the result matched a stored signature (never an inferred protocol),
@@ -533,7 +849,7 @@ class TxGate:
     """
 
     def __init__(self, result, levels=(1, 1)):
-        self.protocol = result["protocol"] if result["known"] and load_tx(result) else None
+        self.protocol = result["protocol"] if result["matched"] and load_tx(result) else None
         self.p = result["parameters"]
         self.levels = list(levels)
         self.widths = [0, 0]

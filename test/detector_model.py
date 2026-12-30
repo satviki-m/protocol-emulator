@@ -12,8 +12,8 @@ import autodetect as ref  # noqa: E402
 
 SAT = 0xFFFFF
 CLOCK = 60000000
-PROGRAMS = ("clocked_rx", "clocked_rx9", "can_frame_rx_var", "uart_rx", "uart_tx")     # program numbers 1..5
-P_NONE, P_CLOCKED, P_CLOCKED9, P_CAN, P_UART_RX, P_UART_TX = range(6)
+PROGRAMS = ("clocked_rx", "clocked_rx9", "can_frame_rx_var", "uart_rx", "uart_tx", "uart_rx_parity")     # program numbers 1..6
+P_NONE, P_CLOCKED, P_CLOCKED9, P_CAN, P_UART_RX, P_UART_TX, P_PARITY = range(7)
 
 ROM = {}                                        # (program, state) -> 56-bit word
 for number, name in enumerate(PROGRAMS, 1):
@@ -25,8 +25,7 @@ for number, name in enumerate(PROGRAMS, 1):
 SIGNATURES = [(s["mask"], s["value"], PROGRAMS.index(s["program"]) + 1 if s["program"] else 0)
               for s in ref.SIGNATURES]
 AT = {s["name"]: i for i, s in enumerate(ref.SIGNATURES)}
-RATES = [((97 * CLOCK + 100 * r - 1) // (100 * r), (103 * CLOCK) // (100 * r), can)
-         for rates, can in ((ref.UART_BAUDS, False), (ref.CAN_RATES, True)) for r in rates]
+RATES = ref.RATE_WINDOWS                         # (lowest, highest, is CAN, tick period, bit rate)
 
 
 def inc(v, limit):
@@ -37,7 +36,7 @@ class Pin:
     def __init__(self):
         self.level = self.idle = self.gapped = self.not8 = self.not9 = self.pending = 0
         self.width = self.shortest = self.edges = self.stretched = self.ch_high = self.ch_low = 0
-        self.burst = self.burst18 = 0
+        self.burst = self.burst18 = self.start_seen = 0
 
 
 class Frame:
@@ -56,7 +55,9 @@ class Measure:
         self.ones_total = self.ones = self.can_shape = 0
         self.line_idle = self.best = self.best_index = self.has10 = self.has11 = 0
         self.frames = [Frame() for _ in range(6)]
-        self.count = self.bad = 0
+        self.odd = self.parity_odd = self.same_parity = 0
+        self.got_r = self.byte_r = self.got_now = self.status_now = self.stopped = self.same = 0
+        self.bad = self.late = self.count = self.strikes = 0
 
     # ---- outputs that depend on registers only ----
     def clock_choice(self):
@@ -79,10 +80,22 @@ class Measure:
     def on_grid(self):
         return int(self.measured >= 8 and self.off_grid <= self.measured >> 5)
 
+    def parity_steady(self):
+        return int(self.same_parity >= 12)
+
+    def good_enough(self, prog):
+        return self.count >= (15 if prog in (P_UART_RX, P_PARITY) else 4)
+
     def line_coded(self):
         return int(self.measured >= 32 and (self.max_low if self.line_idle else self.max_high) <= 2)
 
-    def step(self, clear, run, watch_start, watch, judge, kind, watch_frame, a, b):
+    def receive(self, byte, status):
+        """What engine 0 receives in this clock (byte None: nothing). Only registered; called after `step`."""
+        self.got_now, self.status_now = int(byte is not None), int(status)
+        if byte is not None:
+            self.got_r = byte
+
+    def step(self, clear, run, watch_start, watch, judge, prog, watch_frame, data_bits, want_odd, load_unit, a, b):
         decide = self.decide()
         listen = run and not decide
         step = listen or watch
@@ -124,6 +137,7 @@ class Measure:
         sub2 = sub1 if not counting else 0 if unit_done else sub_inc
         units2 = units1 + 1 if counting and unit_done and units1 != 63 else units1
         stuffed = self.burst_units >= 30 and self.burst_run <= 5
+        is_uart, is_sync = prog in (P_UART_RX, P_PARITY), prog in (P_CLOCKED, P_CLOCKED9)
 
         line_idle = self.line_idle
         strobe = counting and step and sub2 == unit1 >> 1
@@ -134,19 +148,36 @@ class Measure:
         at_end = [bool(frames[f][0] and judging and strobe and frames[f][1] == f + 6) for f in range(6)]
         stop_good = level0 == line_idle
 
-        w_off = rounded == 0 or (not pause and remainder > unit_r >> 2)
-        edge_w = watch and judge and chg[0]
-        uart_off = edge_w and kind == 1 and w_off
-        uart_end = watch and kind == 1 and watch_frame < 6 and at_end[watch_frame]
-        w_pause = pause and level0
-        can_edge = edge_w and kind == 3
-        bits_add = (measure and not pause) or (can_edge and not w_pause)
-        bits_end = (measure and pause) or (can_edge and w_pause)
+        bits_add, bits_end = measure and not pause, measure and pause
         long_quiet = self.silent() and unit_r <= 95325
-        ci = clock_is_b
-        i2c_edge = watch and judge and kind == 2 and chg[ci]
-        whole = not self.bad and old[ci]["burst18"] == 2
-        one_more = inc(self.count, 31)
+        settles, highs, lows = [], [], []
+
+        # ---- watching ----
+        w = watch_frame
+        w_running, w_bits, _ = frames[w] if w < 6 else (0, 0, 0)
+        all_read = not w_running or w_bits > data_bits
+        edge_w = watch and judge and is_uart and chg[0]
+        off_grid_w = edge_w and (rounded == 0 or (not pause and remainder > unit_r >> 2))
+        start_w = edge_w and not w_running and in_[0] != line_idle
+        end_w = watch and is_uart and at_end[w]
+        end_good = stop_good and (prog != P_PARITY or self.odd == want_odd)
+        ci, d = clock_is_b, 1 - clock_is_b
+        nine = prog == P_CLOCKED9
+        edge_c = watch and judge and is_sync and chg[ci]
+        ck = old[ci]
+        restarts = nine and ck["start_seen"] and ck["burst18"] == 2
+        whole = ck["burst18"] == 2 if nine else ck["burst"] & 15 == 0
+        burst_end = edge_c and long_pulse[ci] and ck["burst"] != 0 and not self.bad
+        breaks = edge_c and not long_pulse[ci] and (much_shorter[ci] or (self.late and not restarts))
+        can_end = watch and judge and prog == P_CAN and self.got_now and self.status_now
+        can_good = self.got_r & 3 == 1
+        passed = (start_w and self.stopped and self.same and not off_grid_w) or (burst_end and whole) or \
+            (can_end and can_good)
+        failed = off_grid_w or (start_w and self.stopped and not self.same) or (end_w and not end_good) or \
+            (burst_end and not whole) or (breaks and not self.bad) or (can_end and not can_good)
+        strike = failed and not (burst_end and not nine)
+        falling = old[d]["ch_high"] > old[d]["ch_low"]
+        first_bit = w_bits == 0
 
         # ---- the two pins ----
         for p in (0, 1):
@@ -155,11 +186,14 @@ class Measure:
             w = r["width"]
             w_next = 1 if chg[p] else inc(w, SAT)
             quarter = old[o]["shortest"] >> 2 if old[o]["edges"] >= 3 else 0
-            settle = (r["pending"] or chg[p]) and listen and (chg[o] or w_next >= quarter)
-            stale = r["pending"] and chg[p] and listen
+            settle = (r["pending"] or chg[p]) and step and (chg[o] or w_next >= quarter)
+            stale = r["pending"] and chg[p] and step
             was_other = in_[0] if (p == 1 and chg[0]) else old[o]["level"]
             add_high = (stale and was_other) or (settle and in_[o])
             add_low = (stale and not was_other) or (settle and not in_[o])
+            settles.append(settle)
+            highs.append(add_high)
+            lows.append(add_low)
             shorter = w < r["shortest"]
             new_short = w if shorter and not watch else r["shortest"]
             gap = long_pulse[p]
@@ -172,9 +206,10 @@ class Measure:
                 s.level = s.idle = in_[p]
                 s.width = s.gapped = s.edges = s.stretched = s.ch_high = s.ch_low = 0
                 s.burst = s.burst18 = s.not8 = s.not9 = s.pending = 0
+                s.start_seen = 0
                 s.shortest = SAT
             elif watch_start:
-                s.level, s.width, s.burst, s.burst18 = in_[p], 0, 0, 0
+                s.level, s.width, s.burst, s.burst18, s.pending, s.start_seen = in_[p], 0, 0, 0, 0, 0
             else:
                 if ended:
                     if r["gapped"]:
@@ -190,7 +225,7 @@ class Measure:
                         s.burst = s.burst18 = 1
                     elif r["burst"] != 255:
                         s.burst = r["burst"] + 1
-                        s.burst18 = 0 if r["burst18"] == 17 else r["burst18"] + 1
+                        s.burst18 = 1 if r["start_seen"] and r["burst18"] == 2 else (r["burst18"] + 1) % 18
                 if chg[p] and listen:
                     if r["edges"] != 0:
                         s.shortest = new_short
@@ -202,12 +237,21 @@ class Measure:
                             if gap:
                                 s.gapped = 1
                     s.edges = inc(r["edges"], 255)
-                if listen:
+                if step:
                     s.pending = int((r["pending"] or chg[p]) and not settle)
+                if listen:
                     if add_high:
                         s.ch_high = inc(r["ch_high"], 255)
                     if add_low:
                         s.ch_low = inc(r["ch_low"], 255)
+
+        if not clear and not watch_start:
+            for p in (0, 1):
+                o = 1 - p
+                if chg[p] and step:
+                    self.pins[p].start_seen = 0
+                elif settles[o] and not in_[o] and not chg[p] and in_[p]:
+                    self.pins[p].start_seen = 1
 
         # ---- the long low pulses of input A ----
         if clear:
@@ -235,9 +279,9 @@ class Measure:
             self.unit = SAT
         elif listen:
             self.unit = unit1
-        if clear or restart or watch_start:
-            self.burst_units = self.burst_run = 0
-        elif bits_end:
+        elif watch_start and not is_sync:
+            self.unit = load_unit
+        if clear or restart or bits_end:
             self.burst_units = self.burst_run = 0
         elif bits_add:
             self.burst_units = 63 if bu_sum > 63 else bu_sum
@@ -267,6 +311,20 @@ class Measure:
             self.can_shape = 0
         elif (measure and pause and stuffed) or (run and decide and stuffed and long_quiet):
             self.can_shape = 1
+
+        # ---- parity of the 11-bit trial ----
+        odd = self.odd
+        if chg[0]:
+            if not frames[4][0] or restart or flip:
+                self.odd = 0
+        elif strobe:
+            self.odd = odd ^ level0
+        if forget:
+            self.same_parity = 0
+        elif listen and at_end[4]:
+            self.same_parity = 0 if not stop_good else 1 if odd != self.parity_odd or self.same_parity == 0 else \
+                inc(self.same_parity, 15)
+            self.parity_odd = odd
 
         # ---- frame trials ----
         best, best_index = self.best, self.best_index
@@ -312,25 +370,39 @@ class Measure:
                 self.has10 |= int(3 in reaches)
                 self.has11 |= int(4 in reaches)
 
-        # ---- good frames in a row ----
+        # ---- is every frame what the loaded receiver takes it for? ----
+        differs = (self.got_r ^ self.byte_r) & (0xFF >> ((8 - data_bits) & 15))
+        if strobe and not first_bit and not all_read:
+            self.byte_r = (self.byte_r << 1 | level0) & 0xFF
+        if watch_start or start_w:
+            self.stopped = self.same = 0
+        else:
+            if end_w:
+                self.stopped = int(end_good)
+            if self.got_now:
+                self.same = int(differs == 0 and all_read)
+        if watch_start:
+            self.bad, self.late = 1, 0
+        else:
+            if edge_c and long_pulse[ci]:
+                self.bad = 0
+            elif breaks:
+                self.bad = 1
+            moved = highs[d] if nine or not falling else lows[d]
+            self.late = int(bool((self.late and not chg[ci]) or moved))
+        enough = 15 if is_uart else 4
         if clear or watch_start:
-            self.count, self.bad = 0, 1
-        elif was_silent:
-            self.count, self.bad = 0, 1
-        elif uart_off:
+            self.count = self.strikes = 0
+        elif failed:
             self.count = 0
-        elif uart_end:
-            self.count = one_more if stop_good else 0
-        elif i2c_edge:
-            if long_pulse[ci]:
-                self.count, self.bad = one_more if whole else 0, 0
-            elif much_shorter[ci]:
-                self.count, self.bad = 0, 1
-        elif can_edge:
-            if w_pause:
-                self.count, self.bad = one_more if (not self.bad and stuffed) else 0, 0
-            elif w_off:
-                self.count, self.bad = 0, 1
+            if strike:
+                self.strikes = inc(self.strikes, 15)
+        elif passed:
+            self.count = one_more = inc(self.count, 31)
+            if one_more >= enough:
+                self.strikes = 0
+        elif was_silent and self.count > enough:
+            self.count = enough
 
 
 (S_BOOT, S_OFF, S_CLEAR, S_LISTEN, S_RATES, S_MATCH, S_CHOOSE, S_LOAD, S_WAIT, S_ENABLE, S_RUN) = range(11)
@@ -347,8 +419,9 @@ class Detector:
         self.slow = 0
         self.ab = [0, 0]
         self.state = S_BOOT
-        self.step_n = self.known = self.lost = self.entry = self.features = self.prog = self.frame_length = 0
-        self.uart_rate = self.can_rate = self.index = self.matched = 0
+        self.step_n = self.matched = self.lost = self.entry = self.features = self.prog = self.frame_length = 0
+        self.uart_rate = self.can_rate = self.index = self.matched_prog = 0
+        self.standard_period = self.period_half = self.odd = 0
         self.period = self.falling = self.inverted = self.data_is_b = self.data_bits = 0
         self.part = self.which = self.row = 0
         self.quiet = self.was_data = self.sending = 0
@@ -358,13 +431,11 @@ class Detector:
     active = property(lambda s: s.state not in (S_BOOT, S_OFF))
     loaded = property(lambda s: s.state == S_RUN)
     bus_busy = property(lambda s: s.state in (S_LOAD, S_ENABLE))
-    confirmed = property(lambda s: s.kind() != 0 and s.measure.count == 31)
+    confirmed = property(lambda s: s.loaded and s.measure.count == 31)
+    known = property(lambda s: int(s.loaded and s.matched and s.measure.good_enough(s.prog)))
 
     def sig(self, name):
-        return self.known and self.entry == AT[name]
-
-    def kind(self):
-        return 1 if self.sig("UART") else 2 if self.sig("I2C") else 3 if self.sig("CAN") else 0
+        return self.matched and self.entry == AT[name] and self.prog != P_PARITY
 
     def tx_pads(self):
         if self.state != S_RUN:
@@ -394,7 +465,7 @@ class Detector:
     def report(self, allowed):
         """The bytes of registers 0x28..0x2F."""
         unit = self.measure.unit
-        return [allowed << 4 | self.lost << 3 | self.known << 2 | int(self.loaded) << 1 | int(self.active),
+        return [self.odd << 6 | self.matched << 5 | allowed << 4 | self.lost << 3 | self.known << 2 | int(self.loaded) << 1 | int(self.active),
                 self.entry, self.features & 0xFF, self.features >> 8, unit & 0xFF, unit >> 8 & 0xFF, unit >> 16,
                 self.frame_length]
 
@@ -448,13 +519,13 @@ class Detector:
         return word
 
     def setup(self, n):
-        w = self.which
+        w, par = self.which, self.prog == P_PARITY
         data_pin = 12 if self.data_is_b else 11
         clock_pin = 11 if self.data_is_b else 12
         table = [(0x04, 65 if w else self.period & 0xFF), (0x05, 0 if w else self.period >> 8),
                  (0x0E, 5 if w else 31), (0x0F, 31), (0x10, 31), (0x11, 31 if w else data_pin),
-                 (0x17, 31 if w else clock_pin), (0x20, 0x05), (0x18, 15), (0x19, 0x99), (0x1A, 0x45), (0x1B, 0),
-                 (0x1C, 0), (0x1D, 0), (0x1E, 0), (0x1F, 0), (0x24, 0), (0x27, 31)]
+                 (0x17, 31 if w else clock_pin), (0x20, 0x05), (0x18, 1 if par else 15),
+                 (0x19, 1 if par else 0x99), (0x1A, 0 if par else 0x45), (0x1B, 0), (0x1C, 0), (0x1D, int(par and self.odd)), (0x1E, 0), (0x1F, 0), (0x24, 0 if w else self.period_half << 1), (0x27, 31)]
         return table[n] if n < len(table) else (0x15, 0)
 
     def bridge(self, rx_empty, rx_head, tx_full):
@@ -464,7 +535,7 @@ class Detector:
         as_is = rx_head & (0xFF >> drop)
         turned = int(format(rx_head, "08b")[::-1], 2) >> drop
         waiting = self.sync[3][1] and not self.calibrated
-        turn = self.mirror if self.mirror_set else self.prog == P_UART_RX
+        turn = self.mirror if self.mirror_set else self.prog in (P_UART_RX, P_PARITY)
         run = self.state == S_RUN and self.bridging and not rx_empty
         return int(bool(run and not tx_full and not waiting)), int(bool(run and waiting)), turned if turn else as_is
 
@@ -488,7 +559,8 @@ class Detector:
         nine_bits = int(not clock_pin.not9 and clock_pin.not8)
         clock_half = clock_pin.shortest
         slow = self.slow
-        kind, watch_frame = self.kind(), (self.frame_length - 7) & 7
+        watch_frame = (self.frame_length - 7) & 7
+        failed = m.strikes == 15
         sync_start = self.sync[2][1]
 
         if clocked:
@@ -496,7 +568,8 @@ class Detector:
                 m.pins[1 if clock_is_b else 0].idle << 2 | 1
         else:
             found = m.line_coded() << 14 | m.can_shape << 13 | self.uart_rate << 12 | self.can_rate << 11 | \
-                (m.lead if m.short_low else m.lead & 3) << 8 | (found_length == 10) << 7 | (m.max_low != 0 and m.max_low <= 9) << 6 | \
+                (m.lead if m.short_low else m.lead & 3) << 8 | (found_length == 10 or (found_length == 11 and m.parity_steady())) << 7 | \
+                (0 < m.max_low <= (10 if found_length == 11 else 9)) << 6 | \
                 m.on_grid() << 5 | m.line_idle << 1
         line_idle, line_coded, on_grid = m.line_idle, m.line_coded(), m.on_grid()
         mask, value, sig_prog = SIGNATURES[self.index] if self.index < len(SIGNATURES) else (0, 0, 0)
@@ -506,15 +579,18 @@ class Detector:
             inferred = P_CLOCKED9 if self.features >> 15 else P_CLOCKED
         elif not clocked and on_grid and not line_coded and unit != SAT and unit >= 16 and 7 <= found_length <= 10:
             inferred = P_UART_RX
-        wanted = self.matched if self.known else inferred
-        unit_4 = unit + 4
-        miss = (-unit) & 7 if unit & 4 else unit & 7
-        timed_ok = unit >= 12 and miss <= unit >> 5 and (unit_4 >> 19) & 3 == 0
+        parity_frame = not clocked and found_length == 11
+        wanted = inferred if not self.matched else P_PARITY if self.matched_prog == P_UART_RX and parity_frame else self.matched_prog
+        miss = 4 - (unit & 3) if unit & 2 else unit & 3
+        timed_ok = unit >= 16 and miss <= unit >> 5 and (unit + 2) >> 19 == 0
         clocked_prog = wanted in (P_CLOCKED, P_CLOCKED9)
-        loadable = timed_ok if wanted in (P_UART_RX, P_CAN) else clocked_prog and clock_half >= 8
+        loadable = clock_half >= 8 if clocked_prog else (self.matched or timed_ok) if wanted == P_UART_RX else \
+            wanted == P_CAN or wanted == P_PARITY
+        parity_odd = m.parity_odd
 
         # ---- the measurement ----
-        m.step(state == S_CLEAR or not rst_n, state == S_LISTEN, watch_start, state == S_RUN, judge, kind, watch_frame, a, b)
+        m.step(state == S_CLEAR or not rst_n, state == S_LISTEN, watch_start, state == S_RUN, judge, self.prog, watch_frame,
+               self.data_bits, self.odd, self.period * 8 + self.period_half * 4, a, b)
 
         # ---- quiet, sending ----
         if state != S_RUN or not shared:
@@ -535,6 +611,7 @@ class Detector:
         self.was_data = a if clock_is_b else b
 
         # ---- received bytes ----
+        bridging = self.bridging
         if state != S_RUN:
             self.bridging, self.calibrated, self.mirror_set, self.mirror = 1, 0, 0, 0
         else:
@@ -551,12 +628,12 @@ class Detector:
 
         # ---- control ----
         if not rst_n:
-            self.state, self.step_n, self.known, self.lost = S_BOOT, 0, 0, 0
+            self.state, self.step_n, self.matched, self.lost, self.odd = S_BOOT, 0, 0, 0, 0
             self.entry = self.features = self.prog = self.frame_length = self.slow = 0
         elif host_stop:
             self.state = S_OFF
         elif host_start:
-            self.state, self.known, self.lost, self.prog, self.slow = S_CLEAR, 0, 0, P_NONE, 0
+            self.state, self.matched, self.lost, self.prog, self.slow = S_CLEAR, 0, 0, P_NONE, 0
         elif state == S_BOOT:
             self.step_n = (n + 1) & 31
             if n == 7:
@@ -567,20 +644,21 @@ class Detector:
             if decide:
                 self.state, self.step_n = S_RATES, 0
         elif state == S_RATES:
-            low, high, can = RATES[n & 15]
+            low, high, can, period, _ = RATES[n]
             if low <= unit <= high:
                 if can:
                     self.can_rate = 1
                 else:
                     self.uart_rate = 1
+                self.standard_period = period
             self.step_n = (n + 1) & 31
-            if n == 15:
+            if n == len(RATES) - 1:
                 self.state, self.step_n = S_MATCH, 0
         elif state == S_MATCH:
             if n == 0:
-                self.features, self.index, self.known, self.step_n = found, 0, 0, 1
+                self.features, self.index, self.matched, self.step_n = found, 0, 0, 1
             elif match:
-                self.known, self.entry, self.matched, self.state = 1, self.index, sig_prog, S_CHOOSE
+                self.matched, self.entry, self.matched_prog, self.state = 1, self.index, sig_prog, S_CHOOSE
             elif self.index == len(SIGNATURES) - 1:
                 self.state = S_CHOOSE
             else:
@@ -589,11 +667,13 @@ class Detector:
             self.step_n, self.frame_length = 0, found_length
             if loadable:
                 self.state, self.part, self.which, self.row, self.prog = S_LOAD, L_STOP, 0, 0, wanted
-                self.period = 1 if clocked_prog else (unit_4 >> 3) & 0xFFFF
+                halves = 2 if clocked_prog else int(2 * self.standard_period) if self.matched else (unit + 2 >> 2) & 0x1FFFF
+                self.period, self.period_half = halves >> 1, halves & 1
                 self.falling = int(clocked_prog and data_falling)
                 self.inverted = int(wanted == P_UART_RX and not line_idle)
                 self.data_is_b = int(clocked_prog and not clock_is_b)
-                self.data_bits = (found_length - 2) & 15
+                self.data_bits = (found_length - (3 if parity_frame else 2)) & 15
+                self.odd = int(wanted == P_PARITY and parity_odd)
             else:
                 self.state, self.slow = S_CLEAR, slow ^ 1
         elif state == S_LOAD:
@@ -608,7 +688,7 @@ class Detector:
                         self.part = L_SETUP
                     self.row = (self.row + 1) & 31
             elif self.part == L_SETUP:
-                if n == 17:
+                if n == 18:
                     self.step_n = 0
                     if self.which:
                         self.part = L_DONE
@@ -626,6 +706,8 @@ class Detector:
         elif state == S_RUN:
             if rx_overflow:
                 self.lost = 1
+            if failed and bridging and not takes_over:
+                self.state, self.matched, self.slow = S_CLEAR, 0, slow ^ 1
 
         # ---- synchronizers and glitch filter ----
         for i in (0, 1):

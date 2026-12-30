@@ -14,7 +14,7 @@ sys.path.insert(0, HERE)
 import smc  # noqa: E402
 
 ABITS = 5
-PROGRAMS = ("clocked_rx", "clocked_rx9", "can_frame_rx_var", "uart_rx", "uart_tx")    # program numbers 1..5
+PROGRAMS = ("clocked_rx", "clocked_rx9", "can_frame_rx_var", "uart_rx", "uart_tx", "uart_rx_parity")    # program numbers 1..6
 
 
 def main(argv):
@@ -53,18 +53,20 @@ def main(argv):
     lines += ["      default: begin mask = 16'h0000; value = 16'h0000; prog = 3'd0; end", "    endcase", "  end",
               "endmodule", ""]
 
-    rates = [(r, 0) for r in model.UART_BAUDS] + [(r, 1) for r in model.CAN_RATES]
-    clock = 60000000
-    lines += ["// Window `index`: the bit times in clocks that are within 3 % of one standard bit rate (at 60 MHz).",
-              "module autodetect_rates (", "    input  wire [3:0]  index,", "    output reg  [19:0] lowest,",
-              "    output reg  [19:0] highest,", "    output wire        is_can", ");",
-              "  assign is_can = (index >= 4'd%d);" % len(model.UART_BAUDS), "  always @* begin", "    case (index)"]
-    assert len(rates) == 16
-    for i, (rate, _) in enumerate(rates):
-        lowest = (97 * clock + 100 * rate - 1) // (100 * rate)
-        highest = (103 * clock) // (100 * rate)
-        lines.append("      4'd%d: begin lowest = 20'd%d; highest = 20'd%d; end   // %d" % (i, lowest, highest, rate))
-    lines += ["    endcase", "  end", "endmodule", ""]
+    windows = model.RATE_WINDOWS
+    lines += ["// Window `index`: bit times in clocks that are within 3 % of a standard bit rate (at 60 MHz), and the timing to",
+              "// receive them with: `period` clocks per tick, and half a clock more if `half`; 8 ticks per bit.",
+              "module autodetect_rates (", "    input  wire [4:0]  index,", "    output reg  [19:0] lowest,",
+              "    output reg  [19:0] highest,", "    output reg         half,", "    output reg  [15:0] period,",
+              "    output wire        is_can,", "    output wire        last", ");",
+              "  assign is_can = (index >= 5'd%d);" % [w[2] for w in windows].index(True),
+              "  assign last = (index == 5'd%d);" % (len(windows) - 1), "  always @* begin", "    case (index)"]
+    assert len(windows) <= 32 and [w[2] for w in windows] == sorted(w[2] for w in windows)
+    for i, (lowest, highest, _, period, rate) in enumerate(windows):
+        lines.append("      5'd%d: begin lowest = 20'd%d; highest = 20'd%d; half = 1'b%d; period = 16'd%d; end   // %d"
+                     % (i, lowest, highest, period % 1 > 0, int(period), rate))
+    lines += ["      default: begin lowest = 20'hFFFFF; highest = 20'd0; half = 1'b0; period = 16'd0; end",
+              "    endcase", "  end", "endmodule", ""]
     names = [s["name"] for s in model.SIGNATURES]
     assert set(model.TX_PROGRAMS) == {"UART", "I2C", "CAN"}      # the loader knows which pads each of these may use
     lines += ["// state of uart_rx whose counter value is the number of data bits (the loader fills it in), and where in",

@@ -67,7 +67,7 @@ def goals():
     g["detector result"] = ["matched", "inferred", "nothing loadable"]
     g["detector signature matched"] = ["I2C", "CAN", "UART", "SPI"]
     g["detector events"] = ["host start", "host stop", "host takes over", "byte passed on", "calibration byte",
-                            "bytes lost", "frames confirmed", "gate open", "pad pulled low"]
+                            "bytes lost", "protocol known", "receiver found wrong", "frames confirmed", "gate open", "pad pulled low"]
     return g
 
 
@@ -213,6 +213,7 @@ class Engine:
         self.t_stuff, self.x_stuff = Stuff(), Stuff()
         self.t_prev = self.x_prev = 1
         self.x_err = 0
+        self.longer = 0
         self.timer = self.pulse = self.seen = 0     # pulse timer: ticks since an edge, last width, edge since entry
 
     def step(self, rst_n, cfg, pin1, pin2, deselect, tbl_we, waddr, wdata, tx_push, tx_byte, rx_pop, clear):
@@ -224,7 +225,7 @@ class Engine:
         width, poly, init, residue, invert = cfg.width, cfg.poly, cfg.init, cfg.residue, cfg.invert
         miso, miso2 = self.sync[1], self.sync2[1]
         erst = rst_n and enable
-        last = ((self.count + 1) & 0xFFFF) >= cfg.period
+        last = self.count >= cfg.period if self.longer else ((self.count + 1) & 0xFFFF) >= cfg.period
         tick = enable and last
         mask = 0xFFFF >> ((16 - width) & 31)
         msb = (width - 1) & 15
@@ -239,7 +240,7 @@ class Engine:
               self.x_ok, self.x_err, ((self.rxr ^ cfg.match) & cfg.mask) == 0]
         cv += [0] * (32 - len(cv))                                          # codes with no condition: never true
         edge = miso != self.miso_q
-        level_in = int(self.pulse >= cfg.long) if cfg.mode else miso        # what `sample` and recv_* take
+        level_in = int(self.pulse >= cfg.long) if cfg.mode & 1 else miso        # what `sample` and recv_* take
         # 5-bit conditions: bit 4 of arc 0's and arc 1's is in the default arc's spare condition bits
         arcs = [(field(self.cur, i * AW + AB, 4) | (field(self.cur, 2 * AW + AB + i, 1) << 4 if i < 2 else 0),
                  field(self.cur, i * AW, AB)) for i in range(3)]
@@ -327,6 +328,7 @@ class Engine:
         self.sync = [pin1, self.sync[0]]
         self.sync2 = [pin2, self.sync2[0]]
         self.deselect = [deselect, self.deselect[0]]
+        self.longer = 0 if (not rst_n or not enable) else int(cfg.mode & 2 and not self.longer) if last else self.longer
         self.count = 0 if (not rst_n or not enable or last) else (self.count + 1) & 0xFFFF
         word0 = self.table[0]
         if tbl_we:
@@ -369,6 +371,7 @@ class Engine:
         else:
             self.tx.step(rst_n, clear or rewind, tx_push, tx_byte, pop)
         self.rx.step(rst_n, clear, push, push_data, rx_pop)
+        self.received = (push_data if push else None, op == 15)
 
         # pulse timer
         if not erst:
@@ -464,7 +467,7 @@ PER_ENGINE = {0x03: ("ctrl", 0, 5), 0x04: ("period", 0, 8), 0x05: ("period", 8, 
               0x18: ("width", 0, 5), 0x19: ("poly", 0, 8), 0x1A: ("poly", 8, 8), 0x1B: ("init", 0, 8),
               0x1C: ("init", 8, 8), 0x1D: ("residue", 0, 8), 0x1E: ("residue", 8, 8), 0x1F: ("invert", 0, 1),
               0x20: ("stuff", 0, 5), 0x21: ("irq", 0, 4),
-              0x22: ("long", 0, 8), 0x23: ("timeout", 0, 8), 0x24: ("mode", 0, 1),
+              0x22: ("long", 0, 8), 0x23: ("timeout", 0, 8), 0x24: ("mode", 0, 2),
               0x25: ("match", 0, 8), 0x26: ("mask", 0, 8), 0x27: ("select", 0, 5)}
 PIN_REGS = (0x0E, 0x0F, 0x10, 0x11, 0x17, 0x27)
 
@@ -577,7 +580,7 @@ class Chip:
         uio_out, uio_oe = uio_out & 0xFC | pads_out, uio_oe & 0xFC | pads_oe
         uo_mid = mid
         if active:
-            uo_mid = mid & ~0b1110 | (det.lost << 3 | int(bool(det.known and det.loaded)) << 2 | det.loaded << 1)
+            uo_mid = mid & ~0b1110 | (det.lost << 3 | det.known << 2 | det.loaded << 1)
         out = (uo_mid << 2 | irq << 1 | self.miso, uio_out, uio_oe if rst_n_pin else 0)     # no pad driven while the button is held
 
         # ---- host SPI and register bus, values during this cycle ----
@@ -596,8 +599,8 @@ class Chip:
             if det.state:
                 cov.hit("detector state", state[det.state])
             if det.state == detector_model.S_CHOOSE:
-                cov.hit("detector result", "matched" if det.known else "inferred")
-                if det.known:
+                cov.hit("detector result", "matched" if det.matched else "inferred")
+                if det.matched:
                     name = detector_model.ref.SIGNATURES[det.entry]["name"]
                     name = "SPI" if name.startswith("SPI") else name
                     if name in ("I2C", "CAN", "UART", "SPI"):
@@ -605,6 +608,7 @@ class Chip:
             for hit, event in ((auto_write and spi_d & 1, "host start"), (auto_write and not spi_d & 1, "host stop"),
                                (takes_over and det.loaded, "host takes over"), (move, "byte passed on"),
                                (take, "calibration byte"), (det.lost, "bytes lost"),
+                               (det.known, "protocol known"), (det.measure.strikes == 15 and det.loaded, "receiver found wrong"),
                                (det.confirmed, "frames confirmed"), (allowed, "gate open"),
                                (active and pads_oe, "pad pulled low")):
                 if hit:
@@ -648,6 +652,7 @@ class Chip:
                    tx_byte=move_byte if i == 1 and move else d,
                    rx_pop=(rd and mine and spi_a == 0x13 and self.rx_had[i]) or (i == 0 and (move or take)),
                    clear=wr and mine and a == 0x15)
+        det.measure.receive(*self.engines[0].received)
 
         self.rx_had = had
 

@@ -2,18 +2,25 @@
 // Register for register this is the `Detector`, `Pin`, `Frame` and `TxGate` classes of sw/model/autodetect.py; the
 // decision that follows listening (rates, signatures, loading) is in autodetect.v.
 //
-// Two phases. While `run` is high it listens and measures. After the decision, `watch` keeps a few of the same counters
-// running to count good frames for the transmit gate (`confirmed`): the measured unit and half period stay frozen.
+// Two phases. While `run` is high it listens and measures. After the decision, once a receiver has been loaded and runs,
+// `watch` keeps a few of the same counters running to judge every frame by the rules of the protocol (the `Checker` class):
+// enough good ones in a row make it `known`, more let the transmit gate open (`confirmed`), too many bad ones are `failed`.
 `default_nettype none
 module detect_measure (
     input  wire        clk,
     input  wire        clear,           // forget everything and take the present levels as the idle levels
     input  wire        run,             // listen
     input  wire        watch_start,     // one clock: forget half-seen frames before watching
-    input  wire        watch,           // detection is over: count good frames
+    input  wire        watch,           // detection is over: judge the frames
     input  wire        judge,           // we are not sending ourselves, so what is on the wire may be judged
-    input  wire [1:0]  kind,            // what is watched for: 1 UART, 2 I2C, 3 CAN, 0 nothing
+    input  wire [2:0]  prog,            // the receiver that was loaded
     input  wire [2:0]  watch_frame,     // UART: frame length - 7
+    input  wire [3:0]  data_bits,       // UART: data bits per frame
+    input  wire        want_odd,        // UART: the parity that was loaded
+    input  wire [19:0] load_unit,       // UART, CAN: the bit time that was loaded, taken over at `watch_start`
+    input  wire        got,             // the receiver delivers got_byte in this clock ...
+    input  wire        got_status,      // ... which is CAN's {stuff error, CRC ok} at the end of a frame
+    input  wire [7:0]  got_byte,
     input  wire        a,               // the two inputs, already synchronized and filtered
     input  wire        b,
     output wire        decide,          // enough has been seen: the features below are about to become final
@@ -36,22 +43,30 @@ module detect_measure (
     output wire        line_coded,
     output reg  [2:0]  lead,            // {presence, 1-Wire reset, NEC leader}
     output reg         short_low,       // a low under 15 us was seen: 1-Wire has them, a UART slow enough to mimic it not
-    output wire        confirmed        // 31 good frames in a row
+    output wire        parity_steady,   // the last bit of 11-bit frames is a parity bit: 12 in a row were right
+    output reg         parity_odd,
+    output wire        good_enough,     // enough good frames in a row, and none bad since, to call the protocol known
+    output wire        confirmed,       // 31 good frames in a row
+    output wire        failed           // 15 bad ones without `good_enough` in between: this is not the protocol
 );
   localparam [19:0] SAT = 20'hFFFFF;
   localparam [7:0]  DECIDE_EDGES = 8'd255;       // on one input: all that its counter holds
   localparam [7:0]  MIN_EDGES = 8'd8, LEARN_EDGES = 8'd12;
   localparam [6:0]  PAUSE_UNITS = 7'd11;
   localparam [3:0]  FRAMES_NEEDED = 4'd12;
-  localparam [1:0]  K_UART = 2'd1, K_I2C = 2'd2, K_CAN = 2'd3;
+  localparam [4:0]  KNOWN_FRAMES = 5'd15, KNOWN_BURSTS = 5'd4;    // UART frames; clocked bursts and CAN frames
+  localparam [2:0]  P_CLOCKED = 3'd1, P_CLOCKED9 = 3'd2, P_CAN = 3'd3, P_UART_RX = 3'd4, P_UART_PARITY = 3'd6;
 
   wire listen  = run && !decide;
   wire step    = listen || watch;                  // time passes
   wire judging = listen || (watch && judge);       // edges and frames count
+  wire is_uart = prog == P_UART_RX || prog == P_UART_PARITY;
+  wire is_sync = prog == P_CLOCKED || prog == P_CLOCKED9;            // clocked
 
   // ---- per input ----
   wire [1:0]  in = {b, a};
   reg  [1:0]  level, idle, gapped, not8, not9, pending;   // pending: the latest edge is not yet counted high or low
+  reg  [1:0]  start_seen;              // since this input's latest edge the other one fell while this one was high
   reg  [19:0] width    [0:1];          // clocks the present level has lasted
   reg  [19:0] shortest [0:1];
   reg  [7:0]  edges    [0:1];
@@ -64,6 +79,8 @@ module detect_measure (
   wire [1:0]  long_pulse;              // width >= 4 * shortest: a gap
   wire [1:0]  much_shorter;            // width < 3/4 of the shortest so far
   wire [1:0]  is_clock;
+  wire [1:0]  add_high, add_low;       // an edge is counted as made while the other input was high / low
+  wire [1:0]  fell;                    // ... it was a fall, and the other input has not changed since
 
   genvar p;
   generate
@@ -73,12 +90,13 @@ module detect_measure (
       wire        other_chg  = chg[1-p];
       // a data edge within a quarter half period before the other input's edge belongs to that edge
       wire [19:0] quarter    = (edges[1-p] >= 8'd3) ? {2'd0, shortest[1-p][19:2]} : 20'd0;
-      wire        settle     = (pending[p] || chg[p]) && listen && (other_chg || w_next >= quarter);
+      wire        settle     = (pending[p] || chg[p]) && step && (other_chg || w_next >= quarter);
       // the edge before this one was never counted: count it now, against the other level as it is at this edge
-      wire        stale      = pending[p] && chg[p] && listen;
+      wire        stale      = pending[p] && chg[p] && step;
       wire        was_other  = (p == 1 && chg[0]) ? in[0] : level[1-p];
-      wire        add_high   = (stale && was_other) || (settle && in[1-p]);
-      wire        add_low    = (stale && !was_other) || (settle && !in[1-p]);
+      assign add_high[p]     = (stale && was_other) || (settle && in[1-p]);
+      assign add_low[p]      = (stale && !was_other) || (settle && !in[1-p]);
+      assign fell[p]         = settle && !in[p] && !other_chg;
       wire        shorter    = w < shortest[p];
       // the shortest pulse including the one that just ended (frozen once detection is over)
       wire [19:0] new_short  = (shorter && !watch) ? w : shortest[p];
@@ -89,6 +107,8 @@ module detect_measure (
       wire        end_cut    = run && decide && long_pulse[p];                         // or is cut off by silence
       wire        ended      = (gap_seen || end_cut) && (burst[p] != 0);
       wire [1:0]  this_level = level[p] ? 2'b10 : 2'b01;
+      // I2C: after whole bytes and one more rising clock edge, a START without a STOP: count afresh from this edge
+      wire        again      = start_seen[p] && burst18[p] == 5'd2;
 
       assign long_pulse[p]   = {2'd0, w} >= {shortest[p], 2'b00};
       assign much_shorter[p] = w < shortest[p] - (shortest[p] >> 2);
@@ -98,9 +118,9 @@ module detect_measure (
         if (clear) begin
           level[p] <= in[p];  idle[p] <= in[p];  width[p] <= 0;  shortest[p] <= SAT;  gapped[p] <= 1'b0;
           edges[p] <= 0;  stretched[p] <= 0;  ch_high[p] <= 0;  ch_low[p] <= 0;  burst[p] <= 0;  burst18[p] <= 0;
-          not8[p] <= 1'b0;  not9[p] <= 1'b0;  pending[p] <= 1'b0;
+          not8[p] <= 1'b0;  not9[p] <= 1'b0;  pending[p] <= 1'b0;  start_seen[p] <= 1'b0;
         end else if (watch_start) begin
-          level[p] <= in[p];  width[p] <= 0;  burst[p] <= 0;  burst18[p] <= 0;
+          level[p] <= in[p];  width[p] <= 0;  burst[p] <= 0;  burst18[p] <= 0;  pending[p] <= 1'b0;  start_seen[p] <= 1'b0;
         end else begin
           if (ended) begin
             if (gapped[p]) begin                                 // the burst before the first gap may be a partial one
@@ -118,9 +138,12 @@ module detect_measure (
               burst[p] <= 8'd1;  burst18[p] <= 5'd1;
             end else if (burst[p] != 8'hFF) begin
               burst[p] <= burst[p] + 8'd1;
-              burst18[p] <= (burst18[p] == 5'd17) ? 5'd0 : burst18[p] + 5'd1;
+              burst18[p] <= again ? 5'd1 : (burst18[p] == 5'd17) ? 5'd0 : burst18[p] + 5'd1;
             end
           end
+          if (chg[p] && step)           start_seen[p] <= 1'b0;
+          else if (fell[1-p] && in[p])  start_seen[p] <= 1'b1;
+          if (step) pending[p] <= (pending[p] || chg[p]) && !settle;
           if (chg[p] && listen) begin
             if (edges[p] != 0) begin                             // the pulse that just ended is complete
               shortest[p] <= new_short;
@@ -134,9 +157,8 @@ module detect_measure (
             if (edges[p] != 8'hFF) edges[p] <= edges[p] + 8'd1;
           end
           if (listen) begin
-            pending[p] <= (pending[p] || chg[p]) && !settle;
-            if (add_high && ch_high[p] != 8'hFF) ch_high[p] <= ch_high[p] + 8'd1;
-            if (add_low  && ch_low[p]  != 8'hFF) ch_low[p]  <= ch_low[p]  + 8'd1;
+            if (add_high[p] && ch_high[p] != 8'hFF) ch_high[p] <= ch_high[p] + 8'd1;
+            if (add_low[p]  && ch_low[p]  != 8'hFF) ch_low[p]  <= ch_low[p]  + 8'd1;
           end
         end
       end
@@ -236,27 +258,16 @@ module detect_measure (
 
   assign unit = unit_r;
 
-  // ---- watching: what one edge of A says about a UART or CAN sender ----
   wire       stuffed  = burst_units >= 6'd30 && burst_run <= 4'd5;
-  wire       edge_w   = watch && judge && chg[0];
-  wire       w_off    = rounded == 7'd0 || (!pause && remainder > (unit_r >> 2));
-  wire [5:0] at_end;                   // the frame trial of this length has reached its stop bit
-  wire       uart_off = edge_w && kind == K_UART && w_off;            // a pulse off the bit grid: not this UART
-  wire       uart_end = watch && kind == K_UART && at_end[watch_frame];
-  wire       w_pause  = pause && level[0];                             // CAN: a pause after a frame
-  wire       can_edge = edge_w && kind == K_CAN;
-  wire       bits_add = measure && !pause || can_edge && !w_pause;
-  wire       bits_end = measure && pause || can_edge && w_pause;
 
   always @(posedge clk) begin
     if (clear) unit_r <= SAT;
     else if (listen) unit_r <= unit1;
+    else if (watch_start && !is_sync) unit_r <= load_unit;     // from here on frames are judged as the receiver is set
 
-    if (clear || restart || watch_start) begin
+    if (clear || restart || (measure && pause)) begin
       burst_units <= 0;  burst_run <= 0;
-    end else if (bits_end) begin
-      burst_units <= 0;  burst_run <= 0;
-    end else if (bits_add) begin
+    end else if (measure) begin
       burst_units <= (bu_sum > 8'd63) ? 6'd63 : bu_sum[5:0];
       if (run_len > burst_run) burst_run <= run_len;
     end
@@ -293,9 +304,12 @@ module detect_measure (
     else if ((measure && pause && stuffed) || (run && decide && stuffed && long_quiet)) can_shape <= 1'b1;
 
   assign on_grid    = measured >= MIN_EDGES && {5'd0, off_grid} <= {1'b0, measured >> 5};
-  assign low_le9    = max_low != 0 && max_low <= 4'd9;
+  assign low_le9    = max_low != 0 && max_low <= (frame_length == 4'd11 ? 4'd10 : 4'd9);      // start, data and parity bits
   // only the level that is not idle counts: a gap between two words says nothing about the code
   assign line_coded = measured >= 8'd32 && (line_idle ? max_low : max_high) <= 4'd2;
+
+  wire [5:0] at_end;                   // the frame trial of this length has reached its stop bit
+  wire [5:0] in_frame, at_start, all_read;   // it is in a frame; at its start bit; past its data bits, or in no frame
 
   // ---- frame trials: for each length, how many frames in a row end with the line idle? ----
   // No timers: the bit-time counter restarts on every edge and gives one mid-bit strobe per bit time, shared by all
@@ -327,6 +341,9 @@ module detect_measure (
       wire [3:0] more = (streak == 4'hF) ? 4'hF : streak + 4'd1;
       wire      good = at_end[f] && stop_good;
 
+      assign in_frame[f] = running;
+      assign at_start[f] = bits == 4'd0;
+      assign all_read[f] = !running || bits > data_bits;
       assign at_end[f] = running && judging && strobe && bits == LAST;
       assign beats[f]  = good && streak == best && best != 4'hF;
       assign reaches[f] = good && more == best;
@@ -351,6 +368,21 @@ module detect_measure (
     end
   endgenerate
 
+  // The bits of the 11-bit trial, except the stop bit, give the parity: always the same if the last one is a parity bit.
+  reg        odd;                      // of the frame under way
+  reg  [3:0] same_parity;              // good frames in a row with the parity `parity_odd`
+  always @(posedge clk) begin
+    if (chg[0]) begin if (!in_frame[4] || restart || flip) odd <= 1'b0; end
+    else if (strobe) odd <= odd ^ level[0];                    // starts at 0 with each frame; the start bit is a 0
+    if (forget) same_parity <= 0;
+    else if (listen && at_end[4]) begin
+      parity_odd  <= odd;
+      same_parity <= !stop_good ? 4'd0 : (odd != parity_odd || same_parity == 0) ? 4'd1 :
+                     (same_parity == 4'hF) ? 4'hF : same_parity + 4'd1;
+    end
+  end
+  assign parity_steady = same_parity >= FRAMES_NEEDED;
+
   function [2:0] first(input [5:0] set);
     first = set[0] ? 3'd0 : set[1] ? 3'd1 : set[2] ? 3'd2 : set[3] ? 3'd3 : set[4] ? 3'd4 : 3'd5;
   endfunction
@@ -369,37 +401,87 @@ module detect_measure (
     end
   end
   // On a tie the shortest length, with one exception: 8E1 frames (11) also pass as shorter ones, which would be received
-  // wrongly. So a tie with 11 is 11, which nothing receives, unless 10, what nearly every sender uses, is in it too.
+  // wrongly. So a tie with 11 is 11, unless 10, what nearly every sender uses, is in it too.
   wire [3:0] length = (has11 && !has10) ? 4'd11 : {1'b0, best_index} + 4'd7;
   assign frame_length = (best >= FRAMES_NEEDED) ? length : 4'd0;
 
-  // ---- good frames in a row, for the transmit gate ----
-  reg [4:0] count;
-  reg       bad;                       // the burst under way has something wrong with it, or is not whole
-  wire      ci        = clock_is_b;    // the clock input
-  wire      i2c_edge  = watch && judge && kind == K_I2C && chg[ci];
-  wire      whole     = !bad && burst18[ci] == 5'd2;
-  wire [4:0] one_more = (count == 5'd31) ? 5'd31 : count + 5'd1;
+  // ==== watching: is every frame what the loaded receiver takes it for? ====
+  // UART: every edge on the grid of the loaded bit time, the stop bit and the parity right, and the byte that the receiver
+  // delivered the same as the one read here. The two sample differently: here every edge sets the timing right again.
+  reg  [7:0] got_r, byte_r;
+  reg        got_now, status_now;      // registered: the engine's logic in front of these is long
+  reg        stopped, same;            // the latest frame ended well; its byte agreed
+  reg        bad;                      // clocked: something is wrong with the burst under way, or it is not whole
+  reg        late;                     // clocked: since the clock's edge the data moved where it must hold still
+
+  wire       edge_w     = watch && judge && is_uart && chg[0];
+  wire       off_grid_w = edge_w && (rounded == 7'd0 || (!pause && remainder > (unit_r >> 2)));
+  wire       start_w    = edge_w && !in_frame[watch_frame] && in[0] != line_idle;
+  wire       end_w      = watch && is_uart && at_end[watch_frame];
+  wire       end_good   = stop_good && (prog != P_UART_PARITY || odd == want_odd);
+  wire       uart_pass  = start_w && stopped && same && !off_grid_w;
+  wire       uart_fail  = off_grid_w || (start_w && stopped && !same) || (end_w && !end_good);
+  wire [7:0] differs    = (got_r ^ byte_r) & (8'hFF >> (4'd8 - data_bits));
 
   always @(posedge clk) begin
-    if (clear || watch_start) begin
-      count <= 0;  bad <= 1'b1;
-    end else if (silent) begin             // 17 ms with nothing: the sender may be gone, confirm it again
-      count <= 0;  bad <= 1'b1;
-    end else if (uart_off) begin
-      count <= 0;
-    end else if (uart_end) begin
-      count <= stop_good ? one_more : 5'd0;
-    end else if (i2c_edge) begin
-      if (long_pulse[ci]) begin count <= whole ? one_more : 5'd0;  bad <= 1'b0; end
-      else if (much_shorter[ci]) begin count <= 0;  bad <= 1'b1; end
-    end else if (can_edge) begin
-      if (w_pause) begin count <= (!bad && stuffed) ? one_more : 5'd0;  bad <= 1'b0; end
-      else if (w_off) begin count <= 0;  bad <= 1'b1; end
+    got_now <= got;  status_now <= got_status;
+    if (got) got_r <= got_byte;
+    // the data bits: every strobe in a frame but those of the start bit, the parity bit and the stop bit
+    if (strobe && !at_start[watch_frame] && !all_read[watch_frame]) byte_r <= {byte_r[6:0], level[0]};
+    if (watch_start || start_w) begin
+      stopped <= 1'b0;  same <= 1'b0;
+    end else begin
+      if (end_w) stopped <= end_good;
+      if (got_now) same <= differs == 8'd0 && all_read[watch_frame];
     end
   end
 
-  assign confirmed = kind != 2'd0 && count == 5'd31;
+  // SPI, I2C: the clocks between two gaps are whole bytes, at the speed measured, and the data moves only in the half of
+  // the clock in which it may; for I2C that is while the clock is low, except for START and STOP.
+  wire       ci        = clock_is_b;                           // the clock input; the data input is d
+  wire       nine      = prog == P_CLOCKED9;
+  wire       edge_c    = watch && judge && is_sync && chg[ci];
+  wire       restarts  = nine && start_seen[ci] && burst18[ci] == 5'd2;
+  wire       whole     = nine ? burst18[ci] == 5'd2 : burst[ci][3:0] == 4'd0;
+  wire       burst_end = edge_c && long_pulse[ci] && burst[ci] != 0 && !bad;
+  wire       breaks    = edge_c && !long_pulse[ci] && (much_shorter[ci] || (late && !restarts));
+  always @(posedge clk) begin
+    if (watch_start) begin
+      bad <= 1'b1;  late <= 1'b0;
+    end else begin
+      if (edge_c && long_pulse[ci]) bad <= 1'b0;
+      else if (breaks)              bad <= 1'b1;
+      late <= (late && !chg[ci]) || ((nine || !data_falling) ? add_high[d] : add_low[d]);
+    end
+  end
+
+  // CAN: what the receiver says at the end of a frame
+  wire       can_end   = watch && judge && prog == P_CAN && got_now && status_now;
+  wire       can_good  = got_r[1:0] == 2'b01;
+
+  wire       pass   = uart_pass || (burst_end && whole) || (can_end && can_good);
+  wire       fail   = uart_fail || (burst_end && !whole) || (breaks && !bad) || (can_end && !can_good);
+  // SPI words of other lengths are received too, they only never make it `known`
+  wire       strike = fail && !(burst_end && !nine);
+  wire [4:0] enough = is_uart ? KNOWN_FRAMES : KNOWN_BURSTS;
+  reg  [4:0] count;                    // good ones in a row
+  reg  [3:0] strikes;
+
+  always @(posedge clk) begin
+    if (clear || watch_start) begin
+      count <= 0;  strikes <= 0;
+    end else if (fail) begin
+      count <= 0;
+      if (strike && strikes != 4'hF) strikes <= strikes + 4'd1;
+    end else if (pass) begin
+      if (count != 5'd31) count <= count + 5'd1;
+      if (count + 5'd1 >= enough) strikes <= 0;
+    end else if (silent && count > enough) count <= enough;   // 17 ms with nothing: before sending, confirm again
+  end
+
+  assign good_enough = watch && count >= enough;
+  assign confirmed   = watch && count == 5'd31;
+  assign failed      = watch && strikes == 4'hF;
 
 `ifdef DETECT_PROOF
   `include "detect_timing_proof.vh"

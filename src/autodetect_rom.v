@@ -63,6 +63,19 @@ module autodetect_programs (
       {3'd5, 5'd1}: word = 56'h00838828080402;
       {3'd5, 5'd2}: word = 56'h00039010080423;
       {3'd5, 5'd3}: word = 56'h00038040000000;
+      // 6: uart_rx_parity
+      {3'd6, 5'd0}: word = 56'h000000000000e1;
+      {3'd6, 5'd1}: word = 56'h000100000000e2;
+      {3'd6, 5'd2}: word = 56'h0083f0480c0603;
+      {3'd6, 5'd3}: word = 56'h0003e8100c0624;
+      {3'd6, 5'd4}: word = 56'h00000000980c05;
+      {3'd6, 5'd5}: word = 56'h000000002814e7;
+      {3'd6, 5'd6}: word = 56'h00000000281507;
+      {3'd6, 5'd7}: word = 56'h00030000201008;
+      {3'd6, 5'd8}: word = 56'h000000002c1709;
+      {3'd6, 5'd9}: word = 56'h000028000000e1;
+      {3'd6, 5'd10}: word = 56'h000300202c160b;
+      {3'd6, 5'd11}: word = 56'h000000202c1700;
       default: word = 56'd0;
     endcase
   end
@@ -80,45 +93,52 @@ module autodetect_signatures (
   always @* begin
     case (index)
       4'd0: begin mask = 16'h0101; value = 16'h0100; prog = 3'd0; end   // NEC infrared
-      4'd1: begin mask = 16'h0621; value = 16'h0600; prog = 3'd0; end   // 1-Wire
+      4'd1: begin mask = 16'h0721; value = 16'h0600; prog = 3'd0; end   // 1-Wire
       4'd2: begin mask = 16'h801d; value = 16'h801d; prog = 3'd2; end   // I2C
       4'd3: begin mask = 16'h801d; value = 16'h0011; prog = 3'd1; end   // SPI mode 0
       4'd4: begin mask = 16'h801d; value = 16'h0009; prog = 3'd1; end   // SPI mode 1
       4'd5: begin mask = 16'h801d; value = 16'h000d; prog = 3'd1; end   // SPI mode 2
       4'd6: begin mask = 16'h801d; value = 16'h0015; prog = 3'd1; end   // SPI mode 3
-      4'd7: begin mask = 16'h6823; value = 16'h2822; prog = 3'd3; end   // CAN
-      4'd8: begin mask = 16'h50e3; value = 16'h10e2; prog = 3'd4; end   // UART
+      4'd7: begin mask = 16'h69a3; value = 16'h2822; prog = 3'd3; end   // CAN
+      4'd8: begin mask = 16'h51e3; value = 16'h10e2; prog = 3'd4; end   // UART
       default: begin mask = 16'h0000; value = 16'h0000; prog = 3'd0; end
     endcase
   end
 endmodule
 
-// Window `index`: the bit times in clocks that are within 3 % of one standard bit rate (at 60 MHz).
+// Window `index`: bit times in clocks that are within 3 % of a standard bit rate (at 60 MHz), and the timing to
+// receive them with: `period` clocks per tick, and half a clock more if `half`; 8 ticks per bit.
 module autodetect_rates (
-    input  wire [3:0]  index,
+    input  wire [4:0]  index,
     output reg  [19:0] lowest,
     output reg  [19:0] highest,
-    output wire        is_can
+    output reg         half,
+    output reg  [15:0] period,
+    output wire        is_can,
+    output wire        last
 );
-  assign is_can = (index >= 4'd12);
+  assign is_can = (index >= 5'd13);
+  assign last = (index == 5'd16);
   always @* begin
     case (index)
-      4'd0: begin lowest = 20'd48500; highest = 20'd51500; end   // 1200
-      4'd1: begin lowest = 20'd24250; highest = 20'd25750; end   // 2400
-      4'd2: begin lowest = 20'd12125; highest = 20'd12875; end   // 4800
-      4'd3: begin lowest = 20'd6063; highest = 20'd6437; end   // 9600
-      4'd4: begin lowest = 20'd3032; highest = 20'd3218; end   // 19200
-      4'd5: begin lowest = 20'd1516; highest = 20'd1609; end   // 38400
-      4'd6: begin lowest = 20'd1011; highest = 20'd1072; end   // 57600
-      4'd7: begin lowest = 20'd506; highest = 20'd536; end   // 115200
-      4'd8: begin lowest = 20'd253; highest = 20'd268; end   // 230400
-      4'd9: begin lowest = 20'd127; highest = 20'd134; end   // 460800
-      4'd10: begin lowest = 20'd64; highest = 20'd67; end   // 921600
-      4'd11: begin lowest = 20'd59; highest = 20'd61; end   // 1000000
-      4'd12: begin lowest = 20'd466; highest = 20'd494; end   // 125000
-      4'd13: begin lowest = 20'd233; highest = 20'd247; end   // 250000
-      4'd14: begin lowest = 20'd117; highest = 20'd123; end   // 500000
-      4'd15: begin lowest = 20'd59; highest = 20'd61; end   // 1000000
+      5'd0: begin lowest = 20'd48500; highest = 20'd51500; half = 1'b0; period = 16'd6250; end   // 1200
+      5'd1: begin lowest = 20'd24250; highest = 20'd25750; half = 1'b0; period = 16'd3125; end   // 2400
+      5'd2: begin lowest = 20'd12125; highest = 20'd12875; half = 1'b1; period = 16'd1562; end   // 4800
+      5'd3: begin lowest = 20'd6063; highest = 20'd6437; half = 1'b1; period = 16'd781; end   // 9600
+      5'd4: begin lowest = 20'd3032; highest = 20'd3218; half = 1'b1; period = 16'd390; end   // 19200
+      5'd5: begin lowest = 20'd1516; highest = 20'd1609; half = 1'b1; period = 16'd195; end   // 38400
+      5'd6: begin lowest = 20'd1011; highest = 20'd1072; half = 1'b0; period = 16'd130; end   // 57600
+      5'd7: begin lowest = 20'd506; highest = 20'd536; half = 1'b0; period = 16'd65; end   // 115200
+      5'd8: begin lowest = 20'd253; highest = 20'd268; half = 1'b1; period = 16'd32; end   // 230400
+      5'd9: begin lowest = 20'd127; highest = 20'd127; half = 1'b0; period = 16'd16; end   // 460800
+      5'd10: begin lowest = 20'd128; highest = 20'd134; half = 1'b1; period = 16'd16; end   // 460800
+      5'd11: begin lowest = 20'd64; highest = 20'd66; half = 1'b0; period = 16'd8; end   // 921600
+      5'd12: begin lowest = 20'd59; highest = 20'd61; half = 1'b1; period = 16'd7; end   // 1000000
+      5'd13: begin lowest = 20'd466; highest = 20'd494; half = 1'b0; period = 16'd60; end   // 125000
+      5'd14: begin lowest = 20'd233; highest = 20'd247; half = 1'b0; period = 16'd30; end   // 250000
+      5'd15: begin lowest = 20'd117; highest = 20'd123; half = 1'b0; period = 16'd15; end   // 500000
+      5'd16: begin lowest = 20'd59; highest = 20'd61; half = 1'b1; period = 16'd7; end   // 1000000
+      default: begin lowest = 20'hFFFFF; highest = 20'd0; half = 1'b0; period = 16'd0; end
     endcase
   end
 endmodule

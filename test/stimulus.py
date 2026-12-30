@@ -7,6 +7,7 @@
 #
 # Constraints (the documented domain): SPI half period of at least 3 clocks, CRC width 1..16.
 
+import itertools
 import os
 import random
 import sys
@@ -289,12 +290,19 @@ def traffic(kind, rng):
                 a = new
             for x, y in hold(half * rng.choice([6, 12]), a, idle):
                 yield (y, x) if swap else (x, y)
-    elif kind == "i2c":                                     # SDA on P11, SCL on P12
+    elif kind in ("i2c", "i2cread"):                        # SDA on P11, SCL on P12
         while True:
             yield from hold(half * 12, 1, 1)
             yield from hold(half, 0, 1)                     # START
             sda = 0
-            for _ in range(rng.randrange(1, 4) * 9):
+            length, first = rng.randrange(1, 4) * 9, rng.randrange(1, 3) * 9 if kind == "i2cread" else 0
+            for i in range(length + first):
+                if first and i == first:                    # a repeated START
+                    yield from hold(half // 2, sda, 0)
+                    yield from hold(half - half // 2, 1, 0)
+                    yield from hold(half // 2, 1, 1)
+                    yield from hold(half - half // 2, 0, 1)
+                    sda = 0
                 yield from hold(half // 2, sda, 0)
                 sda = rng.randrange(2)
                 yield from hold(half - half // 2, sda, 0)
@@ -304,9 +312,11 @@ def traffic(kind, rng):
             yield from hold(half, 0, 1)                     # STOP
     else:                                                   # one asynchronous wire, the other one noise
         other = noise(rng)
-        bit = {"can": 120, "uartfast": 60}.get(kind, 64)   # 60: no tick period comes within 3 %
+        bit = {"can": 120, "can1m": 60, "uart1m": 60}.get(kind, 64)       # 60: 4 ticks per bit
         sent = 0
-        while True:
+        for clock in itertools.count():
+            if kind == "turncoat" and clock == 100:         # a good UART, and then something else on the same wire
+                kind = "junk"
             if kind == "uart30":
                 # 30 good frames, then a pulse off the bit grid, over and over: one frame short of what opens the gate
                 sent += 1
@@ -314,11 +324,12 @@ def traffic(kind, rng):
                     for n, level in ((20 * bit, 1), (bit * 3 // 2, 0), (20 * bit, 1)):
                         for _ in range(n):
                             yield level, next(other)
-            if kind in ("uart", "uart7", "uartfast", "uart30"):
+            if kind in ("uart", "uart7", "uart1m", "uart30", "uartpar", "turncoat"):
                 data = 7 if kind == "uart7" else 8
                 word = rng.getrandbits(data)
-                levels = [0] + [word >> i & 1 for i in range(data)] + [1] * rng.choice([1, 1, 2, 3, 14])
-            elif kind == "can":
+                parity = [(word.bit_count() + 1) & 1] if kind == "uartpar" else []          # odd
+                levels = [0] + [word >> i & 1 for i in range(data)] + parity + [1] * rng.choice([1, 1, 2, 3, 14])
+            elif kind.startswith("can"):
                 levels = can_frame.frame(rng.getrandbits(11), [rng.getrandbits(8) for _ in range(rng.randrange(3))])[1]
                 levels = levels + [1, 0] + [1] * rng.choice([11, 14, 25])
             else:                                           # "junk": pulses of no particular length
@@ -331,7 +342,8 @@ def traffic(kind, rng):
 
 # (what is on the bus, seed, clocks) of the detector sessions of the random tests
 DETECTOR_SESSIONS = [("spi", 800, 80000), ("i2c", 811, 80000), ("uart", 812, 100000), ("can", 803, 200000),
-                     ("uart7", 804, 100000), ("uartfast", 805, 80000), ("junk", 806, 60000),
+                     ("uart7", 804, 100000), ("uart1m", 805, 80000), ("junk", 806, 60000),
+                     ("uartpar", 807, 100000), ("can1m", 808, 120000), ("i2cread", 809, 100000), ("turncoat", 810, 260000),
                      ("uart30", 812, 200000)]
 
 

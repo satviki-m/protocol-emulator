@@ -202,7 +202,7 @@ BYTES = [RNG.randrange(256) for _ in range(48)]
 
 class KnownTest(unittest.TestCase):
     def known(self, result, name):
-        self.assertEqual((result["protocol"], result["known"]), (name, True), result)
+        self.assertEqual((result["protocol"], result["matched"]), (name, True), result)
         return result["parameters"]
 
     def test_uart(self):
@@ -231,12 +231,19 @@ class KnownTest(unittest.TestCase):
             p = self.known(detect(can(frames, rate), "bus", jitter=0.02 / rate), "CAN")
             self.assertEqual(p["period"], CLOCK // rate // 8)
 
-    def test_named_but_too_fast_to_receive(self):
+    def test_1_mbit(self):
         frames = [(0x123, [0xA5]), (0x2A3, [0x11, 0x00, 0xFF]), (0x7FF, [0xFF] * 8), (0x555, [0x0F])]
-        for wave, pins, name in ((can(frames, 1000000), ("bus",), "CAN"),             # 7.5 clocks per tick
-                                 (spi(BYTES[:12], 10000000, 0, False), ("mosi", "clk"), "SPI mode 0")):
-            result = detect(wave, *pins)
-            self.assertEqual((result["protocol"], result["program"]), (name, None), result)
+        for wave, pin, name in ((can(frames, 1000000), "bus", "CAN"), (bursts(BYTES, 1000000), "rx", "UART")):
+            self.assertEqual(self.known(detect(wave, pin), name)["period"], 7.5)
+
+    def test_parity(self):
+        for parity in (0, 1):
+            result = detect(uart(BYTES * 2, 115200, parity=parity, gap=1), "rx")
+            self.assertEqual((self.known(result, "UART")["parity"], result["program"]), (parity, "uart_rx_parity"))
+
+    def test_named_but_too_fast_to_receive(self):
+        result = detect(spi(BYTES[:12], 10000000, 0, False), "mosi", "clk")
+        self.assertEqual((result["protocol"], result["program"]), ("SPI mode 0", None), result)
 
     def test_one_wire(self):
         self.known(detect(one_wire(0xCC), "dq"), "1-Wire")
@@ -252,7 +259,7 @@ class MadeUpProtocolTest(unittest.TestCase):
                 words = [b & ((1 << data_bits) - 1) for b in BYTES]
                 result = detect(made_up_async(words, bit_us * US, data_bits, idle), "rx", jitter=0.02 * bit_us * US)
                 p = result["parameters"]
-                self.assertEqual((result["protocol"], result["known"], result["program"]), ("asynchronous", False, "uart_rx"))
+                self.assertEqual((result["protocol"], result["matched"], result["program"]), ("asynchronous", False, "uart_rx"))
                 self.assertEqual((p["frame_length"], p["idle"]), (data_bits + 2, idle))
                 self.assertLess(abs(p["unit"] - bit_us * US * CLOCK), 0.05 * bit_us * US * CLOCK)
 
@@ -289,7 +296,7 @@ class MadeUpProtocolTest(unittest.TestCase):
             wave.wait(10 * US)
         result = detect(wave, "d", "c")
         # data that changes in both halves of the clock gives no edge to sample on: better silent than wrong
-        self.assertEqual((result["protocol"], result["known"], result["program"]), ("unknown", False, None))
+        self.assertEqual((result["protocol"], result["matched"], result["program"]), ("unknown", False, None))
 
     def test_what_it_will_not_guess(self):
         rng = random.Random(3)
@@ -306,7 +313,7 @@ class MadeUpProtocolTest(unittest.TestCase):
         for name, wave in (("noise", noise), ("manchester", manchester), ("one byte", uart([0x41], 9600))):
             with self.subTest(name):
                 result = detect(wave, "rx")
-                self.assertEqual((result["protocol"], result["known"], result["program"]), ("unknown", False, None))
+                self.assertEqual((result["protocol"], result["matched"], result["program"]), ("unknown", False, None))
 
     def test_random_noise_is_never_a_known_protocol(self):
         for seed in range(40):
@@ -318,7 +325,7 @@ class MadeUpProtocolTest(unittest.TestCase):
                 wave.set(**{name: 1 - wave.now[name]})
             for b in ("b", None):
                 with self.subTest(seed=seed, b=b):
-                    self.assertFalse(detect(wave, "a", b)["known"])
+                    self.assertFalse(detect(wave, "a", b)["matched"])
 
 
 class ModelTest(unittest.TestCase):
@@ -348,6 +355,16 @@ class ModelTest(unittest.TestCase):
             self.assertEqual(signature["value"] & ~signature["mask"], 0)
             self.assertLess(signature["mask"], 1 << 16)
             self.assertIs(autodetect.match(signature["value"], (signature,)), signature)
+
+    def test_no_features_match_two_signatures(self):
+        for i, one in enumerate(autodetect.SIGNATURES):
+            for other in autodetect.SIGNATURES[i + 1:]:
+                self.assertTrue((one["value"] ^ other["value"]) & one["mask"] & other["mask"], (one["name"], other["name"]))
+
+    def test_every_rate_is_received_within_its_tolerance(self):
+        for lowest, highest, _, period, rate in autodetect.RATE_WINDOWS:
+            for bit in (lowest, highest, CLOCK / rate):
+                self.assertLess(abs(8 * period / bit - 1), 0.034)
 
     def test_loader(self):
         for name in ("clocked_rx", "clocked_rx9", "uart_rx", "can_frame_rx_var"):
@@ -384,12 +401,53 @@ def traffic():
             ("CAN", can(frames, 500000), ("bus",)))
 
 
+class CheckerTest(unittest.TestCase):
+    """`known`: the frames received after the match obey the protocol, and none has been wrong since."""
+
+    def checked(self, wave, pins, *more):
+        """The checker of the receiver found in `wave`, after watching `wave` and then each of `more`."""
+        checker = autodetect.Checker(detect(wave, *pins), (1, 1))
+        seen = []
+        for w in (wave,) + more:
+            runs = w.segments(pins + (None,) * (2 - len(pins)), CLOCK)
+            for a, b, n in runs[:-1] + [runs[-1][:2] + (CLOCK // 1000,)]:
+                checker.segment(a, b, n)
+            seen.append(checker.known)
+        return seen, checker
+
+    def test_known_after_good_frames_only(self):
+        for name, wave, pins in traffic():
+            with self.subTest(name):
+                self.assertEqual(self.checked(wave, pins)[0], [True])
+
+    def test_one_bad_frame_withdraws_it(self):
+        good = uart(BYTES, 115200, gap=1)
+        low = Wave(rx=1)
+        low.wait(1e-3)
+        low.set(rx=0)
+        low.wait(12 / 115200)                                  # no stop bit
+        low.set(rx=1)
+        self.assertEqual(self.checked(good, ("rx",), low)[0], [True, False])
+        frames = [(0x100 + i, [i, 0xA5]) for i in range(40)]
+        wrong_rate = can(frames[:2], 250000)
+        self.assertEqual(self.checked(can(frames, 500000), ("bus",), wrong_rate)[0], [True, False])
+
+    def test_wrong_parity_withdraws_it(self):
+        even, odd = (uart(BYTES * 2, 115200, parity=p, gap=1) for p in (0, 1))
+        seen, checker = self.checked(even, ("rx",), odd, odd)
+        self.assertEqual((seen, checker.failed), ([True, False, False], True))
+
+    def test_another_speed_fails(self):
+        seen, checker = self.checked(uart(BYTES, 115200, gap=1), ("rx",), uart(BYTES, 57600, gap=1))
+        self.assertEqual((seen, checker.failed), ([True, False], True))
+
+
 class TransmitSafeguardTest(unittest.TestCase):
     def test_allowed_with_every_safeguard(self):
         for name, wave, pins in traffic():
             with self.subTest(name):
                 result = detect(wave, *pins)
-                self.assertEqual((result["protocol"], result["known"]), (name, True))
+                self.assertEqual((result["protocol"], result["matched"]), (name, True))
                 self.assertTrue(watch(result, wave, pins).allowed)
 
     def test_each_safeguard_is_needed(self):
@@ -397,8 +455,8 @@ class TransmitSafeguardTest(unittest.TestCase):
             with self.subTest(name):
                 result = detect(wave, *pins)
                 # 1: the same timing, but not a signature match
-                self.assertFalse(watch(dict(result, known=False), wave, pins).allowed)
-                self.assertIsNone(autodetect.load_tx(dict(result, known=False)))
+                self.assertFalse(watch(dict(result, matched=False), wave, pins).allowed)
+                self.assertIsNone(autodetect.load_tx(dict(result, matched=False)))
                 # 3: the enable pin low, or high ever since reset
                 self.assertFalse(watch(result, wave, pins, enable=0).allowed)
                 gate = autodetect.TxGate(result)
@@ -458,10 +516,10 @@ class StressFindingsTest(unittest.TestCase):
 
     def test_zero_bytes_with_parity_are_not_a_pause(self):
         result = detect(uart([0, 3, 0, 5, 0, 9] * 30, 9600, parity=0), "rx")
-        self.assertEqual((result["parameters"]["idle"], result["known"]), (1, False))
+        self.assertEqual((result["parameters"]["idle"], result["parameters"]["frame_length"]), (1, 11))
 
     def test_a_short_capture_is_not_enough_for_a_known_uart(self):
-        self.assertFalse(detect(uart(BYTES[:4], 57600, parity=0), "rx")["known"])
+        self.assertFalse(detect(uart(BYTES[:4], 57600, parity=0), "rx")["matched"])
 
     def test_spi_with_a_short_gap_between_bytes(self):
         wave, half = Wave(clk=0, mosi=1), 1 * US

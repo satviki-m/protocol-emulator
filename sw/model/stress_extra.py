@@ -133,7 +133,21 @@ def random_levels(rng):
     return wave, NOTHING, bit
 
 
+def uart_1m(rng):
+    bit = CLOCK / 1000000 * rng.uniform(0.985, 1.015)
+    words = [rng.randrange(256) for _ in range(150)]
+    wave = stress.async_wave(words, bit, 8, gap=lambda: 30 if rng.random() < 0.2 else rng.choice((0, 1)))
+    return wave, {"protocol": "UART", "frame_length": 10, "idle": 1, "bit": bit}, bit
+
+
+def i2c_registers(rng):
+    """How most sensors are read: write the register's number, then a repeated START and the data."""
+    return stress.i2c(rng, repeated=True)
+
+
 TRAFFIC = {
+    "UART 1 Mbit/s": uart_1m, "UART 8O1": lambda rng: stress.uart(rng, parity=1),
+    "CAN 1 Mbit/s": lambda rng: stress.can(rng, 1000000), "I2C register reads": i2c_registers,
     "WS2812": ws2812, "PWM": pwm, "pulse distance": pulse_distance, "clock alone": square_clock,
     "quadrature": quadrature, "random bits, no frames": random_levels, "differential UART": differential,
     "two UARTs": full_duplex, "inverted UART": inverted_uart, "UART 8N2": two_stop_bits,

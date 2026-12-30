@@ -13,7 +13,7 @@ everything except the pins. A setting that neither gives keeps the chip's reset 
     clock             chip clock in Hz, default 60000000
     engine            0 or 1: the engine the image is meant for
 
-    period            chip clocks per tick, 0..65535 (0 or 1: every clock)
+    period            chip clocks per tick, 0..65535 (0 or 1: every clock); may end in .5 (7.5: 7 and 8 in turn)
     stuffing, nrzi, open_drain, resync                        0 or 1
     pin_line, pin_sck, pin_cs                                 P5..P18 or none
     pin_in, pin_in2                                           P0..P18 or none
@@ -70,11 +70,11 @@ def parse_setting(item):
         raise smc.CompileError("unknown setting '%s'" % key)
     low, high = RANGES[key]
     try:
-        value = int(text, 0)
+        value = int(text, 0) if key != "period" or not text.endswith(".5") else float(text)
     except ValueError:
         raise smc.CompileError("%s: '%s' is not a number" % (key, text))
     if not low <= value <= high:
-        raise smc.CompileError("%s must be %d..%d, not %d" % (key, low, high, value))
+        raise smc.CompileError("%s must be %d..%d, not %s" % (key, low, high, value))
     return key, value
 
 
@@ -102,7 +102,8 @@ def speed(rate, clock, ticks, master):
     """The tick period for a bit rate, and the rate it really gives."""
     exact = clock / (rate * ticks)
     # a chip that generates the clock may always be slower, so round its period up; otherwise round to the nearest
-    period = -(-clock // (rate * ticks)) if master else int(exact + 0.5)
+    period = -(-clock // (rate * ticks)) if master else int(2 * exact + 0.499) / 2
+    period = int(period) if period == int(period) else period        # half clocks if they come closer
     if not 1 <= period <= 0xFFFF:
         raise smc.CompileError("%d bit/s is out of reach: %d to %d with this program and a %d Hz clock"
                                % (rate, clock // (0xFFFF * ticks) + 1, clock // ticks, clock))

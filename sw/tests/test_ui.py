@@ -53,11 +53,13 @@ class PresetTest(unittest.TestCase):
         self.assertEqual(period("uart_tx"), (65, 115385))
         self.assertEqual(period("uart_tx", "bit_rate=9600"), (781, 9603))
         self.assertEqual(period("can_frame_tx"), (15, 500000))
+        self.assertEqual(period("can_frame_tx", "bit_rate=1000000"), (7.5, 1000000))     # half a clock more per tick
+        self.assertEqual(period("uart_tx", "period=7.5"), (7.5, 1000000))
         self.assertEqual(period("usb_ls_token_rx"), (5, 1500000))
         self.assertEqual(period("i2c_master_write1"), (75, 100000))
         self.assertEqual(period("spi_master_mode0"), (8, 937500))          # the master rounds to the slower side
         self.assertEqual(period("uart_tx", "period=2"), (2, 3750000))
-        for settings in (["bit_rate=1000000", "period=2"], ["bit_rate=3000000"], ["bit_rate=10"]):
+        for settings in (["bit_rate=1000000", "period=2"], ["bit_rate=3500000"], ["bit_rate=10"]):
             with self.assertRaises(smc.CompileError, msg=settings):
                 period("uart_tx", *settings)
 
@@ -186,23 +188,25 @@ class DetectionTest(unittest.TestCase):
             self.assertEqual(protoemu.FEATURE_NAMES[bit.bit_length() - 1], name)
 
     def test_confidence(self):
-        uart = self.report(0b00111, 8, autodetect.IDLE_DATA | autodetect.FRAME10, unit=521, frame=10)
+        uart = self.report(0b100111, 8, autodetect.IDLE_DATA | autodetect.FRAME10, unit=521, frame=10)
         self.assertEqual((uart["confidence"], uart["protocol"], uart["bit_rate"], uart["frame_bits"]),
                          ("known", "UART", 115163, 10))
         guess = self.report(0b00011, 8, autodetect.IDLE_DATA, unit=70000, frame=8)
         self.assertEqual((guess["confidence"], guess["protocol"], guess["bit_clocks"]), ("inferred", "asynchronous", 70000))
         self.assertEqual(self.report(0b00011, 0, autodetect.CLOCKED, unit=99)["protocol"], "clocked")
         self.assertIsNone(self.report(0b00011, 0, autodetect.CLOCKED, unit=99)["bit_rate"])
-        named = self.report(0b00101, 1, autodetect.LEAD_1WIRE)
+        named = self.report(0b100001, 1, autodetect.LEAD_1WIRE)
         self.assertEqual((named["confidence"], named["protocol"], named["loaded"]), ("named", "1-Wire", False))
+        matched = self.report(0b1100011, 8, autodetect.IDLE_DATA | autodetect.FRAME10, unit=520, frame=11)
+        self.assertEqual((matched["confidence"], matched["protocol"], matched["parity"]), ("matched", "UART", "odd"))
         nothing = self.report(0b00001)
         self.assertEqual((nothing["confidence"], nothing["protocol"]), (None, None))
-        for report, start in ((uart, "KNOWN"), (guess, "GUESS"), (named, "RECOGNIZED"), (nothing, "Nothing")):
+        for report, start in ((uart, "KNOWN"), (matched, "PROBABLY"), (guess, "GUESS"), (named, "RECOGNIZED"), (nothing, "Nothing")):
             self.assertTrue(protoemu.describe(report).startswith(start))
-        self.assertIn("lost", protoemu.describe(self.report(0b01111, 8, unit=521)))
+        self.assertIn("lost", protoemu.describe(self.report(0b101111, 8, unit=521)))
 
     def test_reads_while_the_chip_is_loading_are_not_believed(self):
-        self.fake.auto = auto(0b00111, 8, unit=521, frame=10)
+        self.fake.auto = auto(0b100111, 8, unit=521, frame=10)
         self.fake.loading_reads = 11
         self.assertEqual(self.chip.detection()["protocol"], "UART")
 

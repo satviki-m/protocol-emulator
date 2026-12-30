@@ -18,6 +18,7 @@ module engine_block #(
     input  wire [4:0]    stuff_cfg,                    // {only_ones, limit[3:0]}
     input  wire [53:0]   crc_cfg,                      // {invert, residue[15:0], init[15:0], poly[15:0], width[4:0]}
     input  wire [15:0]   period,
+    input  wire          half,
     input  wire [7:0]    pulse_long,
     input  wire [7:0]    pulse_timeout,
     input  wire          pulse_rx,
@@ -35,6 +36,10 @@ module engine_block #(
     output wire          busy,
     output wire [7:0]    rx_head,
     output wire [4:0]    fifo_flags,                   // {rx_overflow, rx_full, rx_empty, tx_full, tx_empty}
+    // what the engine receives, as it happens (the protocol detector checks it)
+    output wire          rx_push,
+    output wire          rx_status,
+    output wire [7:0]    rx_data,
     // pins
     input  wire          pin_in,
     input  wire          pin_in2,                      // second input (USB: the other data line)
@@ -63,7 +68,7 @@ module engine_block #(
   wire engine_rst_n = rst_n && active;
 
   wire tick;
-  tick_gen ticker (.clk(clk), .rst_n(rst_n), .run(active), .period(period), .tick(tick));
+  tick_gen ticker (.clk(clk), .rst_n(rst_n), .run(active), .period(period), .half(half), .tick(tick));
 
   wire [(1<<AB)*W-1:0] tbl;
   table_mem #(.NS(1 << AB), .W(W), .AB(AB)) table_store (
@@ -92,9 +97,8 @@ module engine_block #(
   endgenerate
 
   // receive FIFO: engine -> host, 16 bytes
-  wire       rx_push, rx_empty, rx_full, rx_overflow;
+  wire       rx_empty, rx_full, rx_overflow;
   wire [4:0] rx_level;
-  wire [7:0] rx_data;
   byte_fifo #(.DEPTH_BITS(4)) rx_fifo (.clk(clk), .rst_n(rst_n), .clear(fifo_clear), .push(rx_push), .din(rx_data),
                      .pop(rx_pop), .dout(rx_head), .empty(rx_empty), .full(rx_full), .level(rx_level), .overflow(rx_overflow));
   assign rx_irq = (irq_level != 4'd0) && (rx_level >= {1'b0, irq_level});
@@ -106,7 +110,7 @@ module engine_block #(
       .crc_width(crc_cfg[4:0]), .crc_poly(crc_cfg[20:5]), .crc_init(crc_cfg[36:21]), .crc_residue(crc_cfg[52:37]), .crc_invert(crc_cfg[53]),
       .pulse_long(pulse_long), .pulse_timeout(pulse_timeout), .pulse_rx(pulse_rx),
       .match_byte(match_cfg[7:0]), .match_mask(match_cfg[15:8]),
-      .pop(pop), .keep(keep), .rewind(rewind), .bit_sent(), .rx_push(rx_push), .rx_data(rx_data),
+      .pop(pop), .keep(keep), .rewind(rewind), .bit_sent(), .rx_push(rx_push), .rx_data(rx_data), .rx_status(rx_status),
       .line(line), .sck(sck), .cs_n(cs_n),
       .state(state), .c0(), .c1(), .dwell_o(), .sh_o(), .rx_o(), .rx_state_o(), .tx_state_o());
   /* verilator lint_on PINCONNECTEMPTY */
