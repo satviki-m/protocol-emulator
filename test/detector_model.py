@@ -39,6 +39,10 @@ class Pin:
         self.burst = self.burst18 = self.start_seen = 0
 
 
+def nines(pin):
+    return pin["burst18"] == 2 and pin["burst"] != 2
+
+
 class Frame:
     def __init__(self):
         self.running = self.bits = self.streak = 0
@@ -165,8 +169,8 @@ class Measure:
         nine = prog == P_CLOCKED9
         edge_c = watch and judge and is_sync and chg[ci]
         ck = old[ci]
-        restarts = nine and ck["start_seen"] and ck["burst18"] == 2
-        whole = ck["burst18"] == 2 if nine else ck["burst"] & 15 == 0
+        restarts = nine and ck["start_seen"] and nines(ck)
+        whole = nines(ck) if nine else ck["burst"] & 15 == 0
         burst_end = edge_c and long_pulse[ci] and ck["burst"] != 0 and not self.bad
         breaks = edge_c and not long_pulse[ci] and (much_shorter[ci] or (self.late and not restarts))
         can_end = watch and judge and prog == P_CAN and self.got_now and self.status_now
@@ -214,7 +218,7 @@ class Measure:
                 if ended:
                     if r["gapped"]:
                         s.not8 = int(r["not8"] or r["burst"] & 15 != 0)
-                        s.not9 = int(r["not9"] or r["burst18"] != 2)
+                        s.not9 = int(r["not9"] or not nines(r))
                     s.burst = s.burst18 = 0
                 if step:
                     s.width = w_next
@@ -223,9 +227,9 @@ class Measure:
                 if chg[p] and judging:
                     if ended:
                         s.burst = s.burst18 = 1
-                    elif r["burst"] != 255:
-                        s.burst = r["burst"] + 1
-                        s.burst18 = 1 if r["start_seen"] and r["burst18"] == 2 else (r["burst18"] + 1) % 18
+                    else:
+                        s.burst = 16 if r["burst"] == 31 else r["burst"] + 1
+                        s.burst18 = 1 if r["start_seen"] and nines(r) else (r["burst18"] + 1) % 18
                 if chg[p] and listen:
                     if r["edges"] != 0:
                         s.shortest = new_short

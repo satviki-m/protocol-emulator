@@ -35,6 +35,9 @@ formal/i2c_arb/i2c_arb_prove/
 formal/i2c_arb/i2c_arb_cover*/
 formal/i2c_arb/*.log
 formal/blocks/*.sby
+!formal/blocks/tick.sby
+formal/blocks/tick_prove/
+formal/blocks/tick_cover/
 formal/blocks/stuff_can/
 formal/blocks/stuff_usb/
 formal/blocks/destuff_can/
@@ -109,3 +112,4 @@ formal/*/variant.vh
 formal/*/mutant*
 formal/*/prove.sby
 formal/*/cover.sby
+formal/blocks/tick/

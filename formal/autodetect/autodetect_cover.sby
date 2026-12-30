@@ -18,6 +18,18 @@ connect -set p_step dut.step
 connect -set p_part dut.part
 connect -set p_which dut.which
 connect -set p_bridging dut.bridging
+connect -set p_uart_rate dut.uart_rate
+connect -set p_can_rate dut.can_rate
+connect -set p_good_enough dut.good_enough
+connect -set p_prog dut.prog
+connect -set p_matched_prog dut.matched_prog
+connect -set p_period dut.period
+connect -set p_standard dut.standard_period
+connect -set p_found dut.found
+connect -set p_data_bits dut.data_bits
+connect -set p_found_length dut.found_length
+connect -set p_clocked dut.clocked
+connect -set p_clock_half dut.clock_half
 
 [files]
 ../../src/autodetect.v

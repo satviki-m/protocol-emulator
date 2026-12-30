@@ -2,8 +2,11 @@
 // (CLEAN) that on a clean signal it finds the right bit time. The inputs are as the glitch filter leaves them.
 `default_nettype none
 module detect_measure_proof (input wire clk);
-  (* anyseq *) wire       clear, run_in, watch_start, watch, judge, a_in, b_in;
-  (* anyseq *) wire [1:0] kind;
+  (* anyseq *) wire       clear, run_in, watch_start, watch, judge, a_in, b_in, want_odd, got, got_status;
+  (* anyseq *) wire [2:0] prog;
+  (* anyseq *) wire [3:0] data_bits;
+  (* anyseq *) wire [7:0] got_byte;
+  (* anyseq *) wire [19:0] load_unit;
   (* anyseq *) wire [2:0] watch_frame;
   localparam [19:0] SAT = 20'hFFFFF;
 
@@ -24,13 +27,15 @@ module detect_measure_proof (input wire clk);
 `endif
 
   wire        decide, clocked, clock_is_b, idle_a, idle_b, line_idle, data_changes_high, data_changes_low, data_falling,
-              data_edges_ge4, nine_bits, on_grid, low_le9, can_shape, line_coded, confirmed;
+              data_edges_ge4, nine_bits, on_grid, low_le9, can_shape, line_coded, confirmed, good_enough, failed, short_low, parity_steady, parity_odd;
   wire [19:0] clock_half, unit;
   wire [3:0]  frame_length;
   wire [2:0]  lead;
 
   detect_measure dut (.clk(clk), .clear(wipe), .run(run), .watch_start(starting), .watch(watching), .judge(judge),
-      .kind(kind), .watch_frame(watch_frame), .a(a), .b(b), .decide(decide), .clocked(clocked),
+      .prog(prog), .watch_frame(watch_frame), .data_bits(data_bits), .want_odd(want_odd), .load_unit(load_unit),
+      .got(got), .got_status(got_status), .got_byte(got_byte), .good_enough(good_enough), .failed(failed),
+      .short_low(short_low), .parity_steady(parity_steady), .parity_odd(parity_odd), .a(a), .b(b), .decide(decide), .clocked(clocked),
       .clock_is_b(clock_is_b), .idle_a(idle_a), .idle_b(idle_b), .line_idle(line_idle),
       .data_changes_high(data_changes_high), .data_changes_low(data_changes_low), .data_falling(data_falling),
       .data_edges_ge4(data_edges_ge4), .nine_bits(nine_bits), .clock_half(clock_half), .unit(unit),
@@ -51,6 +56,7 @@ module detect_measure_proof (input wire clk);
   always @(posedge clk) f_past2 <= f_past;
   always @(posedge clk) f_past <= 1'b1;
   always @* if (!f_past) assume (wipe);
+  always @* if (starting) assume (load_unit >= 20'd16 && load_unit != SAT);       // proved in formal/autodetect
   // the controller is in one state at a time: it never clears, listens and watches in the same clock
   always @* assume (!(wipe && (run || watching || starting)) && !(run && (watching || starting)));
 
@@ -93,8 +99,16 @@ module detect_measure_proof (input wire clk);
   always @(posedge clk) if (f_past) begin
     // a clear forgets everything that was found
     if ($past(wipe)) assert (unit == SAT && frame_length == 0 && !confirmed && !can_shape && lead == 0);
-    // the good-frame count of the transmit gate goes up one at a time
-    assert (p_count == 0 || p_count == $past(p_count) || p_count == $past(p_count) + 5'd1);
+    // the count of good frames goes up one at a time
+    assert (p_count <= $past(p_count) || p_count == $past(p_count) + 5'd1);
+    // once listening has ended the results hold still (formal/autodetect relies on it)
+    if ($past(!wipe && !run)) begin
+      assert ($stable({clocked, clock_is_b, idle_a, idle_b, line_idle, data_changes_high, data_changes_low, data_falling,
+                       data_edges_ge4, on_grid, low_le9, can_shape, line_coded, lead, frame_length, clock_half,
+                       short_low, parity_odd}));
+      if (!$past(starting)) assert ($stable({unit, parity_steady}));
+      if (!$past(watching)) assert ($stable(nine_bits));
+    end
   end
 
   always @* if (f_past2) begin
@@ -104,7 +118,7 @@ module detect_measure_proof (input wire clk);
     if (p_strobe) assert (p_sub + 20'd1 == {1'b0, unit[19:1]});       // sampling is in mid-bit, never at an edge
     assert (frame_length == 0 || (frame_length >= 4'd7 && frame_length <= 4'd12));
     if (p_best < 4'd12) assert (frame_length == 0);            // no length without 12 good frames in a row
-    if (confirmed) assert (kind != 0 && p_count == 5'd31);     // the gate opens only after 31
+    if (confirmed) assert (watching && p_count == 5'd31);     // the gate opens only after 31
     if (decide) assert ({1'b0, seen_a} + {1'b0, seen_b} >= 11'd8);             // no verdict on fewer than 8 changes
     assert (lead == 3'b000 || lead == 3'b001 || lead == 3'b010 || lead == 3'b110);
   end

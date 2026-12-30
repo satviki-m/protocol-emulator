@@ -162,9 +162,8 @@ class Pin:
                     self.end_burst()
                     self.gapped = True
         self.edges = sat(self.edges + 1, 255)
-        if self.burst < 255:
-            self.burst += 1
-            self.burst18 = 1 if self.start and self.burst18 == 2 else (self.burst18 + 1) % 18
+        self.burst18 = 1 if self.start and self.nines() else (self.burst18 + 1) % 18
+        self.burst += 1
         self.start = False
 
     def count_change(self, other_level):
@@ -178,8 +177,12 @@ class Pin:
     def end_burst(self):
         if self.burst and self.gapped:
             self.not8 |= self.burst % 16 != 0              # edges, two per clock pulse
-            self.not9 |= self.burst18 != 2                 # I2C: START and STOP add two edges
+            self.not9 |= not self.nines()
         self.burst = self.burst18 = 0
+
+    def nines(self):
+        """I2C: START and STOP add two edges to the 9 clocks per byte. A lone clock pulse is no message."""
+        return self.burst18 == 2 and self.burst != 2
 
     def is_clock(self):
         return self.edges >= 16 and 0 in self.irregular   # one of its two levels is always a half period
@@ -677,9 +680,10 @@ class Checker:
 
     def clock_edge(self, width, half):
         nine = self.program == "clocked_rx9"
-        again = nine and self.start and self.burst18 == 2                  # a repeated START
+        nines = self.burst18 == 2 and self.burst != 2
+        again = nine and self.start and nines                  # a repeated START
         if width >= half << 2:                                             # a gap: a burst has ended
-            whole = self.burst18 == 2 if nine else self.burst % 16 == 0
+            whole = nines if nine else self.burst % 16 == 0
             if self.burst and not self.spoiled:
                 self.judge(whole, strike=nine)
             self.burst = self.burst18 = 0

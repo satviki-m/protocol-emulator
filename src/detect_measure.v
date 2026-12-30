@@ -73,12 +73,13 @@ module detect_measure (
   reg  [1:0]  stretched[0:1];          // a low / high pulse has lasted longer than a half period
   reg  [7:0]  ch_high  [0:1];
   reg  [7:0]  ch_low   [0:1];
-  reg  [7:0]  burst    [0:1];
+  reg  [4:0]  burst    [0:1];          // edges since the latest gap: 0 for none, and right modulo 16
   reg  [4:0]  burst18  [0:1];          // burst modulo 18
   wire [1:0]  chg = in ^ level;
   wire [1:0]  long_pulse;              // width >= 4 * shortest: a gap
   wire [1:0]  much_shorter;            // width < 3/4 of the shortest so far
   wire [1:0]  is_clock;
+  wire [1:0]  nines;                   // I2C: the burst so far is a START and one or more groups of 9 clocks
   wire [1:0]  add_high, add_low;       // an edge is counted as made while the other input was high / low
   wire [1:0]  fell;                    // ... it was a fall, and the other input has not changed since
 
@@ -108,7 +109,8 @@ module detect_measure (
       wire        ended      = (gap_seen || end_cut) && (burst[p] != 0);
       wire [1:0]  this_level = level[p] ? 2'b10 : 2'b01;
       // I2C: after whole bytes and one more rising clock edge, a START without a STOP: count afresh from this edge
-      wire        again      = start_seen[p] && burst18[p] == 5'd2;
+      wire        again      = start_seen[p] && nines[p];
+      assign nines[p]        = burst18[p] == 5'd2 && burst[p] != 5'd2;                 // a lone clock pulse is no message
 
       assign long_pulse[p]   = {2'd0, w} >= {shortest[p], 2'b00};
       assign much_shorter[p] = w < shortest[p] - (shortest[p] >> 2);
@@ -125,7 +127,7 @@ module detect_measure (
           if (ended) begin
             if (gapped[p]) begin                                 // the burst before the first gap may be a partial one
               not8[p] <= not8[p] || (burst[p][3:0] != 0);
-              not9[p] <= not9[p] || (burst18[p] != 5'd2);
+              not9[p] <= not9[p] || !nines[p];
             end
             burst[p] <= 0;  burst18[p] <= 0;
           end
@@ -135,9 +137,9 @@ module detect_measure (
           end
           if (chg[p] && judging) begin
             if (ended) begin
-              burst[p] <= 8'd1;  burst18[p] <= 5'd1;
-            end else if (burst[p] != 8'hFF) begin
-              burst[p] <= burst[p] + 8'd1;
+              burst[p] <= 5'd1;  burst18[p] <= 5'd1;
+            end else begin
+              burst[p] <= (burst[p] == 5'd31) ? 5'd16 : burst[p] + 5'd1;
               burst18[p] <= again ? 5'd1 : (burst18[p] == 5'd17) ? 5'd0 : burst18[p] + 5'd1;
             end
           end
@@ -441,8 +443,8 @@ module detect_measure (
   wire       ci        = clock_is_b;                           // the clock input; the data input is d
   wire       nine      = prog == P_CLOCKED9;
   wire       edge_c    = watch && judge && is_sync && chg[ci];
-  wire       restarts  = nine && start_seen[ci] && burst18[ci] == 5'd2;
-  wire       whole     = nine ? burst18[ci] == 5'd2 : burst[ci][3:0] == 4'd0;
+  wire       restarts  = nine && start_seen[ci] && nines[ci];
+  wire       whole     = nine ? nines[ci] : burst[ci][3:0] == 4'd0;
   wire       burst_end = edge_c && long_pulse[ci] && burst[ci] != 0 && !bad;
   wire       breaks    = edge_c && !long_pulse[ci] && (much_shorter[ci] || (late && !restarts));
   always @(posedge clk) begin

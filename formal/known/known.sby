@@ -1,0 +1,59 @@
+[tasks]
+prove
+uart cover
+spi cover
+i2c cover
+can cover
+
+[options]
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: depth 140
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal detect_measure.v
+prove: read -formal known_proof.v
+uart: read -formal -DCOVER_UART known_proof.v
+spi: read -formal -DCOVER_CLOCKED=1 known_proof.v
+i2c: read -formal -DCOVER_CLOCKED=2 known_proof.v
+can: read -formal -DCOVER_CAN known_proof.v
+hierarchy -top known_proof
+proc
+prep -top known_proof
+flatten
+memory_map
+connect -set p_sub dut.sub
+connect -set p_units dut.units
+connect -set p_width0 dut.width[0]
+connect -set p_width1 dut.width[1]
+connect -set p_level dut.level
+connect -set p_pending dut.pending
+connect -set p_start dut.start_seen
+connect -set p_count dut.count
+connect -set p_burst0 dut.burst[0]
+connect -set p_burst1 dut.burst[1]
+connect -set p_burst18_0 dut.burst18[0]
+connect -set p_burst18_1 dut.burst18[1]
+connect -set p_in_frame dut.in_frame
+connect -set p_bits0 dut.frame[0].bits
+connect -set p_bits1 dut.frame[1].bits
+connect -set p_bits2 dut.frame[2].bits
+connect -set p_bits3 dut.frame[3].bits
+connect -set p_bits4 dut.frame[4].bits
+connect -set p_bad dut.bad
+connect -set p_late dut.late
+connect -set p_stopped dut.stopped
+connect -set p_same dut.same
+connect -set p_odd dut.odd
+connect -set p_got_now dut.got_now
+connect -set p_status_now dut.status_now
+connect -set p_byte dut.byte_r
+connect -set p_got dut.got_r
+
+[files]
+../../src/detect_measure.v
+known_proof.v

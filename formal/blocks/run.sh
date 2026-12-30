@@ -15,6 +15,7 @@ run() {  # name top params mode depth files...
   grep -E "DONE|Reached cover|Assert failed" "$name.log"
   [ $rc = 0 ] || { echo "FAILED: $name"; exit 1; }
 }
+echo "== tick"; $SBY -f tick.sby > tick.log 2>&1 || { cat tick.log; echo "FAILED: tick"; exit 1; }
 run stuff_can    stuff_proof "-set LIMIT 5 -set ONLY_ONES 0" prove 6 stuff_proof.v $B/stuff_tracker.v $B/bit_stuffer.v $B/bit_destuffer.v
 run stuff_usb    stuff_proof "-set LIMIT 6 -set ONLY_ONES 1" prove 6 stuff_proof.v $B/stuff_tracker.v $B/bit_stuffer.v $B/bit_destuffer.v
 run destuff_can  destuff_proof "-set LIMIT 5 -set ONLY_ONES 0" prove 6 destuff_proof.v $B/stuff_tracker.v $B/bit_destuffer.v

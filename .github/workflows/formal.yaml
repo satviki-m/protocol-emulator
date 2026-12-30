@@ -39,6 +39,8 @@ jobs:
         run: sh formal/detect_timing/run.sh sby
       - name: Detector controller safety, for anything the measurement reports
         run: sh formal/autodetect/run.sh sby
+      - name: The detector calls a protocol known only while its frames obey the rules, for any signal (and 11 mutants)
+        run: sh formal/known/run.sh sby
       - name: Detector measurement safety, and the bit time found on a clean signal
         run: sh formal/detect_measure/run.sh sby
       - name: Byte FIFO flags for any history (and the wrapped-pointer mutant)

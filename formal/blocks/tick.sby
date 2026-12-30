@@ -1,0 +1,25 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: depth 20
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal tick_gen.v
+read -formal tick_proof.v
+hierarchy -top tick_proof
+prep -top tick_proof
+flatten
+connect -set p_count dut.count
+connect -set p_longer dut.longer
+
+[files]
+../../src/tick_gen.v
+tick_proof.v
