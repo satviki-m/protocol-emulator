@@ -13,8 +13,8 @@ older claim table is in [history.md, section 9.4](history.md#94-what-is-proved-a
 Updated for the version with the 2048-byte send queue. The code coverage figures are still those of commit
 `479c304`, before it.
 
-**Short version.** The engine is proved equal to a second description of it for any program table; 42 of the 56 programs
-have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 13 have
+**Short version.** The engine is proved equal to a second description of it for any program table; 43 of the 56 programs
+have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 12 have
 neither. The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved block by block. Of the protocol detector,
 **the transmit gate, the controller and parts of the measurement are proved**; recognition itself is tested only. Nothing has run on an FPGA board or silicon, or against a real
 device. The biggest gaps are in section 6.
@@ -91,6 +91,7 @@ other property, so a wrong one makes the job fail.
 | `i2s_tx` | bit clock, word select and data for every byte sequence and host timing | proved | reset first | yes | 3 |
 | `onewire_master` | reset, slot and sample timing and the bytes read, for any command, data and bus behaviour | proved | reset first | yes | 5 |
 | `ps2_rx` | parity and stop checks and the byte read; recovery to idle for any waveform | proved | for bytes: a device within the protocol's clock timing | **no** | 3 |
+| `i2c_target` | SDA pulled only in the ACK clock of a matching write address or of its data bytes, low a tick before SCL rises; each data byte pushed once, right; waits for a START between transfers | proved | the master: SCL levels of 4 ticks or more, SDA steady 2 ticks before SCL rises, START and STOP only where the program allows, bus free 3 ticks before a START | yes | 8 |
 | `lin_tx` | break, delimiter and 8N1 bytes for every command and data byte, host timing and tick pattern | proved | reset first | yes | 5 |
 | `dmx_tx` | break, mark after break and 8N2 slots, likewise | proved | reset first | yes | 5 |
 | `swd_master` | SWCLK, the bits written and read, for any target | proved | reset first; input 2 is `line` through two flip-flops | yes | 4 |
@@ -222,7 +223,7 @@ check of the whole chip beyond the gate-level test. No silicon, pad speed or jit
   are the detector's registers `0x28` to `0x2F`.
 * Table memory, input synchronizers, `engine_block` and the top level as formal properties.
 * Two engines together: pins shared, one reading the other.
-* 13 of the 56 programs have no formal result at all (`usb_ls_host` and `eth_10base_t_tx` among them), and one has only the bounded check.
+* 12 of the 56 programs have no formal result at all (`usb_ls_host` and `eth_10base_t_tx` among them), and one has only the bounded check.
 * `explore/` holds checks of design variants. CI runs none of them, and they are not claims about `src/`.
 
 **Limits of the method**

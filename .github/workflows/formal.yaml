@@ -51,6 +51,8 @@ jobs:
         run: sh formal/sram_fifo/run.sh sby
       - name: The SRAM block, two bytes to a word, is the byte memory the queue proof assumes (and seven mutants)
         run: sh formal/queue_sram/run.sh sby
+      - name: I2C target program proof, when it pulls SDA, that it acknowledges, the bytes it pushes (and eight mutants)
+        run: sh formal/i2c_target/run.sh sby
       - name: Receive path vs a reference receiver, for any program table
         run: sh formal/rx_engine/run.sh sby
       - name: CAN variable-length receiver program proof (and two mutants)

@@ -172,8 +172,8 @@ The main formal results:
 * **The engine equals a second, simpler description of it for any program table**, including tables nobody has written.
 * The receive path delivers what a reference receiver written from the protocol rules does, for any table (4 states).
 * The host side (SPI slave, registers, FIFOs, pin matrix) is proved block by block.
-* **42 of the 56 programs** have proofs about their wire behaviour (two through an identical table), one more has a
-  bounded check, 13 have neither.
+* **43 of the 56 programs** have proofs about their wire behaviour (two through an identical table), one more has a
+  bounded check, 12 have neither.
 * **The transmit gate is proved**: the chip cannot drive the observed bus without every safeguard. The detector's
   controller is proved, that `known` is never wrong, and that a clean UART signal becomes known; recognition of the other
   protocols is tested only.

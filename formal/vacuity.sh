@@ -69,6 +69,7 @@ check servo          servo_tx             's/on tx_nonempty -> LOAD/on never -> 
 check lin_tx         lin_tx               's/on tx_nonempty -> CMD/on never -> CMD/'
 check dmx_tx         dmx_tx               's/on tx_nonempty -> CMD/on never -> CMD/'
 check swd            swd_master           's/on tx_nonempty -> CMD/on never -> CMD/'
+check i2c_target     i2c_target           's/on in_high -> IH;  else -> IDLE/on never -> IH;  else -> IDLE/'
 check i2s_rx         i2s_rx               '/state START/,/}/s/else -> AL/on never -> AL;  else -> START/'
 check servo_rx       servo_rx             's/on in_low -> LOW;/on never -> LOW;/'
 check nec_rx         nec_rx               's/on in_low -> LEADM/on never -> LEADM/'
