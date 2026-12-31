@@ -53,7 +53,8 @@ Not covered by `engine`: table memory, tick generator, input synchronizers. The 
 | `host`: pin matrix | routes as its header says, for every assignment | **proved** (combinational) | | 2 broken copies |
 | `host`, `byte_fifo`: FIFO | level, empty, full, oldest byte, sticky overflow, after any history | **proved** | | cover with wrapped pointers; broken copies |
 | `byte_fifo` with `deep` | order of the data | **bounded**, 20 cycles; not in CI | | |
-| `sram_fifo` | the 2048-byte send queue delivers every byte once and in order, never overflows, and `rewind` gives the marked byte and all after it again | **proved** | the SRAM block behaves as its simulation model (one access a clock) | cover; 12 broken copies |
+| `sram_fifo` | the 2048-byte send queue delivers every byte once and in order, never overflows, and `rewind` gives the marked byte and all after it again | **proved** | a byte memory with one access a clock (proved of `queue_sram`, next row) | cover; 12 broken copies |
+| `queue_sram` | two bytes in each 16-bit SRAM word make the byte memory that `sram_fifo` assumes: a byte read comes back in the next clock whatever was written to its neighbour, and stays until the next read | **proved** | the SRAM block behaves as the operation table of its data sheet (as `test/sram_model.v`); no read and write in one clock (proved of `sram_fifo`) | cover; 7 broken copies |
 | `tx_gate` | the detector's two bus pads never drive high, and pull only when a signature matched, frames are confirmed, the enable pin is high and was low since reset, and the bus has been quiet; transparent with the detector off | **proved** | the block alone: its inputs are free, so not what the detector reports on them | cover; 6 broken copies |
 | `autodetect` | the detector's controller: off unless asked; a host stop holds; writes only the registers it needs, only to a stopped engine, never open drain; pads pulled only for a matched I2C, CAN or UART signature; bytes move safely | **proved** | the measurement is left free; that the states after a program load are reachable is not checked | 8 broken copies |
 | `known` | the detector says known only while enough frames have ended well since the last time a rule of the protocol was broken (UART, UART with parity, SPI, I2C, CAN), judged by a separate checker written from the rules | **proved**, for any signal | what the controller hands over, which `autodetect` proves; the CAN verdict is the receiver's CRC | covers: each protocol does become known; 11 broken copies |
@@ -209,6 +210,9 @@ check of the whole chip beyond the gate-level test. No silicon, pad speed or jit
   broken program counts as rejected only with a counterexample from reset. Some older jobs still accept UNKNOWN
   (induction did not close), which is weaker evidence; the UART receive, SPI peripheral, CAN and USB receive mutants must
   also fail on scripted traffic, except one USB mutant that behaves correctly on every well-formed packet.
+* A probe wire that a script fails to connect becomes a free input to the solver, which can make a proof pass for the
+  wrong reason. `formal/check_undriven.sh` reads every model as it was proved and fails if any wire is used without a
+  driver (CI runs it after the proofs; none today).
 * `uart_tx`, `spi_master_mode0` and `i2c_master_arb` have no mutant run
   of their own in CI; `vacuity.sh` covers only the do-nothing case for them.
 

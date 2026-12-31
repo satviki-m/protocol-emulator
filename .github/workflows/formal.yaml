@@ -49,6 +49,8 @@ jobs:
         run: sh formal/byte_fifo/run.sh sby
       - name: The long transmit queue in the SRAM is a queue (and seven mutants)
         run: sh formal/sram_fifo/run.sh sby
+      - name: The SRAM block, two bytes to a word, is the byte memory the queue proof assumes (and seven mutants)
+        run: sh formal/queue_sram/run.sh sby
       - name: Receive path vs a reference receiver, for any program table
         run: sh formal/rx_engine/run.sh sby
       - name: CAN variable-length receiver program proof (and two mutants)
@@ -82,6 +84,8 @@ jobs:
           if sby -f i2c_prove.sby > log 2>&1; then echo "mutant was proved: proofs are vacuous"; exit 1; fi
           cat log
           grep -q "DONE (FAIL\|DONE (UNKNOWN" log
+      - name: No wire in any proof model is used without a driver (a probe that failed to connect)
+        run: sh formal/check_undriven.sh yosys
 
   vacuity:
     runs-on: ubuntu-latest
