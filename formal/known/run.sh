@@ -12,7 +12,7 @@ mkdir -p broken
 mutant() {                        # sed-expression
   sed "$1" ../../src/detect_measure.v > broken/detect_measure.v
   if cmp -s ../../src/detect_measure.v broken/detect_measure.v; then echo "mutant did not apply: $1"; exit 1; fi
-  sed '/^\[tasks\]/,/^$/d; /^\(uart\|spi\|i2c\|can\|cover\): /d; s/^prove: //; s#\.\./\.\./src/detect_measure\.v#broken/detect_measure.v#' \
+  sed -E '/^\[tasks\]/,/^$/d; /^(uart|spi|i2c|can|cover): /d; s/^prove: //; s#\.\./\.\./src/detect_measure\.v#broken/detect_measure.v#' \
     known.sby > mutant.sby
   if $sby -f mutant.sby > mutant.log 2>&1; then echo "mutant passes: $1"; exit 1; fi
   grep -q "Assert failed" mutant.log || { echo "mutant run did not finish: $1"; exit 1; }

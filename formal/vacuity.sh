@@ -24,14 +24,15 @@ check() {  # suite program sed-expression
   case $1 in
     uart_tx|spi_master|i2c_master|i2c_arb)
       cp "$p" "$work/c/programs/original_$2.sm"
-      sed -i "/invgen.py/s#programs/$2\\.sm#programs/original_$2.sm#; /-f \(uart_tx\|spi_prove\|i2c_prove\|i2c_arb_prove\)\.sby/d" "$run" ;;
+      sed -E "/invgen.py/s#programs/$2\\.sm#programs/original_$2.sm#; /-f (uart_tx|spi_prove|i2c_prove|i2c_arb_prove)\.sby/d" "$run" > "$run.new" ;;
     spi_modes)                                                   # one program at a time; it uses its neighbours' monitors
       cp -r "$root/formal/spi_master" "$root/formal/spi_peripheral" "$work/c/formal/"
       PARTS=$(echo "$2" | sed 's/spi_\(.\).*_mode/\1/'); export PARTS
       cp "$p" "$work/c/programs/original.sm"
-      sed -i 's/^  prove.*/  :/; /invgen.py/s#[$]PROG#../../programs/original.sm#' "$run" ;;
-    i2c_full) sed -i 's/^job prove prove.*/:/; /^# Mutants/,$d' "$run" ;;
+      sed 's/^  prove.*/  :/; /invgen.py/s#[$]PROG#../../programs/original.sm#' "$run" > "$run.new" ;;
+    i2c_full) sed 's/^job prove prove.*/:/; /^# Mutants/,$d' "$run" > "$run.new" ;;
   esac
+  if [ -f "$run.new" ]; then mv "$run.new" "$run"; fi    # (a new file, not sed -i, which differs between GNU and macOS)
   sed "$3" "$p" > "$p.new"
   if cmp -s "$p" "$p.new"; then echo "FAIL  $1 $2: the edit did not apply"; status=1; return; fi
   mv "$p.new" "$p"
