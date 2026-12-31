@@ -2,7 +2,7 @@
 
 One document for what the chip does, how it is built, how it was checked and how it meets the
 [competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) requirements. Details are in the linked
-pages. State of the hardware described: commit `91e5041` (pull request 5). **Not yet manufactured.**
+pages. State of the hardware described: commit `d6d9ef3`. **Not yet manufactured.**
 
 Contents: [1 Summary](#1-summary) · [2 Architecture](#2-architecture) · [3 Programming it](#3-programming-it) ·
 [4 Protocols](#4-protocols) · [5 Protocol detector](#5-protocol-detector) · [6 Verification](#6-verification) ·
@@ -188,17 +188,16 @@ agreement is not independent confirmation. Nothing has run on an FPGA board or s
 
 ## 7. Physical results
 
-The layout of commit `91e5041`, with the SRAM block. **It does not contain the latest hardware changes** (chip select, ticks of
-half a clock, the detector's frame checks); they still need a run. How it got there: [verification.md](verification.md#5-physical).
+The layout of commit `d6d9ef3`, which contains all of the hardware described here. How it got there: [verification.md](verification.md#5-physical).
 
 | Measure | Result |
 |---------|--------|
-| Tiny Tapeout flow | passes, with precheck and gate-level test (pull request 5) |
-| Timing | 60 MHz (16.6 ns) met at the slow corner with 2.17 ns to spare, which is about 69 MHz; no hold violations |
-| Area | 65 % of the 8x4 core. The SRAM block is 6.6 %. About 46,500 cells without fill, 4,962 of them flip-flops |
+| Tiny Tapeout flow | passes, with precheck and gate-level test |
+| Timing | 60 MHz (16.6 ns) met at the slow corner (1.08 V, 125 °C) with 0.45 ns to spare, which is 61.9 MHz; 97.6 MHz at the typical corner. No setup or hold violations at any corner |
+| Area | 66 % of the 8x4 core. The SRAM block is 6.6 %. 42,516 cells without fill and tap cells, 5,036 of them flip-flops |
 | Layout against netlist (LVS) | match, the SRAM block's power pins included |
 
-The slowest path is inside engine 1, from the received byte to the receive CRC.
+The slowest path starts in engine 1, at the state-table entry being read.
 
 Not covered: a voltage-drop figure (the report is off, see the link above). The tool still warns that some signals are slower
 or more heavily loaded than its limits; timing is met with them.

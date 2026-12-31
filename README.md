@@ -110,8 +110,8 @@ independent confirmation.
 | Detector, 12,000 synthetic cases | 81.4 % right, 18.2 % "unknown", 0.38 % wrong guess (flagged), **none wrong and called known** | the Python model on simulated waveforms |
 | the same, without heavy jitter, long spikes or short captures (6,000) | 98.8 % right | the same |
 | Detector, 9,800 harder cases | 74.9 % right, 24.2 % "unknown", 0.86 % wrong guess, **none wrong and called known** | the same |
-| Size | 65 % of the 8x4 core | layout of commit `91e5041`, SRAM block included; the latest hardware changes are not in it yet |
-| Timing | 60 MHz met with 2.17 ns to spare at the slow corner (about 69 MHz) | the same |
+| Size | 66 % of the 8x4 core | layout of commit `d6d9ef3`, which has all of the hardware, SRAM block included |
+| Timing | 60 MHz met with 0.45 ns to spare at the slow corner (61.9 MHz) | the same |
 
 Nothing has run on an FPGA board or silicon, or against a real device.
 

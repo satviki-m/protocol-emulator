@@ -285,8 +285,8 @@ by the random whole-chip test. A second, nastier set and what it found: [verific
 
 ## 8. Cost
 
-The detector's size has not been measured by itself in the hardened design. The whole chip, detector included, used 65 % of
-the 8x4 core before the checks of section 4a were added; the layout with them has not been run yet.
+The detector's size has not been measured by itself in the hardened design. The whole chip, detector included, uses 66 % of
+the 8x4 core. It was 65 % before the checks of section 4a, the chip select and the ticks of half a clock were added.
 
 ## 9. What is proved
 

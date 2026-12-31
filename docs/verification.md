@@ -178,9 +178,10 @@ open-drain pull-up, turn about half of the answers into "unknown". None of this 
 
 | Run | Result |
 |-----|--------|
-| gds on pull request 5, commit `91e5041` | layout, precheck and gate-level test passed; **60 MHz met** at the slow corner |
-| the same run | 2.17 ns of slack at the slow corner (about 69 MHz); no hold violations; 65 % of the 8x4 core, about 46,500 cells without fill |
+| gds on `main`, commit `d6d9ef3`, all of the hardware | layout, precheck and gate-level test passed; **60 MHz met** at the slow corner |
+| the same run | 0.45 ns of slack at the slow corner (61.9 MHz); no setup or hold violations at any corner; 66 % of the 8x4 core, 42,516 cells without fill and tap cells |
 | the same run, LVS | layout and netlist match, power pins of the SRAM block included; the block itself is a black box to the check |
+| before the frame checks, chip select and ticks of half a clock, commit `91e5041` | passed too: 2.17 ns of slack, 65 % of the core, 41,243 cells |
 | before the SRAM block, commit `479c304` | passed too: 1.27 ns of slack, 49 % of the core, 39,899 cells |
 
 Earlier runs missed 60 MHz at the slow corner (53.7 to 56.0 MHz); the fixes moved decisions into flip-flops and are
