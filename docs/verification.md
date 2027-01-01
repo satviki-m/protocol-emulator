@@ -59,6 +59,7 @@ Not covered by `engine`: table memory, tick generator, input synchronizers. The 
 | `autodetect` | the detector's controller: off unless asked; a host stop holds; writes only the registers it needs, only to a stopped engine, never open drain; pads pulled only for a matched I2C, CAN or UART signature; bytes move safely | **proved** | the measurement is left free; that the states after a program load are reachable is not checked | 8 broken copies |
 | `known` | the detector says known only while enough frames have ended well since the last time a rule of the protocol was broken (UART, UART with parity, SPI, I2C, CAN), judged by a separate checker written from the rules | **proved**, for any signal | what the controller hands over, which `autodetect` proves; the CAN verdict is the receiver's CRC | covers: each protocol does become known; 11 broken copies |
 | `clean_uart` | a clean 8N1 signal is measured right, loads the UART receiver with the right timing within 648 clocks, never has a frame counted wrong, and is known from its 16th frame on | **proved**, for signals of any length: 52 jobs that build on each other | the class of signals in [autodetect.md](autodetect.md#4a-what-known-means-and-what-is-proved-about-it); that the receiver delivers its bytes rightly comes from `uart_rx`; the arithmetic between the parts is a unit test | real signals simulated through the assumptions and invariants; 8 broken copies |
+| `two_engines` | neither engine can disturb the other: two copies of the whole chip, where the other engine does anything at all (its outputs are free, different in each copy) and the host does anything to it, keep the watched engine exactly the same, every clock: every setting, strobe, pin and byte it is given, every pin it drives at the pad, everything the host reads about it; both ways round | **proved**, depth 4 | the same outside pins and the same host operations for the watched engine; the other engine enabled only on pins the watched one does not use (sharing a pin is a link on purpose); detector off (it never starts without P4 or a host start: `autodetect`); the same power-up state; an engine is a deterministic circuit, so one copy of the watched engine stands for both | cover; 7 planted bugs in the register map, the wiring and the pin matrix |
 | `blocks`: tick generator | a tick every `period` clocks, or `period` and `period + 1` in turn | **proved** | | cover |
 | `detect_measure` | a bit time is at least 4 clocks and its counter stays below it; sampling is in mid-bit; frame length 0 or 7 to 12, and none under 12 good frames; transmit confirmation only after 31; no verdict on under 8 changes | **proved** | inputs as the glitch filter leaves them, controller sequence assumed | 4 broken copies |
 | `detect_measure`, clean signal | on a signal with a bit time of 4 to 7 clocks and any data, the measured time is never shorter, and exact once a single bit was seen | **bounded**: 60 clocks | not the protocol name or the frame length | cover; 2 broken copies |
@@ -222,8 +223,10 @@ check of the whole chip beyond the gate-level test. No silicon, pad speed or jit
 
 * **That the detector recognizes correctly**, except a clean UART signal: for SPI, I2C, CAN and parity it is tested only, as
   are the detector's registers `0x28` to `0x2F`.
-* Table memory, input synchronizers, `engine_block` and the top level as formal properties.
-* Two engines together: pins shared, one reading the other.
+* Table memory, input synchronizers and `engine_block` as formal properties; the top level only for the two engines'
+  independence (`two_engines`).
+* Two engines together when they share a pin on purpose (one reading the other's output): tested only. That they
+  cannot disturb each other otherwise is proved (`two_engines`).
 * 11 of the 56 programs have no formal result at all (`usb_ls_host` and `eth_10base_t_tx` among them), and one has only the bounded check.
 * `explore/` holds checks of design variants. CI runs none of them, and they are not claims about `src/`.
 
