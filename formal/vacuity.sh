@@ -58,6 +58,7 @@ check i2c_master     i2c_master_write1    's/on tx_nonempty -> STARTC/on never -
 check i2c_arb        i2c_master_arb       's/on tx_nonempty -> STARTC/on never -> STARTC/'
 check i2c_full       i2c_master           's/on tx_nonempty -> CMD/on never -> CMD/g'
 check can_rx         can_frame_rx_var     's/on in_low -> HALF/on never -> HALF/'
+check can_rx_ack     can_frame_rx_ack     's/on in_low -> HALF/on never -> HALF/'
 check can_tx         can_frame_tx         's/on tx_nonempty -> LEN/on never -> LEN/'
 check usb_rx         usb_ls_token_rx      's/on in_low -> HALF/on never -> HALF/'
 check usb_rx         usb_ls_token_rx_eop  's/on in2_high -> HALF/on never -> HALF/'

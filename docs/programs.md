@@ -97,7 +97,10 @@ The details of the wiring and of the host bytes are in each file's header.
 * `can_frame_rx_ack` is the same receiver, 28 states, and it acknowledges: after the CRC delimiter it pulls the ACK slot
   dominant for one bit time when the CRC is good (`crc_ok`) and no stuffing error was seen (`stuff_error`), and leaves it
   recessive otherwise. Once a stuffing error has been seen it stops at the CRC field and sends its status byte at once.
-  `line` drives the bus: open drain with the input on the same pin, or a transceiver's TXD with the input on RXD. **Tested**: two engines on one
+  `line` drives the bus: open drain with the input on the same pin, or a transceiver's TXD with the input on RXD. **Proved**
+  (formal/can_rx_ack): the ACK is exactly one bit time, from the 3rd tick after the delimiter's sample, only for good
+  frames and for every good frame; with 8-tick bits that is the ACK slot, one tick late. It does not look at the
+  delimiter's level. **Tested**: two engines on one
   wired-AND bus, where `can_frame_tx` reports the frame acknowledged, and model frames where a flipped CRC bit gets no
   ACK. It sends no error frame and does not check the end of frame.
 

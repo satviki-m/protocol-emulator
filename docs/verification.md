@@ -13,8 +13,8 @@ older claim table is in [history.md, section 9.4](history.md#94-what-is-proved-a
 Updated for the version with the 2048-byte send queue. The code coverage figures are still those of commit
 `479c304`, before it.
 
-**Short version.** The engine is proved equal to a second description of it for any program table; 43 of the 56 programs
-have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 12 have
+**Short version.** The engine is proved equal to a second description of it for any program table; 44 of the 56 programs
+have proofs of parts of their wire behaviour (two through an identical table), one more has a bounded check, and 11 have
 neither. The host side (SPI slave, registers, byte FIFOs, pin matrix) is proved block by block. Of the protocol detector,
 **the transmit gate, the controller and parts of the measurement are proved**; recognition itself is tested only. Nothing has run on an FPGA board or silicon, or against a real
 device. The biggest gaps are in section 6.
@@ -80,6 +80,7 @@ other property, so a wrong one makes the job fail.
 | `i2c_master_arb` | the same, plus releasing the bus on lost arbitration | proved, depth 8 | another master acts only inside the address, data and ACK window | yes | none |
 | `can_frame_tx` | every bit from start of frame to the last CRC bit, stuff bits, arbitration, result byte; starts only after 11 recessive bits; goes back to the first byte after a lost arbitration | proved, depth 4 | reset first | a whole frame | 4 |
 | `can_frame_rx_var` | after which data bit each byte is delivered, any waveform and length, remote frames and DLC 9 to 15 included | proved, depth 4 | reset first | a whole frame | 3 |
+| `can_frame_rx_ack` | the same bytes and status as `can_frame_rx_var`; the bit after the CRC field taken as the delimiter; `line` low exactly from the 3rd to the 11th tick after it (one bit time), only when the CRC is good and no stuffing error was seen, so every good frame acknowledged once; on four scripted frames, low exactly in the ACK slot on the bus (one tick late) or not at all | proved, depth 4 | reset first; `crc_ok` and `stuff_error` right (proved in `rx_engine`) | a whole frame, acknowledged | 7 |
 | `usb_ls_token_rx`, `_eop` | after which data bit each byte is delivered, its contents, CRC-5 and stuff status | proved, depth 4 | reset first | yes | 2 and 3 |
 | `ws2812_tx`, `sk6812_tx` | the line, for every byte sequence, host timing and tick pattern: high, data and low phases of a bit, MSB first, otherwise low | proved, depth 4 | reset first | yes | 3 each |
 | `hc595_tx` | 8 clock edges a byte, MSB first, data held while the clock is high, latch only after the last byte | proved, depth 4 | reset first | yes | 4 |
@@ -223,7 +224,7 @@ check of the whole chip beyond the gate-level test. No silicon, pad speed or jit
   are the detector's registers `0x28` to `0x2F`.
 * Table memory, input synchronizers, `engine_block` and the top level as formal properties.
 * Two engines together: pins shared, one reading the other.
-* 12 of the 56 programs have no formal result at all (`usb_ls_host` and `eth_10base_t_tx` among them), and one has only the bounded check.
+* 11 of the 56 programs have no formal result at all (`usb_ls_host` and `eth_10base_t_tx` among them), and one has only the bounded check.
 * `explore/` holds checks of design variants. CI runs none of them, and they are not claims about `src/`.
 
 **Limits of the method**

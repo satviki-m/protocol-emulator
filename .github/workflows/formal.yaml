@@ -57,6 +57,8 @@ jobs:
         run: sh formal/rx_engine/run.sh sby
       - name: CAN variable-length receiver program proof (and two mutants)
         run: sh formal/can_rx/run.sh sby
+      - name: CAN receiver that acknowledges, program proof, the ACK slot on the bus for four frames (and seven mutants)
+        run: sh formal/can_rx_ack/run.sh sby
       - name: CAN transmitter program proof, every bit on the wire (and two mutants)
         run: sh formal/can_tx/run.sh sby
       - name: USB low-speed token receiver program proofs, with and without end of packet (and mutants)
