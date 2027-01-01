@@ -57,6 +57,7 @@ module host_spi_slave (
       bit_count    <= 4'd0;
       load_pending <= 1'b0;
       miso_r       <= 1'b0;
+      out_shift    <= 8'd0;                       // MISO sends 0 in a write (without this, unknown after power-up)
       is_write     <= 1'b0;
     end else begin
       if (sck_rise) begin

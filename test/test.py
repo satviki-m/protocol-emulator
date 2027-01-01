@@ -2639,14 +2639,61 @@ async def test_i2c_fast_mode(dut):
 
 @cocotb.test()
 async def test_i2c_target_fast_mode(dut):
-    """The I2C target follows a 400 kHz master with the shortest SCL high time allowed (0.6 us), at its preset speed."""
+    """The I2C target follows a 400 kHz master with the shortest SCL high time allowed (0.6 us), at its preset tick."""
     host, bus = await i2c_target_setup(dut, 0x42)
     await host.write(CTRL, 0)
-    await host.write(PER_LO, 6)                     # a tick is 0.1 us at 60 MHz, as in the preset
+    await host.write(PER_LO, 2)                     # a tick is 33 ns at 60 MHz, as in the preset
     await host.write(CTRL, CTRL_ENABLE | CTRL_OPEN_DRAIN)
     data = [0x42 << 1, 0x5A, 0x00, 0xFF]
     assert await i2c_transfer(dut, bus, data, half=36) == [True] * 4
     assert (await rx_bytes(host))[-3:] == data[1:]
+
+
+async def i2c_raw_bits(dut, bus, bits, low=78, high=36, setup=6):
+    """Master at 400 kHz with the shortest timings I2C allows: SCL low 1.3 us and high 0.6 us, and SDA changed only
+    `setup` clocks (100 ns) before SCL rises. START, then the given SDA levels, one per clock pulse (no ACK checks),
+    then STOP."""
+    async def wait(n):
+        await ClockCycles(dut.clk, n)
+    bus.sda, bus.scl = 1, 1
+    await wait(high)
+    bus.sda = 0                                     # START
+    await wait(high)
+    bus.scl = 0
+    for b in bits:
+        await wait(low - setup)
+        bus.sda = b
+        await wait(setup)
+        bus.scl = 1
+        await wait(high)
+        bus.scl = 0
+    await wait(low - setup)
+    bus.sda = 0
+    await wait(setup)
+    bus.scl = 1
+    await wait(high)
+    bus.sda = 1                                     # STOP
+    await wait(high)
+
+
+@cocotb.test()
+async def test_i2c_target_minimum_setup(dut):
+    """A 400 kHz master writing to ANOTHER device (0x10), with SDA changed only 100 ns before each SCL rise, as I2C
+    allows. Its data bits 1, 0, then 1000 0100 (0x84 = a write to 0x42) must not look like a START followed by this
+    target's address: the target must not touch the bus. formal/i2c_target proves this needs SDA steady for 2 ticks
+    before SCL rises, so the tick must be under 50 ns here; at the old preset tick of 0.1 us it pulls SDA."""
+    host, bus = await i2c_target_setup(dut, 0x42)
+    for period in (2, 6):
+        await host.write(CTRL, 0)
+        await host.write(PER_LO, period)
+        await host.write(CTRL, CTRL_ENABLE | CTRL_OPEN_DRAIN)
+        bus.pulls.clear()
+        address = [0, 0, 1, 0, 0, 0, 0, 0]          # 0x20: a write to 0x10
+        await i2c_raw_bits(dut, bus, address + [1] + [1, 0, 1, 0, 0, 0, 0, 1, 0, 0] + [1, 1, 1, 1, 1, 1])
+        if period == 2:
+            assert bus.pulls == [], "the target pulled SDA during another device's transfer"
+        else:
+            dut._log.info("tick 0.1 us: the target pulled SDA in %d clocks (the limit the proof found)", len(bus.pulls))
 
 
 # ---- USB low speed: whole transactions --------------------------------------------------------------------------------

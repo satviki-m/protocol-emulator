@@ -86,7 +86,7 @@ Details, assumptions and gaps: [docs/verification.md](docs/verification.md).
 | The engine does what a second, simpler description of it does | **any program table**, including ones nobody has written |
 | The receive path delivers what a reference receiver does | any program table, 4-state engine |
 | The host side works: SPI slave, registers, byte FIFOs, pin matrix | block by block |
-| Programs behave as their protocol requires on the wire, in the parts stated | **42 of the 56** (two because their tables are identical to the UART ones); one more has a bounded check; 13 have neither |
+| Programs behave as their protocol requires on the wire, in the parts stated | **44 of the 56** (two because their tables are identical to the UART ones); one more has a bounded check; 11 have neither |
 | The detector cannot drive the observed bus unless every safeguard holds | the transmit gate |
 | The detector calls a protocol **known only while its frames obey the rules** | any signal, noise included; UART, SPI, I2C, CAN |
 | **A clean UART signal is always recognised and becomes known** | 8N1, 1200 to 115200 baud, sender within 1.2 %; [exact terms](docs/autodetect.md#4a-what-known-means-and-what-is-proved-about-it). Not proved for the other protocols |

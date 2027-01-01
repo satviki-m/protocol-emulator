@@ -24,14 +24,15 @@ check() {  # suite program sed-expression
   case $1 in
     uart_tx|spi_master|i2c_master|i2c_arb)
       cp "$p" "$work/c/programs/original_$2.sm"
-      sed -i "/invgen.py/s#programs/$2\\.sm#programs/original_$2.sm#; /-f \(uart_tx\|spi_prove\|i2c_prove\|i2c_arb_prove\)\.sby/d" "$run" ;;
+      sed -E "/invgen.py/s#programs/$2\\.sm#programs/original_$2.sm#; /-f (uart_tx|spi_prove|i2c_prove|i2c_arb_prove)\.sby/d" "$run" > "$run.new" ;;
     spi_modes)                                                   # one program at a time; it uses its neighbours' monitors
       cp -r "$root/formal/spi_master" "$root/formal/spi_peripheral" "$work/c/formal/"
       PARTS=$(echo "$2" | sed 's/spi_\(.\).*_mode/\1/'); export PARTS
       cp "$p" "$work/c/programs/original.sm"
-      sed -i 's/^  prove.*/  :/; /invgen.py/s#[$]PROG#../../programs/original.sm#' "$run" ;;
-    i2c_full) sed -i 's/^job prove prove.*/:/; /^# Mutants/,$d' "$run" ;;
+      sed 's/^  prove.*/  :/; /invgen.py/s#[$]PROG#../../programs/original.sm#' "$run" > "$run.new" ;;
+    i2c_full) sed 's/^job prove prove.*/:/; /^# Mutants/,$d' "$run" > "$run.new" ;;
   esac
+  if [ -f "$run.new" ]; then mv "$run.new" "$run"; fi    # (a new file, not sed -i, which differs between GNU and macOS)
   sed "$3" "$p" > "$p.new"
   if cmp -s "$p" "$p.new"; then echo "FAIL  $1 $2: the edit did not apply"; status=1; return; fi
   mv "$p.new" "$p"
@@ -57,6 +58,7 @@ check i2c_master     i2c_master_write1    's/on tx_nonempty -> STARTC/on never -
 check i2c_arb        i2c_master_arb       's/on tx_nonempty -> STARTC/on never -> STARTC/'
 check i2c_full       i2c_master           's/on tx_nonempty -> CMD/on never -> CMD/g'
 check can_rx         can_frame_rx_var     's/on in_low -> HALF/on never -> HALF/'
+check can_rx_ack     can_frame_rx_ack     's/on in_low -> HALF/on never -> HALF/'
 check can_tx         can_frame_tx         's/on tx_nonempty -> LEN/on never -> LEN/'
 check usb_rx         usb_ls_token_rx      's/on in_low -> HALF/on never -> HALF/'
 check usb_rx         usb_ls_token_rx_eop  's/on in2_high -> HALF/on never -> HALF/'
@@ -68,6 +70,7 @@ check servo          servo_tx             's/on tx_nonempty -> LOAD/on never -> 
 check lin_tx         lin_tx               's/on tx_nonempty -> CMD/on never -> CMD/'
 check dmx_tx         dmx_tx               's/on tx_nonempty -> CMD/on never -> CMD/'
 check swd            swd_master           's/on tx_nonempty -> CMD/on never -> CMD/'
+check i2c_target     i2c_target           's/on in_high -> IH;  else -> IDLE/on never -> IH;  else -> IDLE/'
 check i2s_rx         i2s_rx               '/state START/,/}/s/else -> AL/on never -> AL;  else -> START/'
 check servo_rx       servo_rx             's/on in_low -> LOW;/on never -> LOW;/'
 check nec_rx         nec_rx               's/on in_low -> LEADM/on never -> LEADM/'

@@ -97,7 +97,10 @@ The details of the wiring and of the host bytes are in each file's header.
 * `can_frame_rx_ack` is the same receiver, 28 states, and it acknowledges: after the CRC delimiter it pulls the ACK slot
   dominant for one bit time when the CRC is good (`crc_ok`) and no stuffing error was seen (`stuff_error`), and leaves it
   recessive otherwise. Once a stuffing error has been seen it stops at the CRC field and sends its status byte at once.
-  `line` drives the bus: open drain with the input on the same pin, or a transceiver's TXD with the input on RXD. **Tested**: two engines on one
+  `line` drives the bus: open drain with the input on the same pin, or a transceiver's TXD with the input on RXD. **Proved**
+  (formal/can_rx_ack): the ACK is exactly one bit time, from the 3rd tick after the delimiter's sample, only for good
+  frames and for every good frame; with 8-tick bits that is the ACK slot, one tick late. It does not look at the
+  delimiter's level. **Tested**: two engines on one
   wired-AND bus, where `can_frame_tx` reports the frame acknowledged, and model frames where a flipped CRC bit gets no
   ACK. It sends no error frame and does not check the end of frame.
 
@@ -123,12 +126,16 @@ The details of the wiring and of the host bytes are in each file's header.
   does not wait for the winner's STOP and it has no clock synchronisation, so the host must wait for a free bus.
 
 **I2C target, writes only** (`i2c_target.sm`, 18 states)
-* Supported (**tested** against a master in the testbench): START, the address byte sampled on SCL rising edges, an
+* Supported (**proved**, formal/i2c_target, and **tested** against a master in the testbench): START, the address byte sampled on SCL rising edges, an
   ACK when the received byte matches MATCH under MASK (the `rx_match` condition; MATCH = address << 1, MASK = 0xFE) and
   R/W is 0, then each data byte pushed to the host and acknowledged, until STOP; a repeated START begins a new address
   byte. Another address, or a read from this one, gets no ACK and the target stays off the bus.
 * SDA is the first input and `line` on the same pin (open drain, P11..P18); SCL is the second input. Every state is
-  dwell 0, so a tick must be well under the shortest SCL phase (the preset uses 0.1 us).
+  dwell 0. Proved when each SCL level lasts 4 ticks or more, SDA is steady for the 2 ticks before SCL rises, SCL stays
+  high for the tick after a START and the bus is free for the 3 ticks before one. I2C's minimum data setup time (100 ns
+  at 400 kHz) then needs a tick under 50 ns: the preset uses 33 ns (2 clocks). With the earlier 0.1 us, a master changing
+  SDA 100 ns before SCL rises could make a data bit of another device's transfer look like a START and this address
+  (shown by `test_i2c_target_minimum_setup`).
 * Not supported: reads (answering them needs the host to queue bytes in time), clock stretching, 10-bit addresses,
   general call, a repeated START or STOP inside the address byte.
 
