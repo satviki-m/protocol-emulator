@@ -110,11 +110,19 @@ of a real waveform; that is tested only.
 
 ## 4. Simulation
 
-**Directed tests** (`test/test.py`, 65 tests, and `test/test_detect.py`, 2, in CI): each protocol against a Python model
+**Directed tests** (`test/test.py`, 66 tests, and `test/test_detect.py`, 2, in CI): each protocol against a Python model
 of the other side, the host interface, FIFO overflow flag from reset, interrupt level, two engines watching each other,
 clock skew for USB, error frames. The two detector tests go through the chip's pins only: a UART and a made-up protocol
 are found, reported on `P5`, and `P12` is pulled only when the safeguards hold. They are skipped on the gate netlist. No
 model is of a real device.
+
+**Outside decoders** (`test/test_sigrok.py`, 5 tests, in CI): the only check against code written outside this project.
+The pins are recorded and decoded by sigrok's protocol decoders (`sigrok-cli`, libsigrokdecode), and the result must be
+what was sent: `uart_tx` bytes; `spi_master_mode0` to `mode3` MOSI and MISO bytes with the decoder set to the same CPOL
+and CPHA; `i2c_master` START, repeated START, STOP, addresses, data and every ACK and NACK; `can_frame_tx` identifiers,
+lengths, data, CRC values and the ACK slot, with no stuffing or form complaint; and seven frames of the CAN reference
+model (`sw/model/can_frame.py`), which the CAN proofs and tests take as the truth. Only these four protocols so far. CI
+installs `sigrok-cli` and requires it; elsewhere the tests are skipped when it is missing.
 
 **Random tests** (`test/run_random.py`, `test/test_random.py`; in CI, `coverage.yaml`): the whole chip against a
 cycle-accurate Python model (`test/chip_model.py`), every output pin on every clock, with random tables, data, timing
@@ -230,7 +238,8 @@ check of the whole chip beyond the gate-level test. No silicon, pad speed or jit
 **Limits of the method**
 
 * The golden engine model, the whole-chip model, the peer models, the monitors and the RTL were written in the same
-  project, largely by AI agents. Agreement between them is not independent confirmation.
+  project, largely by AI agents. Agreement between them is not independent confirmation. The sigrok cross-checks
+  (section 4) are the exception, for UART, SPI, I2C and CAN.
 * The coverage figures were not re-measured for this page (section 4).
 
 ## 7. Reproducing
