@@ -114,13 +114,13 @@ async def test_sigrok_i2c_master(dut):
 
 
 def can_fields(texts):
-    """The identifier, data length and data bytes of each frame sigrok's CAN decoder found, and any other text that
-    looks like an error or warning."""
+    """The identifier, data length, data bytes, CRC value and ACK slot ("ACK" or "NACK") of each frame sigrok's CAN
+    decoder found, and any text that looks like an error or warning."""
     frames, problems = [], []
     for t in texts:
         m = re.search(r"Identifier: (\d+)", t)
         if m:
-            frames.append({"id": int(m.group(1)), "dlc": None, "data": [], "ack": None})
+            frames.append({"id": int(m.group(1)), "dlc": None, "data": [], "crc": None, "ack": None})
             continue
         if not frames:
             continue
@@ -130,9 +130,12 @@ def can_fields(texts):
         m = re.search(r"Data byte \d+: 0x([0-9a-fA-F]+)", t)
         if m:
             frames[-1]["data"].append(int(m.group(1), 16))
-        m = re.search(r"ACK slot: (\d)", t)
+        m = re.search(r"CRC-15 sequence: 0x([0-9a-fA-F]+)", t)
         if m:
-            frames[-1]["ack"] = int(m.group(1))
+            frames[-1]["crc"] = int(m.group(1), 16)
+        m = re.search(r"ACK slot: (\w+)", t)
+        if m:
+            frames[-1]["ack"] = m.group(1)
         if re.search(r"error|must be|invalid|warning", t, re.IGNORECASE):
             problems.append(t)
     return frames, problems
@@ -144,7 +147,7 @@ CAN_ANNOTATIONS = "can"                             # every annotation class of 
 @cocotb.test(skip=sr.skip)
 async def test_sigrok_can_model(dut):
     """The reference model's CAN frames (sw/model/can_frame.py), which the proofs and tests use as the truth, are what
-    sigrok's CAN decoder expects: right identifier, length, data and CRC, stuffed correctly. No chip involved."""
+    sigrok's CAN decoder expects: right identifier, length, data and CRC value, stuffed correctly. No chip involved."""
     del dut
     cases = [(0x123, [0xA5]), (0x000, []), (0x7FF, [0xFF] * 8), (0x2A3, [0x11, 0x00, 0xFF]), (0x114, []),
              (0x555, [0x00] * 8), (0x0F0, [0x1F, 0xE0, 0x07])]
@@ -156,14 +159,14 @@ async def test_sigrok_can_model(dut):
     texts = sr.decode("can_model", samples, f"can:can_rx=can:nominal_bitrate={BAUD_16}", CAN_ANNOTATIONS)
     frames, problems = can_fields(texts)
     assert not problems, f"decoder complaints: {problems}"
-    assert [(f["id"], f["dlc"], f["data"], f["ack"]) for f in frames] == \
-        [(i, len(d), d, 0) for i, d in cases], f"decoded {frames}"
+    assert [(f["id"], f["dlc"], f["data"], f["crc"], f["ack"]) for f in frames] == \
+        [(i, len(d), d, can_frame.crc15(can_frame.frame(i, d)[0][:-15]), "ACK") for i, d in cases], f"decoded {frames}"
 
 
 @cocotb.test(skip=sr.skip)
 async def test_sigrok_can_tx(dut):
     """can_frame_tx sends frames with 1, 0 and 3 data bytes, a model node pulls the ACK slot: sigrok's CAN decoder reads
-    the same identifiers and data from the bus, with no stuffing, CRC or form complaint."""
+    the same identifiers, data and CRC values from the bus, acknowledged, with no stuffing or form complaint."""
     host = await can_tx_setup(dut)
     cases = [(0x123, [0xA5]), (0x155, []), (0x2A3, [0x11, 0x00, 0xFF])]
     bus = []
@@ -182,5 +185,5 @@ async def test_sigrok_can_tx(dut):
     texts = sr.decode("can_tx", {"can": bus}, f"can:can_rx=can:nominal_bitrate={BAUD_16}", CAN_ANNOTATIONS)
     frames, problems = can_fields(texts)
     assert not problems, f"decoder complaints: {problems}"
-    assert [(f["id"], f["dlc"], f["data"], f["ack"]) for f in frames] == \
-        [(i, len(d), d, 0) for i, d in cases], f"decoded {frames}"
+    assert [(f["id"], f["dlc"], f["data"], f["crc"], f["ack"]) for f in frames] == \
+        [(i, len(d), d, can_frame.crc15(can_frame.frame(i, d)[0][:-15]), "ACK") for i, d in cases], f"decoded {frames}"
