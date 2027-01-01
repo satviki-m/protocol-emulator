@@ -62,13 +62,13 @@ job cover cover 24 4 ../../src/engine_slice.v -DCOVER || exit 1    # non-vacuity
 mkdir -p mutant
 n=0
 for edit in \
-  's/cv\[cond0\] ? a0\[ABITS-1:0\] :/cv[cond1] ? a1[ABITS-1:0] :/' \
+  's/wire take0 = cv\[cond0\];/wire take0 = cv[cond1];/' \
   's/{a2\[ABITS\],     a0/{1'"'"'b0,          a0/' \
   's/{a2\[ABITS + 1\], a1/{a2[ABITS],     a1/' \
   's/stuff_error_seen, rx_crc_ok}/rx_crc_ok, stuff_error_seen}/' \
   's/(((rx ^ match_byte) \& match_mask) == 8'"'"'d0)/((rx \& match_mask) == match_byte)/' \
   's/dwell_cnt <= cur_half;/dwell_cnt <= cur_dwell;/' \
-  's/if (!(is_recv_op \&\& !rx_valid)) c0/c0/' \
+  's/if (!(op_recv \&\& !rx_valid)) c0/c0/' \
   "s/4'd10, 4'd11: line <= pipe_level;/4'd10: line <= pipe_level;/" \
   's/\.restart(pull_now)/.restart(1'"'"'b0)/' ; do
   n=$((n+1))
@@ -98,7 +98,7 @@ s/pulse_rx ? long_pulse : miso;/miso;/
 s/4'd4: rx <= {rx\[6:0\], rx_level};/4'd4: rx <= {rx[6:0], miso};/
 s/\.level(rx_level)/.level(miso)/
 s/(nw_blk == 4'd7)  ? width /(nw_blk == 4'd7)  ? timer /
-s/|| nw_blk == 4'd7 ||/||/
+s/|| blk\[t\] == 4'd7 ||/||/
 s/^        timer <= 8'd0;/        timer <= timer_next;/
 s/^      edge_seen <= 1'b0;//
 s/^      timer     <= 8'd0;//

@@ -41,7 +41,7 @@ module clean_uart_proof (input wire clk);
 
   // internal signals, connected in the .sby script: only for the invariants
   (* keep *) wire [19:0] p_sub, p_width0;
-  (* keep *) wire [5:0]  p_units, p_in_frame;
+  (* keep *) wire [5:0]  p_units, p_in_frame, p_held;
   (* keep *) wire [22:0] p_total;
   (* keep *) wire [2:0]  p_ones, p_best_index;
   (* keep *) wire [1:0]  p_level;
@@ -49,7 +49,8 @@ module clean_uart_proof (input wire clk);
   (* keep *) wire [3:0]  p_off_grid, p_max_low, p_best, p_bits3, p_streak3;
   (* keep *) wire        p_strobe, p_has10, p_measure, p_single;
   (* keep *) wire [6:0]  p_rounded;
-  (* keep *) wire [19:0] p_remainder;
+  (* keep *) wire        p_near, p_learning, p_too_short, p_cleared;
+  (* keep *) wire [19:0] p_restart_below;
 
   function [20:0] times(input [3:0] k, input [W-1:0] x);       // k * x, as shifts and adds
     times = (k[0] ? {4'd0, x} : 21'd0) + (k[1] ? {3'd0, x, 1'd0} : 21'd0) + (k[2] ? {2'd0, x, 2'd0} : 21'd0) +
@@ -144,10 +145,18 @@ module clean_uart_proof (input wire clk);
   always @* if (past && `GOAL == 11) assume (g[1] && g[5] && g[8] && g[10] && g[21] && g[22] && g[23]);
   always @* if (past && `GOAL == 14) assume (g[1] && g[5] && g[8] && g[9] && g[10] && g[11] && g[13] && g[21] && g[15] && g[16] && g[22] && g[23]);
   always @* if (past) assert (g[`GOAL]);
+  // what the design has ready a clock or two after an edge: in every job, as each needs only itself
+  reg past2 = 1'b0;
+  always @(posedge clk) past2 <= past;
+  always @* if (past) begin
+    assert (p_cleared);
+    if (!over && p_width0 >= 20'd2) assert (p_learning == (p_edges0 <= 8'd12) && p_restart_below == unit - (unit >> 2));
+    if (!over && p_width0 >= 20'd3) assert (p_too_short == (p_width0 < unit - (unit >> 2)));
+  end
   // the claims
   assign g[1] = !single || near;
   assign g[2] = p_off_grid == 0 && line_idle && p_max_low <= 4'd9;
-  assign g[3] = !clocked && p_edges1 == 0 && !lead[0] && !(lead[2] && short_low) &&      // no NEC leader, no 1-Wire presence
+  assign g[3] = (!clocked || !past2) && p_edges1 == 0 && !lead[0] && !(lead[2] && short_low) &&      // no NEC leader, no 1-Wire presence
                 (!lead[1] || t >= 2800) &&                     // a low of 440 us is 9 bits at most ...
                 (!short_low || t <= 1000) &&                   // ... and no single bit is then under 15 us
                 (!lead[2] || lead[1]);
@@ -161,7 +170,7 @@ module clean_uart_proof (input wire clk);
   assign g[19] = sum_low == times({1'b0, p_ones}, t_low) && sum_high == times({1'b0, p_ones}, t_high) &&
                  (p_ones != 3'd7 || (sum_low + t_low == {t_low, 3'd0} && sum_high + t_high == {t_high, 3'd0}));
   assign g[7] = p_streak3 >= frames && p_best >= p_streak3 && (p_best != p_streak3 || p_best == 0 || p_has10) &&
-                (!p_has10 || p_best_index <= 3'd3);
+                (!p_has10 || p_best_index <= 3'd3) && !(p_held[3] && aligned);
   assign g[8] = over || (phase < t && cells <= 4'd12 && pos <= 4'd9 && (a_q ? pos != 0 : pos + cells <= 5'd9) &&
                          age >= bits_t && (pause || age == bits_t + phase));
   assign g[9] = over || (p_level == {1'b0, a_q} && (known_edge ? p_width0 == age : p_width0 <= age));
@@ -180,7 +189,7 @@ module clean_uart_proof (input wire clk);
   // no level is shorter than a bit, and a single bit is one bit long
   assign g[20] = over || !known_edge || !chg || (n == 4'd1 ? age >= t_low && age <= t_high : age >= {t, 1'b0} - d);
   // a pulse is counted as the bits it stands for, close enough to the grid
-  assign g[14] = !timed || !chg || (pause ? p_rounded >= 7'd11 : p_rounded == n && p_remainder <= unit >> 2);
+  assign g[14] = !timed || !chg || (pause ? p_rounded >= 7'd11 : p_rounded == n && p_near);
   assign g[15] = over || bits_t == times(cells, t);
   assign g[16] = !timed || bits_u == times(bits, unit[W-1:0]);
   assign g[17] = over || (cells == 0 ? bits_t == 0 : cells == 1 ? bits_t == t : bits_t >= {t, 1'b0} && bits_t <= times(4'd12, t));

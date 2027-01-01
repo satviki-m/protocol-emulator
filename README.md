@@ -15,6 +15,8 @@ A protocol is a finite flowchart plus some bit-level plumbing. So the chip has n
   receive resynchronisation, bus arbitration, open drain and a pulse-width timer;
 * a **pin matrix**: any engine signal on any suitable one of 19 pins;
 * a **protocol detector** that can listen to a wire with no host, work out what it is and set an engine up to receive it.
+  It knows 13 protocols by name: UART, MIDI, LIN, DMX512, SPI, I2C and CAN, which it also receives (the host software tells MIDI, LIN and DMX512 from other UARTs), and PS/2, WS2812, USB
+  low-speed, Manchester, NEC infrared and 1-Wire, which it only names.
 
 A new protocol is a new table, not new Verilog.
 
@@ -106,12 +108,12 @@ independent confirmation.
 
 | Measure | Result | Read it as |
 |---------|--------|------------|
-| Random whole-chip test against a Python model | 108 of 108 sessions agree, 271 of 271 coverage bins | simulation; the model was written from the RTL, detector included |
-| Detector, 12,000 synthetic cases | 81.4 % right, 18.2 % "unknown", 0.38 % wrong guess (flagged), **none wrong and called known** | the Python model on simulated waveforms |
-| the same, without heavy jitter, long spikes or short captures (6,000) | 98.8 % right | the same |
-| Detector, 9,800 harder cases | 74.9 % right, 24.2 % "unknown", 0.86 % wrong guess, **none wrong and called known** | the same |
-| Size | 66 % of the 8x4 core | layout of commit `d6d9ef3`, which has all of the hardware, SRAM block included |
-| Timing | 60 MHz met with 0.45 ns to spare at the slow corner (61.9 MHz) | the same |
+| Random whole-chip test against a Python model | 113 of 113 sessions agree, 276 of 276 coverage bins | simulation; the model was written from the RTL, detector included |
+| Detector, 18,000 synthetic cases | 76.9 % right, 22.0 % "unknown", 1.07 % wrong guess (flagged), **none wrong and called known** | the Python model on simulated waveforms |
+| the same, without heavy jitter, long spikes or short captures (9,000) | 98.6 % right | the same |
+| Detector, 9,800 harder cases | 74.4 % right, 24.7 % "unknown", 0.94 % wrong guess, **none wrong and called known** | the same |
+| Size | 66 % of the 8x4 core | layout of commit `d6d9ef3`, which has everything but the recognition of the last seven protocols. That adds 10 % to the cells before layout; **not laid out yet** |
+| Timing | 60 MHz met with 0.45 ns to spare at the slow corner (61.9 MHz) | the same. The slowest paths have been shortened since, by about 23 % in an estimate before layout |
 
 Nothing has run on an FPGA board or silicon, or against a real device.
 

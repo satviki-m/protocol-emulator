@@ -14,7 +14,7 @@ import sys
 import stress
 from stress import CLOCK, US, Wave
 
-NOTHING = {"protocol": None}
+NOTHING = {"protocol": None}          # no name fits it
 
 
 def ws2812(rng):
@@ -28,7 +28,7 @@ def ws2812(rng):
             wave.set(0, 0)
             wave.wait((1 - high) * t)
         wave.wait(rng.uniform(60, 300) * US)
-    return wave, NOTHING, t / 3
+    return wave, {"protocol": "WS2812"}, t / 3
 
 
 def pwm(rng):

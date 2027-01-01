@@ -27,7 +27,7 @@ The repository's `programs/` directory holds example state tables (UART, SPI, I2
 
 With no host at all, a protocol detector can listen on `P11` and `P12`, recognise a UART, SPI, I2C or CAN signal
 (or infer a simple one), load an engine to receive it and pass the bytes out as UART on `P5` (`P4` high at reset starts
-it). It calls the protocol known (`P7`) only after checking frame after frame that the signal obeys its rules. It only listens unless the transmit-enable pin and three other safeguards hold; `P5` to `P8` are its report pins
+it). It also names, without receiving them, PS/2, WS2812, USB low-speed, Manchester, NEC infrared and 1-Wire. It calls the protocol known (`P7`) only after checking frame after frame that the signal obeys its rules. It only listens unless the transmit-enable pin and three other safeguards hold; `P5` to `P8` are its report pins
 and always drive, so do not wire them to the unknown device. See `docs/autodetect.md`.
 
 ## How to test

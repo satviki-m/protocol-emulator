@@ -28,6 +28,7 @@ module detect_measure_proof (input wire clk);
 
   wire        decide, clocked, clock_is_b, idle_a, idle_b, line_idle, data_changes_high, data_changes_low, data_falling,
               data_edges_ge4, nine_bits, on_grid, low_le9, can_shape, line_coded, confirmed, good_enough, failed, short_low, parity_steady, parity_odd;
+  wire        eleven_bits, runs_1_2, pulse_cells, two_wire, break_seen;
   wire [19:0] clock_half, unit;
   wire [3:0]  frame_length;
   wire [2:0]  lead;
@@ -38,7 +39,8 @@ module detect_measure_proof (input wire clk);
       .short_low(short_low), .parity_steady(parity_steady), .parity_odd(parity_odd), .a(a), .b(b), .decide(decide), .clocked(clocked),
       .clock_is_b(clock_is_b), .idle_a(idle_a), .idle_b(idle_b), .line_idle(line_idle),
       .data_changes_high(data_changes_high), .data_changes_low(data_changes_low), .data_falling(data_falling),
-      .data_edges_ge4(data_edges_ge4), .nine_bits(nine_bits), .clock_half(clock_half), .unit(unit),
+      .data_edges_ge4(data_edges_ge4), .nine_bits(nine_bits), .eleven_bits(eleven_bits), .runs_1_2(runs_1_2),
+      .pulse_cells(pulse_cells), .two_wire(two_wire), .break_seen(break_seen), .clock_half(clock_half), .unit(unit),
       .frame_length(frame_length), .on_grid(on_grid), .low_le9(low_le9), .can_shape(can_shape),
       .line_coded(line_coded), .lead(lead), .confirmed(confirmed));
 
@@ -96,6 +98,7 @@ module detect_measure_proof (input wire clk);
     seen_b <= wipe ? 10'd0 : seen_b + {9'd0, chg_b && seen_b != 10'h3FF};
   end
 
+`ifndef CLEAN                                                  // these are proved without the restrictions of CLEAN
   always @(posedge clk) if (f_past) begin
     // a clear forgets everything that was found
     if ($past(wipe)) assert (unit == SAT && frame_length == 0 && !confirmed && !can_shape && lead == 0);
@@ -103,11 +106,15 @@ module detect_measure_proof (input wire clk);
     assert (p_count <= $past(p_count) || p_count == $past(p_count) + 5'd1);
     // once listening has ended the results hold still (formal/autodetect relies on it)
     if ($past(!wipe && !run)) begin
-      assert ($stable({clocked, clock_is_b, idle_a, idle_b, line_idle, data_changes_high, data_changes_low, data_falling,
-                       data_edges_ge4, on_grid, low_le9, can_shape, line_coded, lead, frame_length, clock_half,
+      assert ($stable({idle_a, idle_b, line_idle, on_grid, low_le9, can_shape, line_coded, lead, frame_length,
                        short_low, parity_odd}));
       if (!$past(starting)) assert ($stable({unit, parity_steady}));
-      if (!$past(watching)) assert ($stable(nine_bits));
+      if (!$past(watching) && !$past(starting)) assert ($stable({runs_1_2, pulse_cells, two_wire, break_seen}));
+      // which input is the clock, and what depends on it, is ready a clock later; autodetect.v uses it 19 clocks later
+      if (f_past2 && $past(!wipe && !run, 2)) begin
+        assert ($stable({clocked, clock_is_b, data_changes_high, data_changes_low, data_falling, data_edges_ge4, clock_half}));
+        if (!$past(watching)) assert ($stable({nine_bits, eleven_bits}));
+      end
     end
   end
 
@@ -122,6 +129,7 @@ module detect_measure_proof (input wire clk);
     if (decide) assert ({1'b0, seen_a} + {1'b0, seen_b} >= 11'd8);             // no verdict on fewer than 8 changes
     assert (lead == 3'b000 || lead == 3'b001 || lead == 3'b010 || lead == 3'b110);
   end
+`endif
 
 `ifdef CLEAN
   // a pulse of exactly one bit time has been measured

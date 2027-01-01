@@ -100,7 +100,7 @@ if command -v iverilog > /dev/null; then                       # what the other 
 fi
 mutant detect_measure.v "s/(learn \&\& wa < unit_r) ? wa/(learn) ? wa/" measure1                 # the latest pulse, not the shortest
 mutant detect_measure.v "s/+ 23'd4;/+ 23'd12;/" measure1                                        # the average is rounded too far up
-mutant detect_measure.v "s/half_up   = {sub, 1'b0} >= {1'b0, unit_r}/half_up   = 1'b0/" measure14 watch12  # pulses are counted short
+mutant detect_measure.v "s/units} + {6'd0, half_up};/units};/" measure14 watch12                       # pulses are counted short
 mutant detect_measure.v "s/PAUSE_UNITS *= [^;,]*/PAUSE_UNITS = 7'd9/" measure2 measure7           # nine zeros taken for a pause
 mutant detect_measure.v "s/localparam \[3:0\] LAST = f + 6;/localparam [3:0] LAST = f + 7;/" measure7 measure12  # frames one bit too long
 mutant autodetect.v "s/parity_frame ? 4'd3 : 4'd2/4'd3/" load1                      # seven data bits

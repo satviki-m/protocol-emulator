@@ -26,7 +26,8 @@
 //  0x27 PIN_SELECT  RW      select pin: while this pin is high the engine is held in reset and drives nothing (chip select of an
 //                           SPI peripheral); 31 = none, always selected (reset)
 //  0x28 AUTO        RW      protocol detector. Write bit0: 1 start, 0 stop. Read: bit0 on, 1 loaded, 2 known,
-//                           3 bytes lost, 4 transmit gate open
+//                           3 bytes lost, 4 transmit gate open, 5 a signature matched, 6 the parity is odd,
+//                           7 a break was seen on the UART (held low for longer than a frame, as LIN and DMX512 do)
 //  0x29 AUTO_ENTRY  R       signature that matched; 0x2A/0x2B features, 0x2C..0x2E bit time in clocks, 0x2F frame length
 //  0x16  TBL_B6, 0x17  PIN_IN2  second input pin of the engine (condition `se0` = both inputs low; USB end of packet)
 //  0x12  TX_DATA     W       push a byte into the engine's transmit FIFO
@@ -79,8 +80,8 @@ module host_regs #(
     input  wire [N-1:0]     busy,
     input  wire [N*8-1:0]   rx_head,       // each engine's oldest received byte
     input  wire [N*5-1:0]   fifo_flags,    // per engine: {rx_overflow, rx_full, rx_empty, tx_full, tx_empty}
-    // protocol detector: {frame length[48:45], unit[44:25], features[24:9], entry[8:5], allowed, lost, known, loaded, on}
-    input  wire [50:0]      auto_report
+    // protocol detector: {break seen[51], odd, matched, frame length[48:45], unit[44:25], features[24:9], entry[8:5], allowed, lost, known, loaded, on}
+    input  wire [51:0]      auto_report
 );
   localparam [6:0] A_ID = 7'h00, A_STATUS = 7'h01, A_SEL = 7'h02, A_CTRL = 7'h03, A_PER_LO = 7'h04, A_PER_HI = 7'h05,
                    A_TBL_STATE = 7'h06, A_TBL_B0 = 7'h07, A_TBL_COMMIT = 7'h0D,
@@ -252,7 +253,7 @@ module host_regs #(
       A_CRC_RESIDUE:   rdata = sel_crc[44:37];
       A_CRC_RESIDUE + 1: rdata = sel_crc[52:45];
       A_CRC_INVERT:    rdata = {7'd0, sel_crc[53]};
-      A_AUTO:             rdata = {1'b0, auto_report[50:49], auto_report[4:0]};
+      A_AUTO:             rdata = {auto_report[51:49], auto_report[4:0]};
       A_AUTO_ENTRY:       rdata = {4'd0, auto_report[8:5]};
       A_AUTO_FEAT:        rdata = auto_report[16:9];
       A_AUTO_FEAT + 7'd1: rdata = auto_report[24:17];

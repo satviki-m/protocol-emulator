@@ -69,6 +69,16 @@
       assert (strobe == old_strobe);
     end
 
+  // the answers that are ready a clock early, for the pulse that ends (the other registers: see the end of detect_measure.v)
+  always @(posedge clk)
+    if (started) begin
+      // the present level is h clocks old: the unit and the count of edges have not changed for as long
+      if (listen && edges[0] != 0 && held_in0 >= 3'd2) assert (restart_below == unit_r - (unit_r >> 2));
+      if (listen && edges[0] != 0 && held_in0 >= 3'd3) assert (too_short == (wa < unit_r - (unit_r >> 2)));
+      if (pulse_a) assert (too_short == (wa < unit_r - (unit_r >> 2)));
+      if (pulse_a) assert (learning == (edges[0] <= LEARN_EDGES));
+    end
+
   always @(posedge clk) begin
     cover (started && strobe);
     cover (started && unit_r != SAT && units != 0);

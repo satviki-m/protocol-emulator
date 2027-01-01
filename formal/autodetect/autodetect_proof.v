@@ -104,7 +104,7 @@ module autodetect_proof (input wire clk);
       if (bus_addr == 7'h0F || bus_addr == 7'h10 || bus_addr == 7'h27) assert (bus_wdata == 8'd31);
     end
     // ---- 5 ----
-    if (matched) assert (entry <= 4'd8 && ((features ^ e_value) & e_mask) == 16'd0);
+    if (matched) assert (entry <= 4'd12 && ((features ^ e_value) & e_mask) == 16'd0);
     if (known)   assert (loaded && matched && p_good_enough);
     if (loaded && matched) assert (p_prog == e_prog || (e_prog == 3'd4 && p_prog == 3'd6));
     if (tx_pads != 2'b00) begin
@@ -133,7 +133,7 @@ module autodetect_proof (input wire clk);
       if (matched) assert (p_prog == e_prog || (e_prog == 3'd4 && p_prog == 3'd6));
     end
     assert (p_state <= S_RUN);
-    if (p_state == S_MATCH && p_step != 0) assert (p_index <= 4'd8 && !matched);
+    if (p_state == S_MATCH && p_step != 0) assert (p_index <= 4'd12 && !matched);
     if (p_state == S_MATCH) assert (p_step <= 5'd1);
     if (p_state == S_LOAD) begin
       assert (p_part <= L_DONE);

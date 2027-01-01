@@ -274,18 +274,132 @@ def noise(rng):
 
 
 def manchester(rng):
+    """A 1 is low then high. Each frame starts with a 1, as DALI's do."""
     half = rng.uniform(40, 2000)
     wave = Wave()
     wave.wait(20 * half)
-    for _ in range(100):
-        for i in range(16):
-            bit = rng.randrange(2)
-            for level in (bit, 1 - bit):
+    for _ in range(60):
+        for bit in [1] + [rng.randrange(2) for _ in range(rng.choice((8, 16, 24)))]:
+            for level in (1 - bit, bit):
                 wave.set(0, level)
                 wave.wait(half)
         wave.set(0, 1)
         wave.wait(rng.choice((6, 20)) * half)
-    return wave, {"protocol": None}, half
+    return wave, {"protocol": "Manchester"}, half
+
+
+def ps2(rng):
+    half = CLOCK / rng.uniform(10000, 16700) / 2
+    clock = rng.randrange(2)
+    wave = Wave()
+    wave.wait(20 * half)
+    for _ in range(40):
+        bits = [rng.randrange(2) for _ in range(8)]
+        for bit in [0] + bits + [1 - sum(bits) % 2, 1]:
+            wave.set(1 - clock, bit)
+            wave.wait(half * 0.4)
+            wave.set(clock, 0)
+            wave.wait(half)
+            wave.set(clock, 1)
+            wave.wait(half * 0.6)
+        wave.wait(rng.choice((6, 20, 60)) * half)
+    return wave, {"protocol": "PS/2"}, half
+
+
+def ws2812(rng):
+    short, long, period = rng.choice(((0.35, 0.8, 1.25), (0.4, 0.8, 1.25), (0.3, 0.6, 1.2), (0.4, 0.85, 1.25)))
+    wave = Wave(a=0, b=rng.randrange(2))
+    wave.wait(100 * US)
+    for _ in range(12):
+        for _ in range(24 * rng.randint(3, 12)):
+            high = long if rng.random() < 0.4 else short
+            wave.set(0, 1)
+            wave.wait(high * US)
+            wave.set(0, 0)
+            wave.wait((period - high) * US)
+        wave.wait(rng.uniform(80, 400) * US)
+    return wave, {"protocol": "WS2812"}, 0.1 * US
+
+
+def usb(rng):
+    """Low-speed packets with random contents, and keep-alives. The two wires change within a clock of each other."""
+    bit = CLOCK / 1500000 * rng.uniform(0.99, 1.01)
+    minus = rng.randrange(2)
+    wave = Wave(a=1 - minus, b=minus)
+    wave.wait(50 * bit)
+
+    def state(level_minus, level_plus):
+        for pin in rng.sample((minus, 1 - minus), 2):
+            wave.set(pin, level_minus if pin == minus else level_plus)
+            wave.wait(1)
+        wave.wait(bit - 2)
+
+    def end():
+        state(0, 0)
+        state(0, 0)
+        state(1, 0)
+    for _ in range(40):
+        if rng.random() < 0.3:
+            end()
+            wave.wait(1000 * US)
+            continue
+        level, ones = 1, 0
+        pid = rng.choice((1, 9, 3, 11, 2, 13))
+        for value in [0x80, pid | (~pid & 15) << 4] + [rng.randrange(256) for _ in range(rng.choice((0, 2, 2, 5, 10)))]:
+            for i in range(8):
+                ones = ones + 1 if value >> i & 1 else 0
+                level ^= not ones
+                state(level, 1 - level)
+                if ones == 6:
+                    level, ones = 1 - level, 0
+                    state(level, 1 - level)
+        end()
+        wave.wait(rng.choice((3, 10, 200)) * bit)
+    return wave, {"protocol": "USB low-speed"}, bit
+
+
+def midi(rng):
+    bit = CLOCK / 31250 * rng.uniform(0.99, 1.01)
+    words, gaps = [], []
+    for _ in range(60):
+        words += [0x90 | rng.randrange(16), rng.randrange(128), rng.randrange(128)]
+        gaps += [0, 0, rng.choice((0, 20, 100))]
+    wave = async_wave(words, bit, 8, gap=iter(gaps).__next__)
+    return wave, {"protocol": "MIDI", "frame_length": 10, "idle": 1, "bit": bit}, bit
+
+
+def after_break(wave, bit, words, low, high, stop, gap):
+    """A break of `low` bits, `high` bits of idle level, then 8-bit words with `stop` stop bits."""
+    for level, bits in ((0, low), (1, high)):
+        wave.set(0, level)
+        wave.wait(bits * bit)
+    for word in words:
+        for level in [0] + [(word >> i) & 1 for i in range(8)] + [1] * stop:
+            wave.set(0, level)
+            wave.wait(bit)
+        wave.wait(gap() * bit)
+
+
+def lin(rng):
+    bit = CLOCK / rng.choice((9600, 19200)) * rng.uniform(0.99, 1.01)
+    wave = Wave()
+    wave.wait(30 * bit)
+    for _ in range(25):
+        words = [0x55] + [rng.randrange(256) for _ in range(rng.choice((2, 4, 8)) + 2)]
+        after_break(wave, bit, words, rng.randint(13, 16), rng.randint(1, 2), 1, lambda: rng.choice((0, 0, 1)))
+        wave.wait(rng.choice((15, 40, 90)) * bit)
+    return wave, {"protocol": "LIN", "frame_length": 10, "idle": 1, "bit": bit}, bit
+
+
+def dmx(rng):
+    bit = CLOCK / 250000 * rng.uniform(0.99, 1.01)
+    wave = Wave()
+    wave.wait(30 * bit)
+    for _ in range(3):
+        words = [0] + [rng.choice((0, 255, rng.randrange(256))) for _ in range(rng.choice((24, 128, 200)))]
+        after_break(wave, bit, words, rng.uniform(23, 45), rng.uniform(2, 5), 2, lambda: 0)
+        wave.wait(rng.choice((0, 0, 30)) * bit)
+    return wave, {"protocol": "DMX512", "frame_length": 10, "idle": 1, "bit": bit}, bit
 
 
 TRAFFIC = {
@@ -299,8 +413,14 @@ TRAFFIC = {
     "CAN": can,
     "1-Wire": one_wire,
     "NEC infrared": nec,
-    "noise": noise,
+    "PS/2": ps2,
+    "WS2812": ws2812,
+    "USB low-speed": usb,
     "Manchester": manchester,
+    "MIDI": midi,
+    "LIN": lin,
+    "DMX512": dmx,
+    "noise": noise,
 }
 
 
@@ -337,6 +457,10 @@ def make_case(kind, condition, seed):
 NOTHING = {"protocol": "unknown", "matched": False, "known": False, "program": None, "parameters": {}}
 
 
+# clocks from the end of one attempt to the start of the next: the rates, the signatures, the choice, the clear
+DECIDING = len(autodetect.RATE_WINDOWS) + len(autodetect.SIGNATURES) + 4
+
+
 def attempt(runs):
     """One attempt on filtered runs: (result, clocks listened to)."""
     detector = autodetect.Detector(CLOCK, levels=(runs[0][0], runs[0][1]))
@@ -346,12 +470,12 @@ def attempt(runs):
         for part in (min(n, autodetect.SAT + 1), max(n - autodetect.SAT - 1, 0)):
             if part and not detector.done:
                 detector.segment(a, b, part)
-                used += part
+                used = detector.clocks
         if detector.done:
             break
     if not detector.done:                   # the traffic ran out first: the chip is still listening
         return dict(NOTHING, parameters={}), used
-    return detector.result(), used
+    return detector.result(), used + DECIDING
 
 
 def skip(runs, clocks):
@@ -389,18 +513,18 @@ def wait_for_idle(runs, result):
 
 
 def check(runs, result):
-    """Load the receiver and judge what follows: (known at the end, known at any time, failed, clocks used)."""
+    """Load the receiver and judge what follows: (known at the end, known at any time, failed, clocks used, break seen)."""
     runs, used = wait_for_idle(runs, result)
     if not runs:
-        return False, False, False, used
+        return False, False, False, used, False
     checker, ever = autodetect.Checker(result, runs[0][:2]), False
     for a, b, n in runs:
         checker.segment(a, b, n)
         used += n
         ever |= checker.known
         if checker.failed:
-            return False, ever, True, used
-    return checker.known, ever, False, used
+            return False, ever, True, used, checker.break_seen
+    return checker.known, ever, False, used, checker.break_seen
 
 
 def detect(runs, filters=(autodetect.FILTER_CLOCKS, autodetect.SLOW_FILTER_CLOCKS) * (ATTEMPTS // 2)):
@@ -413,11 +537,11 @@ def detect(runs, filters=(autodetect.FILTER_CLOCKS, autodetect.SLOW_FILTER_CLOCK
         if result["matched"] and not result["program"]:
             break                                                    # named only: it goes on listening
         if result["program"]:
-            known, ever, failed, more = check(skip(filtered, used), result)
+            known, ever, failed, more, broke = check(skip(filtered, used), result)
             if ever:
                 claims.append(dict(result, known=True))
             if not failed:
-                result = dict(result, known=known)
+                result = {**result, "known": known, "break": result["break"] or broke}
                 break
             used += more
             result = dict(NOTHING, parameters={})
@@ -453,6 +577,8 @@ def score_one(result, truth):
     wrong = "LIE" if result["known"] else "guess"
     if name is None:
         return wrong
+    if name in ("MIDI", "LIN", "DMX512"):                            # a UART for the chip; the host may name it from the rate
+        name = "UART"
     named_right = result["protocol"] == name or (not result["matched"] and name.startswith("SPI") and result["protocol"] == "clocked")
     if name == "UART" and result["protocol"] == "asynchronous":      # right settings, honestly not claimed as UART
         named_right = True
@@ -460,9 +586,10 @@ def score_one(result, truth):
         return wrong
     if program:
         return "right" if settings_fit(result, truth) else wrong
-    return "right" if name in ("1-Wire", "NEC infrared") else "unknown"      # named, too fast to receive
+    return "right" if name in NAMED_ONLY else "unknown"              # named, too fast to receive
 
 
+NAMED_ONLY = [s["name"] for s in autodetect.SIGNATURES if not s["program"]]
 OUTCOMES = ("right", "unknown", "guess", "LIE")
 
 

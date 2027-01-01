@@ -20,10 +20,11 @@ module sim;
     force top.p_total = top.dut.ones_total;    force top.p_ones = top.dut.ones;         force top.p_level = top.dut.level;
     force top.p_edges0 = edges0;     force top.p_edges1 = edges1;   force top.p_measured = top.dut.measured;
     force top.p_off_grid = top.dut.off_grid;   force top.p_max_low = top.dut.max_low;   force top.p_best = top.dut.best;
-    force top.p_best_index = top.dut.best_index; force top.p_has10 = top.dut.has10;     force top.p_in_frame = top.dut.in_frame;
+    force top.p_best_index = top.dut.best_index; force top.p_has10 = top.dut.has10;     force top.p_in_frame = top.dut.in_frame;  force top.p_held = top.dut.held;
     force top.p_bits3 = top.dut.frame[3].bits; force top.p_streak3 = top.dut.frame[3].streak; force top.p_strobe = top.dut.strobe;
     force top.p_measure = top.dut.measure;     force top.p_single = top.dut.single;     force top.p_rounded = top.dut.rounded;
-    force top.p_remainder = top.dut.remainder;
+    force top.p_near = top.dut.near;  force top.p_learning = top.dut.learning;  force top.p_too_short = top.dut.too_short;
+    force top.p_restart_below = top.dut.restart_below;  force top.p_cleared = 1'b1;
     top.past = 0;  top.a_q = 1;  top.cells = 12;  top.phase = 0;  top.pos = 9;  top.age = 12 * T;  top.bits_t = 12 * T;
     // every edge falls on the grid of the edge before it, give or take D clocks
     last = 13;

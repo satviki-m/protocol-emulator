@@ -12,7 +12,7 @@ module byte_fifo #(
     input  wire [7:0] din,
     input  wire       pop,
     output wire [7:0] dout,
-    output wire       empty,
+    output reg        empty,
     output wire       full,
     output wire [DEPTH_BITS:0] level,      // how many bytes are waiting
     output reg        overflow               // a push was lost because the queue was full (sticky until `clear` or reset)
@@ -22,22 +22,25 @@ module byte_fifo #(
   reg [DEPTH_BITS:0] wr, rd;                 // one extra bit tells "full" from "empty"
 
   assign level = wr - rd;
-  assign empty = (wr == rd);
   assign full  = level == DEPTH;                  // not (wr - rd): that widens to 32 bits and goes negative
   assign dout  = mem[rd[DEPTH_BITS-1:0]];
+
+  // without `clear`, which comes late: an empty queue forgets what is written here
+  always @(posedge clk)
+    if (push && !full) mem[wr[DEPTH_BITS-1:0]] <= din;
 
   always @(posedge clk) begin
     if (!rst_n || clear) begin
       wr <= 0;
       rd <= 0;
+      empty <= 1'b1;
       overflow <= 1'b0;
     end else begin
       if (push && full) overflow <= 1'b1;
-      if (push && !full) begin
-        mem[wr[DEPTH_BITS-1:0]] <= din;
-        wr <= wr + 1'b1;
-      end
+      if (push && !full) wr <= wr + 1'b1;
       if (pop && !empty) rd <= rd + 1'b1;
+      if (push && !full)                                empty <= 1'b0;
+      else if (pop && level == {{DEPTH_BITS{1'b0}}, 1'b1}) empty <= 1'b1;      // the last one is taken
     end
   end
 endmodule

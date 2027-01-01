@@ -29,13 +29,18 @@ connect -set p_best dut.best
 connect -set p_best_index dut.best_index
 connect -set p_has10 dut.has10
 connect -set p_in_frame dut.in_frame
+connect -set p_held dut.held
 connect -set p_bits3 dut.frame[3].bits
 connect -set p_streak3 dut.frame[3].streak
 connect -set p_strobe dut.strobe
 connect -set p_measure dut.measure
 connect -set p_single dut.single
 connect -set p_rounded dut.rounded
-connect -set p_remainder dut.remainder
+connect -set p_near dut.near
+connect -set p_learning dut.learning
+connect -set p_too_short dut.too_short
+connect -set p_restart_below dut.restart_below
+connect -set p_cleared dut.f_cleared
 
 [files]
 ../../src/detect_measure.v

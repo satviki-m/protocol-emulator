@@ -205,6 +205,21 @@ class DetectionTest(unittest.TestCase):
             self.assertTrue(protoemu.describe(report).startswith(start))
         self.assertIn("lost", protoemu.describe(self.report(0b101111, 8, unit=521)))
 
+    def test_hints_for_a_uart(self):
+        for unit, flags, kind in ((1920, 0b00100111, "MIDI"), (1920, 0b10100111, None), (240, 0b10100111, "DMX512"),
+                                  (240, 0b00100111, None), (3125, 0b10100111, "LIN"), (6250, 0b10100111, "LIN"),
+                                  (6250, 0b00100111, None), (521, 0b10100111, None)):
+            report = self.report(flags, 8, autodetect.IDLE_DATA | autodetect.FRAME10, unit=unit, frame=10)
+            self.assertEqual((report["protocol"], report["kind"]), ("UART", kind), (unit, flags))
+            model = {"protocol": "UART", "program": "uart_rx", "parameters": {"unit": unit}, "break": bool(flags & 128)}
+            self.assertEqual(autodetect.full_name(model), kind or "UART")          # the model gives the same names
+            self.assertEqual(kind is not None, "fit" in protoemu.describe(report))
+        self.assertIsNone(self.report(0b01100111, 8, unit=1920, frame=11)["kind"])          # none of them has parity
+
+    def test_feature_names_depend_on_the_clock(self):
+        self.assertIn("WS2812 cells", self.report(0b100001, 10, autodetect.PULSE_CELLS)["features"])
+        self.assertIn("11 clocks per burst", self.report(0b100001, 9, autodetect.CLOCKED | autodetect.ELEVEN_BITS)["features"])
+
     def test_reads_while_the_chip_is_loading_are_not_believed(self):
         self.fake.auto = auto(0b100111, 8, unit=521, frame=10)
         self.fake.loading_reads = 11

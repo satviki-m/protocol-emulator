@@ -24,8 +24,8 @@ module detect_measure (
     input  wire        a,               // the two inputs, already synchronized and filtered
     input  wire        b,
     output wire        decide,          // enough has been seen: the features below are about to become final
-    output wire        clocked,         // one input is a clock ...
-    output wire        clock_is_b,      // ... this one
+    output reg         clocked,         // one input is a clock ...
+    output reg         clock_is_b,      // ... this one
     output wire        idle_a,          // level in the latest gap of each input
     output wire        idle_b,
     output reg         line_idle,       // input A as the only signal: its level in the latest pause
@@ -34,6 +34,7 @@ module detect_measure (
     output wire        data_falling,    // the data changes more often while the clock is high: sample the falling edge
     output wire        data_edges_ge4,
     output wire        nine_bits,
+    output wire        eleven_bits,     // PS/2: every burst is 11 clocks
     output wire [19:0] clock_half,      // shortest pulse of the clock input
     output wire [19:0] unit,            // bit time of input A in clocks (all ones: none yet)
     output wire [3:0]  frame_length,    // 0: none
@@ -41,6 +42,10 @@ module detect_measure (
     output wire        low_le9,
     output reg         can_shape,
     output wire        line_coded,
+    output wire        runs_1_2,        // Manchester: pulses of 1 and 2 units in its order, and no frames
+    output wire        pulse_cells,     // WS2812: every high pulse and the low after it make a cell of 1.25 us
+    output wire        two_wire,        // USB low-speed: opposite levels that change together, both low for two bits at times
+    output reg         break_seen,      // LIN, DMX512: input A was held at the level that is not idle for longer than a frame
     output reg  [2:0]  lead,            // {presence, 1-Wire reset, NEC leader}
     output reg         short_low,       // a low under 15 us was seen: 1-Wire has them, a UART slow enough to mimic it not
     output wire        parity_steady,   // the last bit of 11-bit frames is a parity bit: 12 in a row were right
@@ -52,7 +57,7 @@ module detect_measure (
   localparam [19:0] SAT = 20'hFFFFF;
   localparam [7:0]  DECIDE_EDGES = 8'd255;       // on one input: all that its counter holds
   localparam [7:0]  MIN_EDGES = 8'd8, LEARN_EDGES = 8'd12;
-  localparam [6:0]  PAUSE_UNITS = 7'd11;
+  localparam [6:0]  PAUSE_UNITS = 7'd11, BREAK_UNITS = 7'd12;
   localparam [3:0]  FRAMES_NEEDED = 4'd12;
   localparam [4:0]  KNOWN_FRAMES = 5'd15, KNOWN_BURSTS = 5'd4;    // UART frames; clocked bursts and CAN frames
   localparam [2:0]  P_CLOCKED = 3'd1, P_CLOCKED9 = 3'd2, P_CAN = 3'd3, P_UART_RX = 3'd4, P_UART_PARITY = 3'd6;
@@ -65,7 +70,7 @@ module detect_measure (
 
   // ---- per input ----
   wire [1:0]  in = {b, a};
-  reg  [1:0]  level, idle, gapped, not8, not9, pending;   // pending: the latest edge is not yet counted high or low
+  reg  [1:0]  level, idle, gapped, not8, not9, eleven, not11, pending;   // pending: the latest edge is not yet counted high or low
   reg  [1:0]  start_seen;              // since this input's latest edge the other one fell while this one was high
   reg  [19:0] width    [0:1];          // clocks the present level has lasted
   reg  [19:0] shortest [0:1];
@@ -73,8 +78,10 @@ module detect_measure (
   reg  [1:0]  stretched[0:1];          // a low / high pulse has lasted longer than a half period
   reg  [7:0]  ch_high  [0:1];
   reg  [7:0]  ch_low   [0:1];
-  reg  [4:0]  burst    [0:1];          // edges since the latest gap: 0 for none, and right modulo 16
+  reg  [5:0]  burst    [0:1];          // edges since the latest gap: 0 for none, and right modulo 16
   reg  [4:0]  burst18  [0:1];          // burst modulo 18
+  reg  [1:0]  full;                    // width has reached its end, SAT
+  reg  [1:0]  spent;                   // edges has reached DECIDE_EDGES, its end
   wire [1:0]  chg = in ^ level;
   wire [1:0]  long_pulse;              // width >= 4 * shortest: a gap
   wire [1:0]  much_shorter;            // width < 3/4 of the shortest so far
@@ -87,7 +94,7 @@ module detect_measure (
   generate
     for (p = 0; p < 2; p = p + 1) begin : pin
       wire [19:0] w          = width[p];
-      wire [19:0] w_next     = chg[p] ? 20'd1 : (w == SAT) ? SAT : w + 20'd1;
+      wire [19:0] w_next     = chg[p] ? 20'd1 : full[p] ? SAT : w + 20'd1;
       wire        other_chg  = chg[1-p];
       // a data edge within a quarter half period before the other input's edge belongs to that edge
       wire [19:0] quarter    = (edges[1-p] >= 8'd3) ? {2'd0, shortest[1-p][19:2]} : 20'd0;
@@ -118,28 +125,30 @@ module detect_measure (
 
       always @(posedge clk) begin
         if (clear) begin
-          level[p] <= in[p];  idle[p] <= in[p];  width[p] <= 0;  shortest[p] <= SAT;  gapped[p] <= 1'b0;
+          level[p] <= in[p];  idle[p] <= in[p];  width[p] <= 0;  full[p] <= 1'b0;  spent[p] <= 1'b0;  shortest[p] <= SAT;  gapped[p] <= 1'b0;
           edges[p] <= 0;  stretched[p] <= 0;  ch_high[p] <= 0;  ch_low[p] <= 0;  burst[p] <= 0;  burst18[p] <= 0;
-          not8[p] <= 1'b0;  not9[p] <= 1'b0;  pending[p] <= 1'b0;  start_seen[p] <= 1'b0;
+          not8[p] <= 1'b0;  not9[p] <= 1'b0;  eleven[p] <= 1'b0;  not11[p] <= 1'b0;  pending[p] <= 1'b0;  start_seen[p] <= 1'b0;
         end else if (watch_start) begin
-          level[p] <= in[p];  width[p] <= 0;  burst[p] <= 0;  burst18[p] <= 0;  pending[p] <= 1'b0;  start_seen[p] <= 1'b0;
+          level[p] <= in[p];  width[p] <= 0;  full[p] <= 1'b0;  burst[p] <= 0;  burst18[p] <= 0;  pending[p] <= 1'b0;  start_seen[p] <= 1'b0;
         end else begin
           if (ended) begin
             if (gapped[p]) begin                                 // the burst before the first gap may be a partial one
               not8[p] <= not8[p] || (burst[p][3:0] != 0);
               not9[p] <= not9[p] || !nines[p];
+              if (burst[p] == 6'd22) eleven[p] <= 1'b1; else not11[p] <= 1'b1;
             end
             burst[p] <= 0;  burst18[p] <= 0;
           end
           if (step) begin
             width[p] <= w_next;
+            full[p]  <= !chg[p] && (full[p] || w == SAT - 20'd1);
             if (chg[p]) level[p] <= in[p];
           end
           if (chg[p] && judging) begin
             if (ended) begin
-              burst[p] <= 5'd1;  burst18[p] <= 5'd1;
+              burst[p] <= 6'd1;  burst18[p] <= 5'd1;
             end else begin
-              burst[p] <= (burst[p] == 5'd31) ? 5'd16 : burst[p] + 5'd1;
+              burst[p] <= (burst[p] == 6'd63) ? 6'd48 : burst[p] + 6'd1;
               burst18[p] <= again ? 5'd1 : (burst18[p] == 5'd17) ? 5'd0 : burst18[p] + 5'd1;
             end
           end
@@ -156,7 +165,8 @@ module detect_measure (
                 if (gap) gapped[p] <= 1'b1;
               end
             end
-            if (edges[p] != 8'hFF) edges[p] <= edges[p] + 8'd1;
+            if (!spent[p]) edges[p] <= edges[p] + 8'd1;
+            if (edges[p] == DECIDE_EDGES - 8'd1) spent[p] <= 1'b1;
           end
           if (listen) begin
             if (add_high[p] && ch_high[p] != 8'hFF) ch_high[p] <= ch_high[p] + 8'd1;
@@ -168,14 +178,21 @@ module detect_measure (
   endgenerate
 
   // ---- the decision condition ----
+  // Much of the detector waits for it, so what it needs is ready in registers. Silence is long: edges were last counted well
+  // before it, so `has_edges` may be a clock late.
   wire [8:0] total  = {1'b0, edges[0]} + {1'b0, edges[1]};
-  wire       silent = (width[0] == SAT) && (width[1] == SAT);
-  assign decide = edges[0] == DECIDE_EDGES || edges[1] == DECIDE_EDGES || (silent && total >= {1'b0, MIN_EDGES});
+  reg        has_edges;
+  always @(posedge clk) has_edges <= !clear && total >= {1'b0, MIN_EDGES};
+  wire       silent = full[0] && full[1];
+  assign decide = spent != 0 || (silent && has_edges);
 
   // ---- which input is a clock ----
   wire [1:0] candidate = {is_clock[1] && edges[0] >= 8'd2, is_clock[0] && edges[1] >= 8'd2};
-  assign clocked    = |candidate;
-  assign clock_is_b = candidate[1] && (!candidate[0] || edges[1] > edges[0]);
+  // in registers: only used once the decision has fallen, when the counts have stopped
+  always @(posedge clk) begin
+    clocked    <= |candidate;
+    clock_is_b <= candidate[1] && (!candidate[0] || edges[1] > edges[0]);
+  end
   wire d = !clock_is_b;                                   // index of the data input
   assign idle_a            = idle[0];
   assign idle_b            = idle[1];
@@ -184,6 +201,7 @@ module detect_measure (
   assign data_falling      = ch_high[d] > ch_low[d];
   assign data_edges_ge4    = edges[d] >= 8'd4;
   assign nine_bits         = !not9[clock_is_b] && not8[clock_is_b];
+  assign eleven_bits       = eleven[clock_is_b] && !not11[clock_is_b];
   assign clock_half        = shortest[clock_is_b];
 
   // ---- the long low pulses of input A: an NEC leader, or a 1-Wire reset and presence, wherever they fall ----
@@ -212,6 +230,54 @@ module detect_measure (
     end
   end
 
+  // ---- WS2812: a high of 0.17 to 1.1 us and the low after it last 1 to 1.5 us together, and both lengths of high occur ----
+  // A low of 10 us or more is the pause after which the LEDs show their colours.
+  reg  [6:0] high;                     // the latest high pulse, up to 127 clocks; 0: none yet
+  reg  [4:0] cells;
+  reg        bad_cell, short_high, long_high;
+  wire [7:0] cell_length = {1'b0, high} + {1'b0, wa[6:0]};
+  wire       good_cell   = wa < 20'd128 && cell_length >= 8'd60 && cell_length <= 8'd90 && high >= 7'd10 && high <= 7'd66;
+  always @(posedge clk) begin
+    if (clear) begin
+      high <= 0;  cells <= 0;  bad_cell <= 1'b0;  short_high <= 1'b0;  long_high <= 1'b0;
+    end else if (pulse_a) begin
+      if (level[0]) high <= (wa < 20'd128) ? wa[6:0] : 7'd127;
+      else if (high != 0 && wa < 20'd600) begin
+        if (!good_cell) bad_cell <= 1'b1;
+        else if (cells != 5'd31) cells <= cells + 5'd1;
+        if (high <= 7'd30) short_high <= 1'b1;
+        if (high >= 7'd34) long_high <= 1'b1;
+      end
+    end
+  end
+  assign pulse_cells = cells >= 5'd20 && !bad_cell && short_high && long_high;
+
+  // ---- USB low-speed: how often the wires swapped their opposite levels, and the end of a packet, both low for 80 clocks ----
+  // Looked at 5 clocks after an edge, so that it does not matter which wire changes first.
+  reg  [2:0] stable;                   // clocks since the latest edge of either input, up to 7
+  reg  [4:0] swaps;
+  reg  [1:0] both_high;
+  reg        last_state, end_seen;
+  reg  [6:0] both_low;                 // clocks both have been low, up to 127
+  always @(posedge clk) begin
+    if (clear) begin
+      stable <= 3'd7;  swaps <= 0;  both_high <= 0;  last_state <= a;  both_low <= 0;  end_seen <= 1'b0;
+    end else if (listen) begin
+      if (chg != 0)            stable <= 3'd1;
+      else if (stable != 3'd7) stable <= stable + 3'd1;
+      if (chg == 0 && stable == 3'd4) begin
+        if (a != b) begin
+          last_state <= a;
+          if (a != last_state && swaps != 5'd31) swaps <= swaps + 5'd1;
+        end else if (a && both_high != 2'd3) both_high <= both_high + 2'd1;
+      end
+      if (chg != 0) begin
+        if (both_low >= 7'd60 && both_low <= 7'd100) end_seen <= 1'b1;
+        both_low <= {6'd0, !a && !b};
+      end else if (!a && !b && both_low != 7'd127) both_low <= both_low + 7'd1;
+    end
+  end
+
   // ---- the bit time of input A, and every pulse counted in bit times ----
   reg [19:0] unit_r, sub;
   reg [5:0]  units;
@@ -221,23 +287,31 @@ module detect_measure (
   reg [22:0] ones_total;
   reg [2:0]  ones;                                             // single-unit pulses collected for the average
 
-  wire learn   = pulse_a && edges[0] <= LEARN_EDGES;
-  wire restart = pulse_a && !learn && wa < unit_r - (unit_r >> 2);
+  reg         learning;                // the next pulse is one of the first; a clock late, edges are 4 clocks apart or more
+  always @(posedge clk) learning <= edges[0] <= LEARN_EDGES;
+  wire learn   = pulse_a && learning;
+  // a pulse shorter than 3/4 of a unit: start over. The unit changes only at an edge, and the next edge is at least 4 clocks
+  // later, so there is time to have the answer ready.
+  reg  [19:0] restart_below;
+  reg         too_short;
+  always @(posedge clk) begin
+    restart_below <= unit_r - (unit_r >> 2);
+    too_short     <= !full[0] && wa + 20'd1 < restart_below;
+  end
+  wire restart = pulse_a && !learn && too_short;
   wire measure = pulse_a && !learn && !restart;
 
-  wire [19:0] to_next   = unit_r - sub;                        // sub < unit_r: it restarts at every edge and unit
-  wire        half_up   = {sub, 1'b0} >= {1'b0, unit_r};        // sub >= to_next, without waiting for the subtractor
+  // where `sub` stands in the present unit, worked out along with it so that an edge does not have to wait for it
+  reg         half_up;                                         // half a unit or more: round up
+  reg         near;                                            // within a quarter of a whole number of units
   wire [6:0]  rounded   = {1'b0, units} + {6'd0, half_up};
-  wire [19:0] remainder = half_up ? to_next : sub;
   wire        pause     = rounded >= PAUSE_UNITS;
-  wire        single    = rounded == 7'd1 && remainder <= (unit_r >> 2);
+  wire        single    = rounded == 7'd1 && near;
   wire        refine    = measure && single && ones == 3'd7;
   wire [22:0] sum       = ones_total + {3'd0, wa} + 23'd4;
   wire [19:0] refined   = sum[22:3];
   wire [19:0] unit_meas = refine ? refined : unit_r;           // the unit after this pulse has been measured
-  // compared with both units side by side: comparing with unit_meas would wait for `refine`, a second long chain
-  wire        far       = refine ? remainder > (refined >> 2) : remainder > (unit_r >> 2);
-  wire        off       = !pause && rounded <= 7'd15 && far;
+  wire        off       = !pause && rounded <= 7'd15 && !near;
   wire [3:0]  run_len   = (rounded > 7'd15) ? 4'd15 : rounded[3:0];
   wire [7:0]  bu_sum    = {2'd0, burst_units} + {1'b0, rounded};
 
@@ -259,6 +333,7 @@ module detect_measure (
   wire [5:0]  units2 = (counting && unit_done && units1 != 6'd63) ? units1 + 6'd1 : units1;
 
   assign unit = unit_r;
+  assign two_wire = swaps >= 5'd24 && both_high <= 2'd1 && end_seen && unit_r >= 20'd38 && unit_r <= 20'd42;
 
   wire       stuffed  = burst_units >= 6'd30 && burst_run <= 4'd5;
 
@@ -275,10 +350,12 @@ module detect_measure (
     end
 
     if (clear || restart || watch_start) begin
-      sub <= 0;  units <= 0;
+      sub <= 0;  units <= 0;  half_up <= 1'b0;  near <= 1'b1;
     end
     if (!clear && !watch_start && step) begin                  // a restart counts from this clock on, like any edge
       sub <= sub2;  units <= units2;
+      half_up <= !edge_a_now && !unit_done && {sub_next, 1'b0} >= {1'b0, unit_r};
+      near    <= edge_a_now || unit_done || sub_next <= (unit_r >> 2) || sub_next >= unit_r - (unit_r >> 2);
     end
 
     if (clear || restart) begin
@@ -310,6 +387,7 @@ module detect_measure (
   // only the level that is not idle counts: a gap between two words says nothing about the code
   assign line_coded = measured >= 8'd32 && (line_idle ? max_low : max_high) <= 4'd2;
 
+  reg  [3:0] best;                     // the longest run of good frames of any length
   wire [5:0] at_end;                   // the frame trial of this length has reached its stop bit
   wire [5:0] in_frame, at_start, all_read;   // it is in a frame; at its start bit; past its data bits, or in no frame
 
@@ -318,7 +396,42 @@ module detect_measure (
   // six trials, so each resynchronizes the way a UART receiver does.
   // No `counting` here: it waits for `restart`, and while the unit is unknown the counter stays at 0 anyway.
   wire strobe   = step && !edge_a_now && sub_next == {1'b0, unit_r[19:1]};  // not sub2: that waits for unit_done too
-  wire flip     = measure && pause && level[0] != line_idle;   // the trials so far assumed the other polarity
+  reg  idle_sure;                                              // a pause at the idle level was seen: the other one is a break
+  // the trials so far assumed the other polarity
+  wire flip     = measure && pause && level[0] != line_idle && !idle_sure && best < FRAMES_NEEDED;
+  reg  idle_3_5;                       // the line was idle for 3 to 5 units
+  always @(posedge clk) begin
+    if (clear || restart) begin
+      idle_sure <= 1'b0;  idle_3_5 <= 1'b0;
+    end else if (measure) begin
+      if (pause && level[0] == line_idle) idle_sure <= 1'b1;
+      if (flip) idle_3_5 <= 1'b0;
+      else if (level[0] == line_idle && rounded >= 7'd3 && rounded <= 7'd5) idle_3_5 <= 1'b1;
+    end
+  end
+
+  // Manchester has an edge in the middle of every bit. A pulse of 2 units goes from one middle to the next, so the number of
+  // 1-unit pulses between two such pulses is even. Noise and other codes break this about every second time.
+  reg       after_2;                   // there was a 2-unit pulse and only 1-unit pulses since ...
+  reg       some_1, odd_1;             // ... at least one of them; an odd number of them
+  reg       broken;                    // a 2-unit pulse after an odd number
+  reg [1:0] good_2;                    // 2-unit pulses after 2, 4, 6 ... short ones, up to 3
+  always @(posedge clk) begin
+    if (clear || restart) begin
+      after_2 <= 1'b0;  broken <= 1'b0;  good_2 <= 2'd0;
+    end else if (measure) begin
+      if (rounded >= 7'd3)      after_2 <= 1'b0;
+      else if (rounded == 7'd2) after_2 <= 1'b1;
+      if (rounded == 7'd2 && after_2 && odd_1) broken <= 1'b1;
+      if (rounded == 7'd2 && after_2 && some_1 && !odd_1 && good_2 != 2'd3) good_2 <= good_2 + 2'd1;
+    end
+    if (measure) begin
+      some_1 <= rounded != 7'd2;
+      odd_1  <= rounded != 7'd2 && !odd_1;
+    end
+  end
+  assign runs_1_2   = line_coded && (line_idle ? max_low : max_high) == 4'd2 && good_2 == 2'd3 && !broken && !idle_3_5 &&
+                      best < FRAMES_NEEDED;
   wire idle_now = flip ? level[0] : line_idle;
   wire forget   = clear || restart || flip || watch_start;
 
@@ -326,8 +439,15 @@ module detect_measure (
     if (clear) line_idle <= 1'b1;
     else if (flip) line_idle <= level[0];
 
-  reg  [3:0] best;                     // the longest run of good frames of any length ...
-  reg  [2:0] best_index;               // ... and the shortest length that had it
+  // A frame that is one long pulse up to its stop bit is a break (LIN, DMX512) if that pulse goes on for 12 units, and
+  // bad if it ends earlier. `held` until then: neither.
+  reg  [5:0] held;
+  wire       is_break = rounded >= BREAK_UNITS;                // the pulse that ends in this clock is long enough
+  always @(posedge clk)
+    if (clear || restart) break_seen <= 1'b0;
+    else if ((measure || (watch && judge && chg[0])) && held[watch ? watch_frame : 3'd3] && is_break) break_seen <= 1'b1;
+
+  reg  [2:0] best_index;               // the shortest length that had the longest run of good frames
   wire [5:0] beats, ties, reaches;
   reg         has10, has11;             // lengths 10 and 11 have had that run too
   wire       stop_good = level[0] == line_idle;                // the middle of the stop bit (no edge in this clock)
@@ -342,6 +462,7 @@ module detect_measure (
       wire      start = chg[0] && judging && (!running || restart || flip) && in[0] != idle_now;
       wire [3:0] more = (streak == 4'hF) ? 4'hF : streak + 4'd1;
       wire      good = at_end[f] && stop_good;
+      wire      hold = at_end[f] && !stop_good && units == {2'd0, LAST};    // no edge since the frame started
 
       assign in_frame[f] = running;
       assign at_start[f] = bits == 4'd0;
@@ -353,13 +474,19 @@ module detect_measure (
 
       always @(posedge clk) begin
         if (clear || watch_start) begin
-          running <= 1'b0;  bits <= 0;  streak <= 0;
+          running <= 1'b0;  bits <= 0;  streak <= 0;  held[f] <= 1'b0;
         end else begin
+          if (chg[0] && step) begin
+            held[f] <= 1'b0;
+            if (held[f] && !is_break) streak <= 0;
+          end
           if (restart || flip) begin
             running <= 1'b0;  bits <= 0;  streak <= 0;
           end
           if (at_end[f]) begin
-            running <= 1'b0;  bits <= 0;  streak <= stop_good ? more : 4'd0;
+            running <= 1'b0;  bits <= 0;
+            if (hold) held[f] <= 1'b1;
+            else      streak <= stop_good ? more : 4'd0;
           end else if (running && judging && strobe && !restart && !flip)
             bits <= bits + 4'd1;
           if (start) begin
@@ -417,12 +544,15 @@ module detect_measure (
   reg        late;                     // clocked: since the clock's edge the data moved where it must hold still
 
   wire       edge_w     = watch && judge && is_uart && chg[0];
-  wire       off_grid_w = edge_w && (rounded == 7'd0 || (!pause && remainder > (unit_r >> 2)));
+  wire       off_grid_w = edge_w && (rounded == 7'd0 || (!pause && !near));
   wire       start_w    = edge_w && !in_frame[watch_frame] && in[0] != line_idle;
   wire       end_w      = watch && is_uart && at_end[watch_frame];
   wire       end_good   = stop_good && (prog != P_UART_PARITY || odd == want_odd);
+  // a break is neither good nor bad; the program with parity does not take one for a break
+  wire       hold_w     = prog == P_UART_RX && !stop_good && units == {3'd0, watch_frame} + 6'd6;
+  wire       no_break   = edge_w && prog == P_UART_RX && held[watch_frame] && !is_break;
   wire       uart_pass  = start_w && stopped && same && !off_grid_w;
-  wire       uart_fail  = off_grid_w || (start_w && stopped && !same) || (end_w && !end_good);
+  wire       uart_fail  = off_grid_w || no_break || (start_w && stopped && !same) || (end_w && !end_good && !hold_w);
   wire [7:0] differs    = (got_r ^ byte_r) & (8'hFF >> (4'd8 - data_bits));
 
   always @(posedge clk) begin
@@ -484,6 +614,29 @@ module detect_measure (
   assign good_enough = watch && count >= enough;
   assign confirmed   = watch && count == 5'd31;
   assign failed      = watch && strikes == 4'hF;
+
+`ifdef FORMAL
+`ifndef CLEAN
+  // What is kept in registers so that nothing has to wait for it is what it stands for. Checked in every proof with this
+  // module but the bounded one on a clean signal (CLEAN), which it would slow down.
+  reg f_cleared = 1'b0, f_still = 1'b0;                      // cleared once; no edge was counted in the clock before
+  always @(posedge clk) begin
+    f_cleared <= f_cleared || clear;
+    f_still   <= f_cleared && !listen && !clear;
+  end
+  always @(posedge clk) if (f_cleared) begin
+    assert (full == {width[1] == SAT, width[0] == SAT});
+    assert (spent == {edges[1] == DECIDE_EDGES, edges[0] == DECIDE_EDGES});
+    if (silent) assert (has_edges == (total >= {1'b0, MIN_EDGES}));
+    if (f_still) assert (clocked == |candidate && clock_is_b == (candidate[1] && (!candidate[0] || edges[1] > edges[0])));
+    if (unit_r >= 20'd4) begin
+      assert (unit_r == SAT ? sub <= 20'd1 : sub < unit_r);
+      assert (half_up == ({sub, 1'b0} >= {1'b0, unit_r}));
+      assert (near == ((half_up ? unit_r - sub : sub) <= (unit_r >> 2)));
+    end
+  end
+`endif
+`endif
 
 `ifdef DETECT_PROOF
   `include "detect_timing_proof.vh"

@@ -98,20 +98,24 @@ module engine_slice #(
   /* verilator lint_on UNUSEDSIGNAL */
   wire [4:0] cond0 = {a2[ABITS],     a0[ABITS +: 4]};
   wire [4:0] cond1 = {a2[ABITS + 1], a1[ABITS +: 4]};
-  wire [ABITS-1:0] next = cv[cond0] ? a0[ABITS-1:0] :
-                          cv[cond1] ? a1[ABITS-1:0] : a2[ABITS-1:0];
+  wire take0 = cv[cond0];
+  wire take1 = cv[cond1];
+  wire [ABITS-1:0] next = take0 ? a0[ABITS-1:0] : take1 ? a1[ABITS-1:0] : a2[ABITS-1:0];
+
+  // The conditions are the slow part of a step. So the three possible next states are decoded while the conditions are looked
+  // up, and so is the block operation of each, which decides most of what happens in this clock. The conditions then only choose.
+  wire [NS-1:0] hit [0:2];                                     // one select line per state, for each of the three
+  wire [3:0]    blk [0:2];
+  wire [5:0]    does [0:2];                                    // the kinds of block operation that much logic waits for
 
   // Read the next state's word: one select line per state, then an AND-OR per bit. Written out by hand because
   // `tbl[next*W +: W]` synthesizes to a multiplier and a barrel shifter, far too slow for 60 MHz in this process.
-  wire [NS-1:0] sel;
+  wire [NS-1:0] sel = take0 ? hit[0] : take1 ? hit[1] : hit[2];
   /* verilator lint_off UNUSEDSIGNAL */
   wire [W-1:0]  nw;
   /* verilator lint_on UNUSEDSIGNAL */
-  genvar s, b;
+  genvar s, b, t;
   generate
-    for (s = 0; s < NS; s = s + 1) begin : decode
-      assign sel[s] = (next == s);
-    end
     for (b = 0; b < W; b = b + 1) begin : read
       wire [NS-1:0] column;
       for (s = 0; s < NS; s = s + 1) begin : row
@@ -121,11 +125,30 @@ module engine_slice #(
     end
   endgenerate
 
+  generate
+    for (t = 0; t < 3; t = t + 1) begin : ahead
+      wire [ABITS-1:0] target = cur[t*AW +: ABITS];
+      for (s = 0; s < NS; s = s + 1) begin : decode
+        assign hit[t][s] = (target == s);
+      end
+      for (b = 0; b < 4; b = b + 1) begin : read
+        wire [NS-1:0] column;
+        for (s = 0; s < NS; s = s + 1) begin : row
+          assign column[s] = tbl[s*W + 3*AW+8 + b] & hit[t][s];
+        end
+        assign blk[t][b] = |column;
+      end
+      assign does[t] = {blk[t][3:2] == 2'b10, blk[t][3:1] == 3'b100, blk[t] == 4'd1, blk[t][3:1] == 3'b110, blk[t] == 4'd14,
+                        blk[t] == 4'd5 || blk[t] == 4'd6 || blk[t] == 4'd7 || blk[t] == 4'd15};
+    end
+  endgenerate
+  wire [3:0]   nw_blk   = take0 ? blk[0] : take1 ? blk[1] : blk[2];
+  wire         op_send, op_send_bit, op_pull, op_recv, op_rx_start, op_push;
+  assign {op_send, op_send_bit, op_pull, op_recv, op_rx_start, op_push} = take0 ? does[0] : take1 ? does[1] : does[2];
   wire [1:0]   nw_ctr   = nw[3*AW +: 2];
   wire [1:0]   nw_pline = nw[3*AW+2 +: 2];
   wire [1:0]   nw_psck  = nw[3*AW+4 +: 2];
   wire [1:0]   nw_pcs   = nw[3*AW+6 +: 2];
-  wire [3:0]   nw_blk   = nw[3*AW+8 +: 4];
   wire [4:0]   nw_dwell = nw[3*AW+12 +: 5];
   wire [3:0]   nw_cval  = nw[3*AW+17 +: 4];
   wire [2:0]   nw_c1op  = nw[3*AW+21 +: 3];
@@ -144,10 +167,10 @@ module engine_slice #(
   // send_raw / send_data take the next bit from the top of the shift register; send_crc / send_stuff ignore it.
   // The bit stream is continuous: when the shift register runs dry (sh_count == 0) the next send_raw/send_data takes
   // the first bit straight from the host's next byte (and pops it), so the program never pauses between bytes.
-  wire pipe_send    = evaluate && (nw_blk[3:2] == 2'b10);     // block ops 8..11
-  wire sends_a_bit  = pipe_send && (nw_blk[1] == 1'b0);       // send_raw / send_data take a data bit
+  wire pipe_send    = evaluate && op_send;                    // block ops 8..11
+  wire sends_a_bit  = evaluate && op_send_bit;                // send_raw / send_data take a data bit
   wire refill       = sends_a_bit && (sh_count == 4'd0);
-  wire pull_now     = evaluate && (nw_blk == 4'd1);
+  wire pull_now     = evaluate && op_pull;
   wire data_bit_now = refill ? tx_data[7] : sh[7];
   wire pipe_level;
   wire [20:0] tx_pipe_state;
@@ -161,16 +184,15 @@ module engine_slice #(
   assign pop     = rst_n && (pull_now || refill);
   assign rewind  = rst_n && evaluate && nw_c1op == 3'd6;
   assign keep    = rst_n && evaluate && nw_c1op == 3'd7;
-  assign rx_push = rst_n && evaluate && (nw_blk == 4'd5 || nw_blk == 4'd6 || nw_blk == 4'd7 || nw_blk == 4'd15);
+  assign rx_push = rst_n && evaluate && op_push;
 
   // ---- recv_* block ops: the input pin goes through NRZI decode -> stuff-bit removal -> CRC check ----
   //   recv_raw (12)     take a bit (not part of the CRC);  recv_data (13)  take a bit that is part of the CRC
   //   rx_start (14)     start of a frame: reset the receive pipeline;  push_status (15)  hand {stuff error, CRC ok} to the host
   // Data bits shift into rx (first bit received ends up in the top after 8). A stuff bit is dropped, and in a receive
   // state `c0--` only counts real data bits, so a program just counts "8 bits" however many stuff bits come in.
-  wire is_recv_op   = (nw_blk == 4'd12) || (nw_blk == 4'd13);
-  wire recv_now     = evaluate && is_recv_op;
-  wire rx_start_now = evaluate && (nw_blk == 4'd14);
+  wire recv_now     = evaluate && op_recv;
+  wire rx_start_now = evaluate && op_rx_start;
   wire rx_valid, rx_bit, rx_err;
   wire [21:0] rx_pipe_state;
   rx_pipeline rx_pipe (
@@ -239,7 +261,7 @@ module engine_slice #(
         endcase
         case (nw_ctr)
           2'd1: c0 <= nw_cval;
-          2'd2: if (!(is_recv_op && !rx_valid)) c0 <= c0 - 1'b1;        // in a receive state only data bits count
+          2'd2: if (!(op_recv && !rx_valid)) c0 <= c0 - 1'b1;        // in a receive state only data bits count
           2'd3: c0 <= c0 + 1'b1;
           default: ;
         endcase

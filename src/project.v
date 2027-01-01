@@ -39,7 +39,7 @@ module tt_um_protocol_emulator (
       .addr(spi_addr), .wdata(spi_wdata), .wr_pulse(spi_wr), .rd_pulse(spi_rd), .load(spi_load), .rdata(bus_rdata));
 
   // ---- protocol detector (docs/autodetect.md): works with no host. While it loads an engine it has the register bus ----
-  wire        auto_busy, auto_wr, auto_move, auto_take, auto_on, auto_loaded, auto_known, auto_matched, auto_odd, auto_lost, auto_allowed;
+  wire        auto_busy, auto_wr, auto_move, auto_take, auto_on, auto_loaded, auto_known, auto_matched, auto_odd, auto_lost, auto_allowed, auto_break;
   wire        auto_confirmed, auto_ready;
   wire [6:0]  auto_addr;
   wire [7:0]  auto_wdata, auto_byte;
@@ -81,7 +81,7 @@ module tt_um_protocol_emulator (
       .out_pin(out_pin), .in_pin(in_pin), .select_pin(select_pin), .tbl_we(tbl_we), .tbl_waddr(tbl_waddr), .tbl_wdata(tbl_wdata),
       .tx_push(tx_push), .rx_pop(rx_pop), .fifo_clear(fifo_clear), .tx_byte(tx_byte),
       .busy(busy), .rx_head(rx_head), .fifo_flags(fifo_flags),
-      .auto_report({auto_odd, auto_matched, auto_frame, auto_unit, auto_features, auto_entry,
+      .auto_report({auto_break, auto_odd, auto_matched, auto_frame, auto_unit, auto_features, auto_entry,
                     auto_allowed, auto_lost, auto_known, auto_loaded, auto_on}));
 
   autodetect detector (
@@ -94,7 +94,7 @@ module tt_um_protocol_emulator (
       .rx_empty(fifo_flags[2]), .rx_overflow(fifo_flags[4]), .rx_head(rx_head[7:0]), .tx_full(fifo_flags[5+1]),
       .rx_push(rx_push[0]), .rx_status(rx_status[0]), .rx_data(rx_data[7:0]),
       .move(auto_move), .move_byte(auto_byte), .take(auto_take), .active(auto_on), .loaded(auto_loaded),
-      .matched(auto_matched), .known(auto_known), .odd(auto_odd), .lost(auto_lost), .entry(auto_entry), .features(auto_features), .unit(auto_unit),
+      .matched(auto_matched), .known(auto_known), .odd(auto_odd), .break_seen(auto_break), .lost(auto_lost), .entry(auto_entry), .features(auto_features), .unit(auto_unit),
       .frame_length(auto_frame));
 
   // the only way out for the two observed pins while the detector is on

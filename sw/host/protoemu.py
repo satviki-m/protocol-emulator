@@ -33,13 +33,17 @@ CTRL_FLAGS = (("stuffing", 2), ("nrzi", 4), ("open_drain", 8), ("resync", 16))
 TX_EMPTY, TX_FULL, RX_EMPTY, RX_FULL, RX_OVERFLOW = 1, 2, 4, 8, 16
 
 # AUTO bits
-AUTO_ON, AUTO_LOADED, AUTO_KNOWN, AUTO_LOST, AUTO_TX_ALLOWED, AUTO_MATCHED, AUTO_ODD = 1, 2, 4, 8, 16, 32, 64
+AUTO_ON, AUTO_LOADED, AUTO_KNOWN, AUTO_LOST, AUTO_TX_ALLOWED, AUTO_MATCHED, AUTO_ODD, AUTO_BREAK = 1, 2, 4, 8, 16, 32, 64, 128
 # the stored signatures in the chip's order, and the feature bits from bit 0 (sw/model/autodetect.py)
-SIGNATURE_NAMES = ("NEC infrared", "1-Wire", "I2C", "SPI mode 0", "SPI mode 1", "SPI mode 2", "SPI mode 3", "CAN", "UART")
+SIGNATURE_NAMES = ("NEC infrared", "1-Wire", "I2C", "SPI mode 0", "SPI mode 1", "SPI mode 2", "SPI mode 3", "CAN", "UART",
+                   "PS/2", "WS2812", "USB low-speed", "Manchester")
 FEATURE_NAMES = ("clocked", "data idles high", "clock idles high", "data changes while clock high",
                  "data changes while clock low", "on a bit grid", "no low over 9 bits", "10-bit frames", "NEC leader",
                  "1-Wire reset", "1-Wire presence", "CAN bit rate", "UART baud rate", "bit stuffing",
                  "line coded", "9 clocks per byte")
+# these bits say something else when no input is a clock, and one when an input is
+UNCLOCKED_NAMES = {2: "WS2812 cells", 3: "pulses of 1 and 2 units only", 4: "USB line states", 15: "break"}
+CLOCKED_NAMES = {13: "11 clocks per burst"}
 
 _COMMON_RESET = {"period": 1, "stuffing": 0, "nrzi": 0, "open_drain": 0, "resync": 0, "irq_level": 1,
                  "pulse_long": 255, "pulse_timeout": 255, "pulse_rx": 0, "match": 0x00, "mask": 0xFF,
@@ -74,6 +78,19 @@ except AttributeError:
         return new - old
 
 
+def uart_kind(bit_clocks, seen_break, clock_hz=60000000):
+    """MIDI, LIN and DMX512 are a UART on the wire: only the bit rate and the breaks (the line held low for longer than a
+    frame) tell them apart. So this is a hint: any other UART may do the same. None: nothing special about it."""
+    rate = clock_hz / bit_clocks
+    if seen_break and rate < 20620:                                 # LIN: 20 kbit/s at most
+        return "LIN"
+    if seen_break and abs(rate - 250000) < 7500:
+        return "DMX512"
+    if not seen_break and abs(rate - 31250) < 950:
+        return "MIDI"
+    return None
+
+
 def describe(report):
     """A detection() report in words. The confidence flag comes first."""
     confidence, protocol = report["confidence"], report["protocol"]
@@ -83,6 +100,8 @@ def describe(report):
               "matched": "PROBABLY (a stored signature matched, but not enough good frames in a row yet): ",
               "inferred": "GUESS (no signature matched, set up from the timing alone): ",
               "named": "RECOGNIZED but this chip cannot receive it: "}[confidence] + str(protocol)]
+    if report["kind"]:
+        lines.append("Its speed%s would fit %s." % (" and its breaks" if report["break"] else "", report["kind"]))
     if report["bit_rate"]:
         lines.append("about %d bit/s%s" % (report["bit_rate"],
                                            ", %d bits per frame" % report["frame_bits"] if report["frame_bits"] else ""))
@@ -155,6 +174,8 @@ class Chip:
             "inferred"  no signature matched: a generic receiver was set up from the timing. Treat it as a guess
             "named"     a signature matched, but the chip cannot receive it (it keeps listening)
             None        nothing identified yet
+
+        `kind` is a hint for a UART whose speed and breaks fit MIDI, LIN or DMX512, else None.
         """
         # while the detector loads an engine (about 12 us) reads return other registers: read until two passes agree
         previous = None
@@ -175,13 +196,17 @@ class Chip:
             protocol = SIGNATURE_NAMES[entry]
         elif loaded:
             protocol = "clocked" if features & 1 else "asynchronous"
+        other = CLOCKED_NAMES if features & 1 else UNCLOCKED_NAMES
         report = {"on": bool(flags & AUTO_ON), "loaded": loaded, "confidence": confidence, "protocol": protocol,
                   "lost_bytes": bool(flags & AUTO_LOST), "transmit_allowed": bool(flags & AUTO_TX_ALLOWED),
-                  "features": [name for bit, name in enumerate(FEATURE_NAMES) if features >> bit & 1],
+                  "features": [other.get(bit, name) for bit, name in enumerate(FEATURE_NAMES) if features >> bit & 1],
+                  "break": bool(flags & AUTO_BREAK), "kind": None,
                   "bit_clocks": None, "bit_rate": None, "frame_bits": None, "parity": None}
         unit = unit_0 | unit_1 << 8 | (unit_2 & 15) << 16
         if confidence and not features & 1 and 0 < unit < 0xFFFFF:      # a bit time only means something with no clock
             report.update(bit_clocks=unit, bit_rate=int(clock_hz / unit + 0.5), frame_bits=frame or None)
+            if protocol == "UART" and frame == 10:
+                report["kind"] = uart_kind(unit, report["break"], clock_hz)
             if matched and frame == 11:
                 report["parity"] = "odd" if flags & AUTO_ODD else "even"
         return report

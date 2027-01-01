@@ -199,7 +199,7 @@ The details of the wiring and of the host bytes are in each file's header.
 **Manchester / DALI receive** (`manchester_rx.sm`)
 * Supported (**tested**): frames of whole bytes, resynchronised on every bit, sender up to 10 % fast or slow; a frame
   with another number of bits is marked. Receives DALI backward and forward frames.
-* Not supported: 10BASE-T (6 clocks per bit at 60 MHz is too fast for the engine), a separate frame-start marker.
+* Not supported: 10BASE-T (at 6 clocks per bit the engine can send it, not receive it), a separate frame-start marker.
 
 **SWD host** (`swd_master.sm`)
 * Supported (**tested** against a model target): any sequence of bit writes and reads up to the host's needs: line reset,

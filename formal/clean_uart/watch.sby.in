@@ -20,10 +20,11 @@ connect -set p_level dut.level
 connect -set p_count dut.count
 connect -set p_strikes dut.strikes
 connect -set p_in_frame dut.in_frame
+connect -set p_held dut.held
 connect -set p_bits dut.frame[3].bits
 connect -set p_strobe dut.strobe
 connect -set p_rounded dut.rounded
-connect -set p_remainder dut.remainder
+connect -set p_near dut.near
 connect -set p_byte dut.byte_r
 connect -set p_got dut.got_r
 connect -set p_got_now dut.got_now

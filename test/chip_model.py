@@ -65,9 +65,9 @@ def goals():
     g["table write"] = ["accepted", "refused: engine enabled"]
     g["detector state"] = ["off", "clear", "listen", "rates", "match", "choose", "load", "wait", "enable", "run"]
     g["detector result"] = ["matched", "inferred", "nothing loadable"]
-    g["detector signature matched"] = ["I2C", "CAN", "UART", "SPI"]
+    g["detector signature matched"] = ["I2C", "CAN", "UART", "SPI", "PS/2", "WS2812", "USB low-speed", "Manchester"]
     g["detector events"] = ["host start", "host stop", "host takes over", "byte passed on", "calibration byte",
-                            "bytes lost", "protocol known", "receiver found wrong", "frames confirmed", "gate open", "pad pulled low"]
+                            "bytes lost", "protocol known", "receiver found wrong", "break seen", "frames confirmed", "gate open", "pad pulled low"]
     return g
 
 
@@ -114,15 +114,16 @@ class Fifo:
     head = property(lambda s: s.mem[s.rd % s.depth])
 
     def step(self, rst_n, clear, push, din, pop):
+        full, empty = self.full, self.empty
+        if push and not full:
+            self.mem[self.wr % self.depth] = din
         if not rst_n or clear:
             self.wr = self.rd = 0
             self.overflow = False
             return
-        full, empty = self.full, self.empty
         if push and full:
             self.overflow = True
         if push and not full:
-            self.mem[self.wr % self.depth] = din
             self.wr = (self.wr + 1) % (2 * self.depth)
         if pop and not empty:
             self.rd = (self.rd + 1) % (2 * self.depth)
@@ -603,12 +604,13 @@ class Chip:
                 if det.matched:
                     name = detector_model.ref.SIGNATURES[det.entry]["name"]
                     name = "SPI" if name.startswith("SPI") else name
-                    if name in ("I2C", "CAN", "UART", "SPI"):
+                    if name in ("I2C", "CAN", "UART", "SPI", "PS/2", "WS2812", "USB low-speed", "Manchester"):
                         cov.hit("detector signature matched", name)
             for hit, event in ((auto_write and spi_d & 1, "host start"), (auto_write and not spi_d & 1, "host stop"),
                                (takes_over and det.loaded, "host takes over"), (move, "byte passed on"),
                                (take, "calibration byte"), (det.lost, "bytes lost"),
                                (det.known, "protocol known"), (det.measure.strikes == 15 and det.loaded, "receiver found wrong"),
+                               (det.measure.break_seen and det.loaded, "break seen"),
                                (det.confirmed, "frames confirmed"), (allowed, "gate open"),
                                (active and pads_oe, "pad pulled low")):
                 if hit:

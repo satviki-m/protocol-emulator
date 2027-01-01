@@ -2,6 +2,7 @@
 """The cases of stress.py on the detector's Verilog (Icarus): is what it decides the same as in the model?
 
     python sw/model/stress_rtl.py [cases per protocol and condition, default 5] [first seed, default 0] [--jobs=3]
+                                  [--part=k/n: only every n-th case from the k-th, k = 0..n-1]
 
 Compared, for every case, is the first decision that names a protocol or loads a receiver: the features, the protocol, the
 program and its settings. (That a receiver's frames are judged as in the model is compared by test/run_random.py.)
@@ -45,10 +46,14 @@ def run_rtl(binary, runs, folder, name):
     lines = [line for line in text.splitlines() if line.startswith(("R ", "NONE"))]
     if not lines:
         raise RuntimeError(text)
-    if lines[0] == "NONE":
+    return decision(lines[0])
+
+
+def decision(line):
+    if line == "NONE":
         return None
     matched, entry, features, wanted, loadable, clock_b, falling, half, length, idle, unit, ticks, odd = \
-        (int(v) if v.isdigit() else 0 for v in lines[0].split()[1:])      # x: never measured, and not used either
+        (int(v) if v.isdigit() else 0 for v in line.split()[1:])      # x: never measured, and not used either
     if not matched and not loadable:
         return None
     program = PROGRAMS[wanted] if loadable else None
@@ -81,18 +86,19 @@ def run_model(runs):
 def one(job):
     binary, folder, kind, condition, seed = job
     runs, _ = stress.make_case(kind, condition, seed)
-    return kind, condition, seed, run_rtl(binary, runs, folder, "%s_%s_%d.txt" % (kind, condition, seed)), run_model(runs)
+    return kind, condition, seed, run_rtl(binary, runs, folder, "%s_%s_%d.txt" % (kind.replace("/", ""), condition, seed)), run_model(runs)
 
 
 def main():
     numbers = [int(a) for a in sys.argv[1:] if a.isdigit()]
     cases, first = (numbers + [5, 0][len(numbers):])[:2]
     jobs_at_once = next((int(a[7:]) for a in sys.argv[1:] if a.startswith("--jobs=")), 3)
+    part, parts = next((map(int, a[7:].split("/")) for a in sys.argv[1:] if a.startswith("--part=")), (0, 1))
     with tempfile.TemporaryDirectory() as folder:
         binary = os.path.join(folder, "detect.vvp")
         build(binary)
         jobs = [(binary, folder, kind, condition, seed) for condition in stress.CONDITIONS for kind in stress.TRAFFIC
-                for seed in range(first, first + cases)]
+                for seed in range(first, first + cases)][part::parts]
         with concurrent.futures.ThreadPoolExecutor(jobs_at_once) as pool:
             done = list(pool.map(one, jobs))
     differ = [r for r in done if r[3] != r[4]]

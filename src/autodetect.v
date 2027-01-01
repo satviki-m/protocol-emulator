@@ -55,7 +55,8 @@ module autodetect (
     output reg  [15:0] features,
     output wire [19:0] unit,
     output reg  [3:0]  frame_length,
-    output reg         odd              // UART with parity: it is odd
+    output reg         odd,             // UART with parity: it is odd
+    output wire        break_seen       // UART: the line was held low for longer than a frame (LIN, DMX512)
 );
   localparam [3:0] S_BOOT = 0, S_OFF = 1, S_CLEAR = 2, S_LISTEN = 3, S_RATES = 4, S_MATCH = 5, S_CHOOSE = 6,
                    S_LOAD = 7, S_WAIT = 8, S_ENABLE = 9, S_RUN = 10;
@@ -92,6 +93,7 @@ module autodetect (
   reg [4:0] step;                       // boot delay, rate window, or register write within a part of the load
   wire      decide, clocked, clock_is_b, idle_a, idle_b, changes_high, changes_low, data_falling, data_ge4;
   wire      nine_bits, on_grid, low_le9, can_shape, line_coded;
+  wire      eleven_bits, runs_1_2, pulse_cells, two_wire, break_now;
   wire [19:0] clock_half;
   wire [2:0]  lead;
   wire        short_low;
@@ -114,7 +116,8 @@ module autodetect (
       .data_changes_high(changes_high), .data_changes_low(changes_low), .data_falling(data_falling),
       .data_edges_ge4(data_ge4), .nine_bits(nine_bits), .clock_half(clock_half), .unit(unit),
       .frame_length(found_length), .on_grid(on_grid), .low_le9(low_le9), .can_shape(can_shape),
-      .line_coded(line_coded), .lead(lead), .short_low(short_low));
+      .line_coded(line_coded), .eleven_bits(eleven_bits), .runs_1_2(runs_1_2), .pulse_cells(pulse_cells),
+      .two_wire(two_wire), .break_seen(break_now), .lead(lead), .short_low(short_low));
   // a 1-Wire presence counts only on a signal that also has very short lows
   wire [2:0] lead_ok = {lead[2] && short_low, lead[1:0]};
 
@@ -122,10 +125,11 @@ module autodetect (
   reg uart_rate, can_rate;
   wire uart_frame = found_length == 4'd10 || (found_length == 4'd11 && parity_steady);
   wire idle_clock = clock_is_b ? idle_b : idle_a;
+  // bits 2, 3, 4, 13 and 15 say different things with and without a clock
   wire [15:0] found = clocked ?
-      {nine_bits, 4'd0, lead_ok, 3'd0, changes_low, changes_high, idle_clock, 1'b0, 1'b1} :
-      {1'b0, line_coded, can_shape, uart_rate, can_rate, lead_ok, uart_frame, low_le9, on_grid,
-       3'd0, line_idle, 1'b0};
+      {nine_bits, 1'b0, eleven_bits, 2'd0, lead_ok, 3'd0, changes_low, changes_high, idle_clock, 1'b0, 1'b1} :
+      {break_now, line_coded, can_shape, uart_rate, can_rate, lead_ok, uart_frame, low_le9, on_grid,
+       two_wire, runs_1_2, pulse_cells, line_idle, 1'b0};
 
   wire [19:0] rate_lowest, rate_highest;
   wire        rate_can, rate_half, rate_last;
@@ -423,4 +427,5 @@ module autodetect (
   assign active = state != S_BOOT && state != S_OFF;
   assign loaded = state == S_RUN;
   assign known  = loaded && matched && good_enough;
+  assign break_seen = loaded && prog == P_UART_RX && break_now;
 endmodule

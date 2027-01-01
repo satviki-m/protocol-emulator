@@ -30,6 +30,7 @@ KNOWN_FRAMES = 15            # good asynchronous frames in a row before the prot
 KNOWN_BURSTS = 4             # ... clocked bursts between two gaps, or CAN frames with a good checksum
 STRIKES = 15                 # failures without becoming known in between: listen again
 MIN_HALF_PERIOD = 8          # clocks: the generic clocked receiver needs about this much per half clock period
+BREAK_UNITS = 12               # the line held at the other level this long is a break (LIN, DMX512), not a bad frame
 PAUSE_UNITS = 11               # an idle pulse this long is a pause (8 data bits and parity of 0 are 10 units)
 FRAME_LENGTHS = (7, 8, 9, 10, 11, 12)   # start + 5..10 bits + stop, tried side by side
 FRAMES_NEEDED = 12             # good frames in a row before a frame length is believed
@@ -39,9 +40,12 @@ FILTER_CLOCKS = 4              # the glitch filter: a new level is believed once
 # ---- feature bits ----
 (CLOCKED, IDLE_DATA, IDLE_CLOCK, CHANGES_HIGH, CHANGES_LOW, ON_GRID, LOW_LE9, FRAME10,
  LEAD_NEC, LEAD_1WIRE, PRESENCE, CAN_RATE, UART_RATE, CAN_SHAPE, LINE_CODED, NINE_BITS) = (1 << i for i in range(16))
+# Some bits say something else when no input is a clock (or when one is), where they would be empty otherwise:
+PULSE_CELLS, RUNS_1_2, TWO_WIRE, BREAK = IDLE_CLOCK, CHANGES_HIGH, CHANGES_LOW, NINE_BITS      # CLOCKED is 0
+ELEVEN_BITS = CAN_SHAPE                                                                         # CLOCKED is 1
 # FRAME10: a UART frame, 10 bits, or 11 whose last data bit is a parity bit that is always right
 
-UART_BAUDS = (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1000000)
+UART_BAUDS = (1200, 2400, 4800, 9600, 19200, 31250, 38400, 57600, 115200, 230400, 250000, 460800, 921600, 1000000)
 CAN_RATES = (125000, 250000, 500000, 1000000)
 
 
@@ -78,15 +82,35 @@ _SPI = CLOCKED
 # No features can match two of them, so the order does not matter.
 SIGNATURES = (                                                     # tried one per clock
     _sig("NEC infrared", LEAD_NEC, CLOCKED, None),
-    _sig("1-Wire", LEAD_1WIRE | PRESENCE, CLOCKED | ON_GRID | LEAD_NEC, None),
+    _sig("1-Wire", LEAD_1WIRE | PRESENCE, CLOCKED | ON_GRID | LEAD_NEC | PULSE_CELLS | TWO_WIRE, None),
     _sig("I2C", CLOCKED | IDLE_CLOCK | CHANGES_HIGH | CHANGES_LOW | NINE_BITS, 0, "clocked_rx9"),
     _sig("SPI mode 0", _SPI | CHANGES_LOW, IDLE_CLOCK | CHANGES_HIGH | NINE_BITS, "clocked_rx"),
     _sig("SPI mode 1", _SPI | CHANGES_HIGH, IDLE_CLOCK | CHANGES_LOW | NINE_BITS, "clocked_rx"),
-    _sig("SPI mode 2", _SPI | IDLE_CLOCK | CHANGES_HIGH, CHANGES_LOW | NINE_BITS, "clocked_rx"),
+    _sig("SPI mode 2", _SPI | IDLE_CLOCK | CHANGES_HIGH, CHANGES_LOW | NINE_BITS | ELEVEN_BITS, "clocked_rx"),
     _sig("SPI mode 3", _SPI | IDLE_CLOCK | CHANGES_LOW, CHANGES_HIGH | NINE_BITS, "clocked_rx"),
-    _sig("CAN", IDLE_DATA | ON_GRID | CAN_RATE | CAN_SHAPE, CLOCKED | LINE_CODED | FRAME10 | LEAD_NEC, "can_frame_rx_var"),
+    _sig("CAN", IDLE_DATA | ON_GRID | CAN_RATE | CAN_SHAPE, CLOCKED | LINE_CODED | FRAME10 | LEAD_NEC | PULSE_CELLS | TWO_WIRE,
+         "can_frame_rx_var"),
     _sig("UART", IDLE_DATA | ON_GRID | UART_RATE | FRAME10 | LOW_LE9, CLOCKED | LINE_CODED | LEAD_NEC, "uart_rx"),
+    # named only: no receiver is loaded
+    _sig("PS/2", CLOCKED | IDLE_CLOCK | CHANGES_HIGH | ELEVEN_BITS, CHANGES_LOW | NINE_BITS, None),
+    _sig("WS2812", PULSE_CELLS, CLOCKED | FRAME10 | LEAD_NEC | TWO_WIRE, None),
+    _sig("USB low-speed", TWO_WIRE, CLOCKED | FRAME10 | LEAD_NEC, None),
+    _sig("Manchester", ON_GRID | LINE_CODED | RUNS_1_2, CLOCKED | FRAME10 | LEAD_NEC | PULSE_CELLS | TWO_WIRE, None),
 )
+
+
+def full_name(result):
+    """The name to show for a result. MIDI, LIN and DMX512 are a UART on the wire; what tells them apart is the bit rate
+    and whether the line is held low for longer than a frame (a break). This is a hint: any UART may do the same."""
+    unit = result["parameters"].get("unit", 0)
+    if result["protocol"] == "UART" and result["program"] == "uart_rx":
+        if 1862 <= unit <= 1978 and not result["break"]:
+            return "MIDI"
+        if result["break"] and 233 <= unit <= 247:
+            return "DMX512"
+        if result["break"] and unit >= 2910:                   # 20 kbit/s at most
+            return "LIN"
+    return result["protocol"]
 
 
 def match(features, signatures=SIGNATURES):
@@ -145,6 +169,7 @@ class Pin:
         self.burst = 0                 # edges since the last gap
         self.burst18 = 0               # the same, modulo 18, and counted afresh after a repeated START
         self.start = False             # since this pin's latest edge the other one fell while this one was high
+        self.eleven = self.not11 = False       # some burst was 11 clock pulses (PS/2) / was not
         self.not8 = self.not9 = False  # some burst was not a whole number of 8 / 9 clock pulses
 
     def edge(self):
@@ -178,6 +203,8 @@ class Pin:
         if self.burst and self.gapped:
             self.not8 |= self.burst % 16 != 0              # edges, two per clock pulse
             self.not9 |= not self.nines()
+            self.eleven |= self.burst == 22
+            self.not11 |= self.burst != 22
         self.burst = self.burst18 = 0
 
     def nines(self):
@@ -200,25 +227,41 @@ class Frame:
         self.running = False
         self.bits = 0                  # strobes since the start edge
         self.streak = self.best = 0    # good frames in a row, now and at most
+        self.held = False              # not idle from the start edge past the stop bit: a break, or a bad frame?
         self.odd = 0                   # parity of the bits of this frame so far
         self.parity = self.same = 0    # parity of the latest good frame, and how many in a row had it (11-bit trial only)
 
-    def strobe(self, count, level, idle):
-        """`count` mid-bit strobes with the line at `level`. True / False if a frame ended here, good or not."""
+    def strobe(self, count, level, idle, before=-1):
+        """`count` mid-bit strobes with the line at `level`. True / False if a frame ended here, good or not.
+
+        `before`: how many strobes there were since the latest edge. If that is all the frame has had, it is one long
+        pulse. Whether that is a break shows when it ends: see `released`."""
         if not self.running:
             return None
-        before = min(count, self.length - 1 - self.bits)           # those that are not the stop bit
-        self.odd ^= before & level
+        self.odd ^= min(count, self.length - 1 - self.bits) & level           # those that are not the stop bit
+        whole = self.bits == before
         if self.bits + count < self.length:
             self.bits += count
             return None
         self.running, self.bits = False, 0                         # this strobe is the middle of the stop bit
         good = level == idle
-        self.streak = sat(self.streak + 1, 15) if good else 0      # bad: wrong length, or misaligned
+        self.held = whole and not good
+        if not self.held:
+            self.streak = sat(self.streak + 1, 15) if good else 0  # bad: wrong length, or misaligned
         self.same = 0 if not good else sat(self.same + 1, 15) if self.same and self.odd == self.parity else 1
         self.parity = self.odd
         self.best = max(self.best, self.streak)
         return good
+
+    def released(self, units):
+        """An edge, after a pulse of `units`. True: it was a break. False: it was a bad frame. None: neither."""
+        if self.held:
+            self.held = False
+            if units >= BREAK_UNITS:
+                return True
+            self.streak = 0
+            return False
+        return None
 
     def edge(self, level, idle):
         if not self.running and level != idle:
@@ -236,6 +279,7 @@ class Detector:
         self.clock = clock_hz
         self.pins = [Pin(levels[0]), Pin(levels[1])]
         self.done = False
+        self.clocks = 0              # listened to so far
         self.quiet = 0
         # long low pulses of pin A, against absolute times
         self.lead = 0
@@ -245,6 +289,13 @@ class Detector:
         # asynchronous measurement of pin A
         self.unit = SAT
         self.line_idle = 1          # input A's level in its latest pause; high until one is seen
+        # WS2812: every high pulse and the low after it make a cell of a fixed length
+        self.high = 0                # the latest high pulse of pin A, up to 127 clocks
+        self.cells, self.bad_cell, self.short_high, self.long_high = 0, False, False, False
+        # USB: the two wires are opposite, change together, and are both low for two bits at the end of a packet
+        self.stable = 7              # clocks since the latest edge on either pin, up to 7
+        self.swaps = self.both_high = 0          # changed to the other of the two opposite states; both wires high
+        self.last_state, self.both_low, self.end_seen = levels[0], 0, False
         self.restart_measurement()
 
     def restart_measurement(self):
@@ -252,6 +303,12 @@ class Detector:
         self.max_low = self.max_high = 0
         self.burst_units = self.burst_run = 0
         self.can_shape = False
+        self.idle_sure = False       # a pause at the idle level has been seen: a long pulse of the other one is a break
+        self.break_seen = False
+        self.idle_3_5 = False        # an idle pulse of 3 to 5 units was seen
+        self.ones_since = None       # 1-unit pulses since the latest 2-unit one (None: something else came between)
+        self.code_broken = False     # Manchester has an edge in the middle of every bit, so that number is always even
+        self.code_good = 0           # how often it was 2, 4, 6 ...
         self.measured = 0
         self.ones_total = self.ones = 0     # to average the unit over single-unit pulses
         self.sub = self.units = 0
@@ -269,6 +326,7 @@ class Detector:
         if self.done or n <= 0:
             return
         changed = [a != self.pins[0].level, b != self.pins[1].level]
+        self.two_wires(any(changed), a, b, n)
         if changed[0]:
             self.edge_a(a)
         for i, level in enumerate((a, b)):
@@ -281,6 +339,9 @@ class Detector:
                 pin.pending = True
         if any(changed):
             self.quiet = 0
+        if DECIDE_EDGES in (self.pins[0].edges, self.pins[1].edges):
+            n = 1                                          # the chip stops listening a clock after this edge
+        self.clocks += n
         self.count_changes(changed)
         for pin in self.pins:
             pin.width = sat(pin.width + n)
@@ -303,23 +364,54 @@ class Detector:
                 other.start |= not changed[1 - i] and other.level == 1 and pin.level == 0
                 pin.count_change(other.level)
 
+    def two_wires(self, changed, a, b, n):
+        if changed:
+            if self.pins[0].level == self.pins[1].level == 0:
+                self.end_seen |= 60 <= self.both_low <= 100              # 80 clocks at 1.5 Mbit/s
+            self.stable = self.both_low = 0
+        if self.stable < 5 <= self.stable + n:                          # both have settled
+            if a != b:
+                self.swaps = sat(self.swaps + (a != self.last_state), 31)
+                self.last_state = a
+            elif a:
+                self.both_high = sat(self.both_high + 1, 3)
+        self.stable = sat(self.stable + n, 7)
+        if a == b == 0:
+            self.both_low = sat(self.both_low + n, 127)
+
+    def cell(self, level, width):
+        """A pulse of pin A ended. A low of 10 us or more is the pause after which the LEDs show their colours."""
+        if level:
+            self.high = sat(width, 127)
+        elif self.high and width < 600:
+            if 60 <= self.high + width <= 90 and 10 <= self.high <= 66:
+                self.cells = sat(self.cells + 1, 31)
+            else:
+                self.bad_cell = True
+            self.short_high |= self.high <= 30
+            self.long_high |= self.high >= 34
+
     def run_units(self, n):
         """Count the present pulse of pin A in units, and run the frame trials."""
         pin = self.pins[0]
         if self.unit == SAT:
             return
         strobes = mid_bits(self.sub, n, self.unit)
+        before = self.units + (self.sub >= self.unit >> 1)     # strobes since the latest edge
         self.sub += n
         whole = self.sub // self.unit                      # one subtraction per clock in hardware
         self.units, self.sub = sat(self.units + whole, 63), self.sub - whole * self.unit
         if strobes:
             for frame in self.frames:
-                frame.strobe(strobes, pin.level, self.line_idle)
+                frame.strobe(strobes, pin.level, self.line_idle, before)
 
     def edge_a(self, level):
         pin = self.pins[0]
         ended, width = pin.level, pin.width
+        rounded = self.units + (self.sub + self.sub >= self.unit)
+        broke = [frame.released(rounded) for frame in self.frames]
         if pin.edges:                                      # a complete pulse ended
+            self.cell(ended, width)
             if ended == 0:
                 self.long_lows(width)
             else:
@@ -331,6 +423,7 @@ class Detector:
                 self.restart_measurement()
             else:
                 self.measure(ended, width)
+                self.break_seen |= broke[FRAME_LENGTHS.index(10)] is True
         for frame in self.frames:
             frame.edge(level, self.line_idle)
         self.sub = self.units = 0
@@ -340,23 +433,40 @@ class Detector:
         rounded = self.units + (self.sub + self.sub >= self.unit)
         remainder = min(self.sub, self.unit - self.sub)
         pause = rounded >= PAUSE_UNITS
+        near = remainder <= self.unit >> 2
         self.measured = sat(self.measured + 1, 255)
-        if rounded == 1 and remainder <= self.unit >> 2:   # the shortest pulse reads low under jitter: average eight
+        if rounded == 1 and near:   # the shortest pulse reads low under jitter: average eight
             self.ones_total, self.ones = self.ones_total + width, self.ones + 1
             if self.ones == 8:
                 self.unit, self.ones_total, self.ones = (self.ones_total + 4) >> 3, 0, 0
-        if not pause and rounded <= 15 and remainder > self.unit >> 2:
+        if not pause and rounded <= 15 and not near:
             self.off_grid = sat(self.off_grid + 1, 15)
+        if rounded >= 3:
+            self.ones_since = None
+        elif rounded == 2:
+            if self.ones_since:
+                if self.ones_since & 1:
+                    self.code_broken = True
+                else:
+                    self.code_good += 1
+            self.ones_since = 0
+        elif self.ones_since is not None:
+            self.ones_since += 1
         if pause:
-            if level != self.line_idle:                    # the trials so far assumed the other polarity
-                self.line_idle = level
+            if level == self.line_idle:
+                self.idle_sure = True
+            elif not self.idle_sure and max(f.best for f in self.frames) < FRAMES_NEEDED:
+                self.line_idle = level                     # the trials so far assumed the other polarity
                 self.frames = [Frame(n) for n in FRAME_LENGTHS]
+                self.idle_3_5 = False
             if self.burst_units >= 30 and self.burst_run <= 5:
                 self.can_shape = True
             self.burst_units = self.burst_run = 0
             return
         self.burst_units = sat(self.burst_units + rounded, 63)
         self.burst_run = max(self.burst_run, min(rounded, 15))
+        if level == self.line_idle:
+            self.idle_3_5 |= 3 <= rounded <= 5
         if level:
             self.max_high = max(self.max_high, min(rounded, 15))
         else:
@@ -419,6 +529,8 @@ class Detector:
                 f |= CHANGES_LOW
             if not clk.not9 and clk.not8:
                 f |= NINE_BITS
+            if clk.eleven and not clk.not11:
+                f |= ELEVEN_BITS
             return f
         f |= IDLE_DATA if self.line_idle else 0
         if self.measured >= MIN_EDGES and self.off_grid <= self.measured >> 5:
@@ -437,6 +549,15 @@ class Detector:
         # only the level that is not idle counts: a gap between two words says nothing about the code
         if self.measured >= 32 and (self.max_low if self.line_idle else self.max_high) <= 2:
             f |= LINE_CODED
+            if (self.max_low if self.line_idle else self.max_high) == 2 and self.code_good >= 3 and not self.code_broken and \
+                    not self.idle_3_5 and not length:
+                f |= RUNS_1_2
+        if self.cells >= 20 and not self.bad_cell and self.short_high and self.long_high:
+            f |= PULSE_CELLS
+        if self.swaps >= 24 and self.both_high <= 1 and self.end_seen and 38 <= self.unit <= 42:
+            f |= TWO_WIRE
+        if self.break_seen:
+            f |= BREAK
         return f
 
     def finish(self):
@@ -452,7 +573,8 @@ class Detector:
         features = self.features()
         clock = self.clock_pin()
         signature = match(features)
-        out = {"protocol": "unknown", "matched": False, "known": False, "program": None, "features": features, "parameters": {}}
+        out = {"protocol": "unknown", "matched": False, "known": False, "program": None, "features": features, "parameters": {},
+               "break": clock is None and self.break_seen}
         p = out["parameters"]
         if clock is not None:
             data = self.pins[1 - clock]
@@ -561,7 +683,7 @@ class Checker:
       uart_rx, uart_rx_parity   its stop bit is idle, its parity is right, every edge is on the grid of the bit time that
                                 was loaded (not the one measured), and the receiver delivered the same byte as is read
                                 here, where every edge sets the timing right again (it uses only the start bit's). This
-                                is known when the next frame starts,
+                                is known when the next frame starts. A break (uart_rx only) is neither good nor bad,
       clocked_rx                the burst of clocks between two gaps is a multiple of 8 and the data moved only in the half
                                 of the clock in which it may,
       clocked_rx9               the burst is a multiple of 9 clocks and one more edge pair (START and STOP), and the data
@@ -578,6 +700,7 @@ class Checker:
         # asynchronous
         self.frame = Frame(self.p.get("frame_length") or 10)
         self.sub = 0
+        self.break_seen = False
         self.byte = 0                      # the data bits of this frame, read in the middle of each
         self.stopped = self.same = False   # its stop bit was right; the receiver delivered this byte
         self.receiver = UartReceiver(self.p) if self.program.startswith("uart") else None
@@ -629,10 +752,12 @@ class Checker:
         bits = self.receiver.bits
         if changed:
             units, rest = divmod(self.widths[0] + (self.unit >> 1), self.unit)
+            broke = frame.released(units)
+            self.break_seen |= broke is True
             off_grid = units == 0 or (units < PAUSE_UNITS and abs(rest - (self.unit >> 1)) > self.unit >> 2)
             starts = not frame.running and level != idle
-            if off_grid or (starts and self.stopped):
-                self.judge(self.same and not off_grid)
+            if off_grid or broke is False or (starts and self.stopped):
+                self.judge(self.same and not off_grid and broke is not False)
             self.sub = 0
             if starts:
                 self.stopped = self.same = False
@@ -641,15 +766,16 @@ class Checker:
         delivered = self.receiver.segment(level, n)
         first = (self.unit >> 1) - self.sub
         times = range(first if first >= 0 else first % self.unit, n, self.unit) if frame.running else ()
-        for t in times:
+        before = (self.sub + self.unit - (self.unit >> 1)) // self.unit
+        for i, t in enumerate(times):
             if delivered and delivered[0] < t:
                 self.same, delivered = self.agrees(delivered[1]), None
             if 1 <= frame.bits <= bits:
                 self.byte = (self.byte << 1 | level) & ((1 << bits) - 1)
-            good = frame.strobe(1, level, idle)
+            good = frame.strobe(1, level, idle, before + i if self.program == "uart_rx" else -1)
             if good is not None:
                 self.stopped = good and (self.program == "uart_rx" or frame.odd == self.p["parity"])
-                if not self.stopped:
+                if not self.stopped and not frame.held:
                     self.judge(False)
                 break
         if delivered:
@@ -706,11 +832,15 @@ class UartReceiver:
         self.samples = p["frame_length"] - 2                   # data and parity bits
         self.clock, self.count, self.byte = 0, None, 0         # count: samples taken, None: waiting for a start bit
         self.due = 0                                           # the tick of the next look at the line
+        self.error = False                                     # there was no stop bit: wait for the line to be idle
 
     def segment(self, level, n):
         """n clocks at this level: (clock, byte) if a byte was delivered in them. Never two: a byte has edges."""
         start, end, out = self.clock, self.clock + n, None
         self.clock = end
+        if self.error and level != self.idle:
+            return None
+        self.error = False
         if self.count is None:
             self.due = max(self.due, int(-(-start // self.period)))
         while self.due * self.period < end:
@@ -728,9 +858,11 @@ class UartReceiver:
                 self.count += 1
                 self.due += 8 + (self.count == self.samples)
             else:                                              # a tick after the time of a sample: the stop bit
-                if level == self.idle:
-                    out = (now, self.byte)
                 self.count, self.due = None, self.due + 1
+                if level != self.idle:
+                    self.error = True
+                    break
+                out = (now, self.byte)
         return out
 
 

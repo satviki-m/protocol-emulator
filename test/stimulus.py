@@ -310,6 +310,35 @@ def traffic(kind, rng):
             yield from hold(half // 2, sda, 0)
             yield from hold(half - half // 2, 0, 0)
             yield from hold(half, 0, 1)                     # STOP
+    elif kind == "ps2":                                     # data on P11, clock on P12: 11 clocks, data changes while high
+        while True:
+            for bit in [0] + [rng.randrange(2) for _ in range(9)] + [1]:
+                yield from hold(half // 2, bit, 1)
+                yield from hold(half, bit, 0)
+                yield from hold(half - half // 2, bit, 1)
+            yield from hold(half * rng.choice([12, 30]), 1, 1)
+    elif kind == "ws2812":
+        while True:
+            for _ in range(24 * rng.randint(1, 4)):
+                high = rng.choice([21, 48])
+                yield from hold(high, 1, 0)
+                yield from hold(75 - high, 0, 0)
+            yield from hold(3000, 0, 0)
+    elif kind == "usb":                                     # low-speed packets: both wires low for two bits at the end
+        while True:
+            level = 1
+            for bit in [0] * 7 + [1] + [rng.randrange(2) for _ in range(24)]:
+                level ^= not bit
+                yield 1 - level, 1 - level                  # one wire changes a clock before the other
+                yield from hold(39, 1 - level, level)
+            yield from hold(80, 0, 0)
+            yield from hold(40 * rng.choice([4, 30]), 0, 1)
+    elif kind == "manchester":
+        while True:
+            for bit in [1] + [rng.randrange(2) for _ in range(16)]:
+                yield from hold(50, 1 - bit, 1)
+                yield from hold(50, bit, 1)
+            yield from hold(50 * rng.choice([6, 20]), 1, 1)
     else:                                                   # one asynchronous wire, the other one noise
         other = noise(rng)
         bit = {"can": 120, "can1m": 60, "uart1m": 60}.get(kind, 64)       # 60: 4 ticks per bit
@@ -325,7 +354,14 @@ def traffic(kind, rng):
                     for n, level in ((40 * bit, 1), (bit * 3 // 2, 0), (20 * bit, 1)):
                         for _ in range(n):
                             yield level, next(other)
-            if kind in ("uart", "uart7", "uart1m", "uart30", "uartpar", "turncoat"):
+            if kind == "break":                             # LIN, DMX512: held low for longer than a frame, now and then
+                sent += 1                                   # ... and rarely a bit too short for a break: a bad frame
+                if sent % 24 == 0:
+                    low = 11 if sent > 200 and rng.random() < 0.3 else rng.choice([13, 14, 20, 40])
+                    for n, level in ((low * bit, 0), (rng.choice([1, 2, 5]) * bit, 1)):
+                        for _ in range(n):
+                            yield level, next(other)
+            if kind in ("uart", "uart7", "uart1m", "uart30", "uartpar", "turncoat", "break"):
                 data = 7 if kind == "uart7" else 8
                 word = rng.getrandbits(data)
                 parity = [(word.bit_count() + 1) & 1] if kind == "uartpar" else []          # odd
@@ -345,7 +381,8 @@ def traffic(kind, rng):
 DETECTOR_SESSIONS = [("spi", 800, 80000), ("i2c", 811, 80000), ("uart", 812, 100000), ("can", 803, 200000),
                      ("uart7", 804, 100000), ("uart1m", 805, 80000), ("junk", 806, 60000),
                      ("uartpar", 807, 100000), ("can1m", 808, 120000), ("i2cread", 809, 100000), ("turncoat", 810, 260000),
-                     ("uart30", 812, 200000)]
+                     ("uart30", 812, 200000), ("ps2", 813, 60000), ("ws2812", 814, 80000), ("usb", 815, 80000),
+                     ("manchester", 816, 80000), ("break", 817, 260000)]
 
 
 def puller_words():

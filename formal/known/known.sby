@@ -27,6 +27,9 @@ prep -top known_proof
 flatten
 memory_map
 connect -set p_sub dut.sub
+connect -set p_candidate dut.candidate
+connect -set p_edges0 dut.edges[0]
+connect -set p_edges1 dut.edges[1]
 connect -set p_units dut.units
 connect -set p_width0 dut.width[0]
 connect -set p_width1 dut.width[1]
@@ -39,6 +42,7 @@ connect -set p_burst1 dut.burst[1]
 connect -set p_burst18_0 dut.burst18[0]
 connect -set p_burst18_1 dut.burst18[1]
 connect -set p_in_frame dut.in_frame
+connect -set p_held dut.held
 connect -set p_bits0 dut.frame[0].bits
 connect -set p_bits1 dut.frame[1].bits
 connect -set p_bits2 dut.frame[2].bits

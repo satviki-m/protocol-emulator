@@ -37,6 +37,7 @@ class Pin:
         self.level = self.idle = self.gapped = self.not8 = self.not9 = self.pending = 0
         self.width = self.shortest = self.edges = self.stretched = self.ch_high = self.ch_low = 0
         self.burst = self.burst18 = self.start_seen = 0
+        self.eleven = self.not11 = 0
 
 
 def nines(pin):
@@ -45,7 +46,7 @@ def nines(pin):
 
 class Frame:
     def __init__(self):
-        self.running = self.bits = self.streak = 0
+        self.running = self.bits = self.streak = self.held = 0
 
 
 class Measure:
@@ -62,6 +63,10 @@ class Measure:
         self.odd = self.parity_odd = self.same_parity = 0
         self.got_r = self.byte_r = self.got_now = self.status_now = self.stopped = self.same = 0
         self.bad = self.late = self.count = self.strikes = 0
+        self.high = self.cells = self.bad_cell = self.short_high = self.long_high = 0
+        self.stable = self.swaps = self.both_high = self.last_state = self.end_seen = self.both_low = 0
+        self.idle_sure = self.idle_3_5 = self.break_seen = 0
+        self.after_2 = self.some_1 = self.odd_1 = self.broken = self.good_2 = 0
 
     # ---- outputs that depend on registers only ----
     def clock_choice(self):
@@ -92,6 +97,17 @@ class Measure:
 
     def line_coded(self):
         return int(self.measured >= 32 and (self.max_low if self.line_idle else self.max_high) <= 2)
+
+    def runs_1_2(self):
+        longest = self.max_low if self.line_idle else self.max_high
+        return int(self.line_coded() and longest == 2 and self.good_2 == 3 and not self.broken and not self.idle_3_5 and
+                   self.best < 12)
+
+    def pulse_cells(self):
+        return int(self.cells >= 20 and not self.bad_cell and self.short_high and self.long_high)
+
+    def two_wire(self):
+        return int(self.swaps >= 24 and self.both_high <= 1 and self.end_seen and 38 <= self.unit <= 42)
 
     def receive(self, byte, status):
         """What engine 0 receives in this clock (byte None: nothing). Only registered; called after `step`."""
@@ -129,7 +145,7 @@ class Measure:
         refine = measure and single and self.ones == 7
         refined = ((self.ones_total + wa + 4) & 0x7FFFFF) >> 3
         unit_meas = refined if refine else unit_r
-        off = not pause and rounded <= 15 and remainder > unit_meas >> 2
+        off = not pause and rounded <= 15 and remainder > unit_r >> 2
         run_len = 15 if rounded > 15 else rounded
         bu_sum = self.burst_units + rounded
         unit1 = wa if (learn and wa < unit_r) or restart else unit_meas
@@ -145,7 +161,7 @@ class Measure:
 
         line_idle = self.line_idle
         strobe = counting and step and sub2 == unit1 >> 1
-        flip = measure and pause and level0 != line_idle
+        flip = measure and pause and level0 != line_idle and not self.idle_sure and self.best < 12
         idle_now = level0 if flip else line_idle
         forget = clear or restart or flip or watch_start
         frames = [(f.running, f.bits, f.streak) for f in self.frames]
@@ -155,6 +171,76 @@ class Measure:
         bits_add, bits_end = measure and not pause, measure and pause
         long_quiet = self.silent() and unit_r <= 95325
         settles, highs, lows = [], [], []
+
+        # ---- breaks: a frame that is one long pulse up to its stop bit is held back until the pulse ends ----
+        held = [f.held for f in self.frames]
+        is_break = rounded >= 12
+        watched = watch_frame if watch else 3
+        break_now = (measure or (watch and judge and chg[0])) and watched < 6 and held[watched] and is_break
+        if clear or restart:
+            self.break_seen = 0
+        elif break_now:
+            self.break_seen = 1
+
+        # ---- WS2812: high pulses of pin A and the lows after them ----
+        if clear:
+            self.high = self.cells = self.bad_cell = self.short_high = self.long_high = 0
+        elif pulse_a:
+            if level0:
+                self.high = min(wa, 127)
+            elif self.high and wa < 600:
+                if wa < 128 and 60 <= self.high + wa <= 90 and 10 <= self.high <= 66:
+                    self.cells = inc(self.cells, 31)
+                else:
+                    self.bad_cell = 1
+                if self.high <= 30:
+                    self.short_high = 1
+                if self.high >= 34:
+                    self.long_high = 1
+
+        # ---- USB: the two wires together, 5 clocks after an edge ----
+        if clear:
+            self.stable, self.last_state = 7, a
+            self.swaps = self.both_high = self.both_low = self.end_seen = 0
+        elif listen:
+            both_low = int(not a and not b)
+            if chg[0] or chg[1]:
+                self.stable = 1
+                if 60 <= self.both_low <= 100:
+                    self.end_seen = 1
+                self.both_low = both_low
+            else:
+                if self.stable == 4:
+                    if a != b:
+                        if a != self.last_state:
+                            self.swaps = inc(self.swaps, 31)
+                        self.last_state = a
+                    elif a:
+                        self.both_high = inc(self.both_high, 3)
+                self.stable = inc(self.stable, 7)
+                if both_low:
+                    self.both_low = inc(self.both_low, 127)
+
+        # ---- which pulses at the idle level occur ----
+        if clear or restart:
+            self.idle_sure = self.idle_3_5 = self.after_2 = self.broken = self.good_2 = 0
+        elif measure:
+            if pause and level0 == line_idle:
+                self.idle_sure = 1
+            if flip:
+                self.idle_3_5 = 0
+            elif level0 == line_idle and 3 <= rounded <= 5:
+                self.idle_3_5 = 1
+            # ---- Manchester: an even number of 1-unit pulses between two of 2 units ----
+            if rounded >= 3:
+                self.after_2 = 0
+            elif rounded == 2:
+                if self.after_2 and self.odd_1:
+                    self.broken = 1
+                elif self.after_2 and self.some_1:
+                    self.good_2 = inc(self.good_2, 3)
+                self.after_2 = 1
+            self.some_1, self.odd_1 = int(rounded != 2), int(rounded != 2 and not self.odd_1)
 
         # ---- watching ----
         w = watch_frame
@@ -177,7 +263,10 @@ class Measure:
         can_good = self.got_r & 3 == 1
         passed = (start_w and self.stopped and self.same and not off_grid_w) or (burst_end and whole) or \
             (can_end and can_good)
-        failed = off_grid_w or (start_w and self.stopped and not self.same) or (end_w and not end_good) or \
+        hold_w = prog == P_UART_RX and not stop_good and units == watch_frame + 6
+        no_break = edge_w and prog == P_UART_RX and w < 6 and held[w] and not is_break
+        failed = off_grid_w or no_break or (start_w and self.stopped and not self.same) or \
+            (end_w and not end_good and not hold_w) or \
             (burst_end and not whole) or (breaks and not self.bad) or (can_end and not can_good)
         strike = failed and not (burst_end and not nine)
         falling = old[d]["ch_high"] > old[d]["ch_low"]
@@ -210,7 +299,7 @@ class Measure:
                 s.level = s.idle = in_[p]
                 s.width = s.gapped = s.edges = s.stretched = s.ch_high = s.ch_low = 0
                 s.burst = s.burst18 = s.not8 = s.not9 = s.pending = 0
-                s.start_seen = 0
+                s.start_seen = s.eleven = s.not11 = 0
                 s.shortest = SAT
             elif watch_start:
                 s.level, s.width, s.burst, s.burst18, s.pending, s.start_seen = in_[p], 0, 0, 0, 0, 0
@@ -219,6 +308,10 @@ class Measure:
                     if r["gapped"]:
                         s.not8 = int(r["not8"] or r["burst"] & 15 != 0)
                         s.not9 = int(r["not9"] or not nines(r))
+                        if r["burst"] == 22:
+                            s.eleven = 1
+                        else:
+                            s.not11 = 1
                     s.burst = s.burst18 = 0
                 if step:
                     s.width = w_next
@@ -228,7 +321,7 @@ class Measure:
                     if ended:
                         s.burst = s.burst18 = 1
                     else:
-                        s.burst = 16 if r["burst"] == 31 else r["burst"] + 1
+                        s.burst = 48 if r["burst"] == 63 else r["burst"] + 1
                         s.burst18 = 1 if r["start_seen"] and nines(r) else (r["burst18"] + 1) % 18
                 if chg[p] and listen:
                     if r["edges"] != 0:
@@ -350,13 +443,20 @@ class Measure:
                 if f < best_index:
                     ties.append(f)
             if clear or watch_start:
-                s.running = s.bits = s.streak = 0
+                s.running = s.bits = s.streak = s.held = 0
             else:
+                if chg[0] and step:
+                    s.held = 0
+                    if held[f] and not is_break:
+                        s.streak = 0
                 if restart or flip:
                     s.running = s.bits = s.streak = 0
                 if at_end[f]:
                     s.running = s.bits = 0
-                    s.streak = more if stop_good else 0
+                    if not stop_good and units == f + 6:
+                        s.held = 1
+                    else:
+                        s.streak = more if stop_good else 0
                 elif running and judging and strobe and not restart and not flip:
                     s.bits = bits + 1
                 if start:
@@ -469,7 +569,8 @@ class Detector:
     def report(self, allowed):
         """The bytes of registers 0x28..0x2F."""
         unit = self.measure.unit
-        return [self.odd << 6 | self.matched << 5 | allowed << 4 | self.lost << 3 | self.known << 2 | int(self.loaded) << 1 | int(self.active),
+        seen_break = int(self.loaded and self.prog == P_UART_RX and self.measure.break_seen)
+        return [seen_break << 7 | self.odd << 6 | self.matched << 5 | allowed << 4 | self.lost << 3 | self.known << 2 | int(self.loaded) << 1 | int(self.active),
                 self.entry, self.features & 0xFF, self.features >> 8, unit & 0xFF, unit >> 8 & 0xFF, unit >> 16,
                 self.frame_length]
 
@@ -568,10 +669,10 @@ class Detector:
         sync_start = self.sync[2][1]
 
         if clocked:
-            found = nine_bits << 15 | (m.lead if m.short_low else m.lead & 3) << 8 | changes_low << 4 | changes_high << 3 | \
+            found = nine_bits << 15 | (clock_pin.eleven and not clock_pin.not11) << 13 | (m.lead if m.short_low else m.lead & 3) << 8 | changes_low << 4 | changes_high << 3 | \
                 m.pins[1 if clock_is_b else 0].idle << 2 | 1
         else:
-            found = m.line_coded() << 14 | m.can_shape << 13 | self.uart_rate << 12 | self.can_rate << 11 | \
+            found = m.break_seen << 15 | m.two_wire() << 4 | m.runs_1_2() << 3 | m.pulse_cells() << 2 | m.line_coded() << 14 | m.can_shape << 13 | self.uart_rate << 12 | self.can_rate << 11 | \
                 (m.lead if m.short_low else m.lead & 3) << 8 | (found_length == 10 or (found_length == 11 and m.parity_steady())) << 7 | \
                 (0 < m.max_low <= (10 if found_length == 11 else 9)) << 6 | \
                 m.on_grid() << 5 | m.line_idle << 1

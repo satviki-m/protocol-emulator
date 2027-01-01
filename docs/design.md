@@ -133,7 +133,9 @@ Speeds are set by the tick period, so others are possible within the engine's li
 1. **Listen** on `P11` and `P12` through a glitch filter (4 clocks, then 64 after a failed attempt, alternating).
 2. **Measure** with counters only: bit time, idle levels, which wire is a clock, frame length (7 to 12 bit times, and
    only after 12 good frames in a row).
-3. **Match** 16 features against stored signatures: UART (also with parity), SPI modes 0 to 3, I2C, CAN (NEC and 1-Wire are named only).
+3. **Match** 16 features against stored signatures: UART (also with parity), SPI modes 0 to 3, I2C, CAN. Named
+   only, not received: PS/2, WS2812, USB low-speed, Manchester, NEC infrared, 1-Wire. MIDI, LIN and DMX512 are received as the UART they are; the chip
+   reports the bit rate and whether breaks were seen, from which the host software gives the name as a hint.
 4. Otherwise **infer** a generic clocked or asynchronous receiver from what was measured, and flag it as inferred.
 5. Otherwise say **unknown** and listen again.
 6. **Load** the receiver from ROM into engine 0 and repeat the bytes on `P5` at 115200.
@@ -150,9 +152,9 @@ The host, if any, is told: loaded, matched, known or inferred, the features, the
 row; the transmit-enable pin is high and was seen low since reset; and the pad only ever pulls low. Only
 UART, I2C and CAN can qualify.
 
-Accuracy on **synthetic waveforms in the Python model** (12,000 cases): 81.4 % right, 18.2 % unknown, 0.38 % wrong guess flagged
-as such, **none wrong and called known** (nor in 31,600 further cases). Without heavy jitter, long spikes or short captures
-(6,000 cases), 98.8 % right. It has not been tried on a real wire. Design, rules and limits: [autodetect.md](autodetect.md).
+Accuracy on **synthetic waveforms in the Python model** (18,000 cases): 76.9 % right, 22.0 % unknown, 1.07 % wrong guess flagged
+as such, **none wrong and called known** (nor in 37,600 further cases). Without heavy jitter, long spikes or short captures
+(9,000 cases), 98.6 % right. It has not been tried on a real wire. Design, rules and limits: [autodetect.md](autodetect.md).
 
 ## 6. Verification
 
@@ -162,8 +164,8 @@ Five layers. Full claim tables, assumptions and gaps: [verification.md](verifica
 |-------|------|-------------------------|
 | Formal proof (SymbiYosys, k-induction) | 43 proof sets in `formal/` | all pass |
 | Non-vacuity | `formal/vacuity.sh`: each program suite must fail for a program that does nothing | 41 of 41 |
-| Random whole-chip simulation | every output pin on every clock against a cycle-accurate Python model, random tables and host traffic | 108 of 108 sessions, 8.0 million clocks, 271 of 271 coverage bins |
-| Mutation testing | `test/mutate_random.py` plants bugs in the RTL; the random test must notice each | 22 of 22 caught |
+| Random whole-chip simulation | every output pin on every clock against a cycle-accurate Python model, random tables and host traffic | 113 of 113 sessions, 8.6 million clocks, 276 of 276 coverage bins |
+| Mutation testing | `test/mutate_random.py` plants bugs in the RTL; the random test must notice each | 27 of 27 caught |
 | Directed simulation (cocotb) and host tests | protocols against models of the other side; software against a fake chip | 65 protocol tests and 2 detector tests; pass |
 | Gate level | the layout netlist under the cocotb tests (detector tests skipped) | pass |
 
@@ -188,7 +190,13 @@ agreement is not independent confirmation. Nothing has run on an FPGA board or s
 
 ## 7. Physical results
 
-The layout of commit `d6d9ef3`, which contains all of the hardware described here. How it got there: [verification.md](verification.md#5-physical).
+The layout of commit `d6d9ef3`. How it got there: [verification.md](verification.md#5-physical).
+
+Since that layout the detector has learned to recognise seven more protocols, which adds 10 % to the cells (26,891 generic
+cells against 24,356 before layout). The slowest paths were shortened by about 23 %, in an estimate made before layout with rough
+gate delays: the engine prepares what each possible next state would do and then chooses, and the detector keeps its comparisons in
+registers, ready before the edge that needs them. The engine is proved to behave exactly as before.
+**This version has not been laid out yet.**
 
 | Measure | Result |
 |---------|--------|
@@ -197,7 +205,8 @@ The layout of commit `d6d9ef3`, which contains all of the hardware described her
 | Area | 66 % of the 8x4 core. The SRAM block is 6.6 %. 42,516 cells without fill and tap cells, 5,036 of them flip-flops |
 | Layout against netlist (LVS) | match, the SRAM block's power pins included |
 
-The slowest path starts in engine 1, at the state-table entry being read.
+The slowest path starts in engine 1, at the state-table entry being read. The newer version reads the next state's block operation for all three possible
+next states at once, so that the conditions only choose between them.
 
 Not covered: a voltage-drop figure (the report is off, see the link above). The tool still warns that some signals are slower
 or more heavily loaded than its limits; timing is met with them.

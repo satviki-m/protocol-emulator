@@ -75,7 +75,22 @@ always @(posedge clk)
 ```
 
 Also recorded, wherever they fall: a low pulse of an NEC leader's length, and a 1-Wire reset followed by a presence
-pulse. A low of 240 to 440 us rules 1-Wire out: it never has one, and a UART's runs of zeros do. It also needs a low under 15 us, which 1-Wire's bits have.
+pulse. Four more, for the protocols that are only named:
+
+* **WS2812:** 20 or more cells (a high pulse and the low after it) of 60 to 90 clocks, high for 10 to 66 of them, short
+  and long ones both seen, and no cell that breaks this. A low of 600 clocks or more is a pause, not a cell.
+* **USB low-speed:** the two wires are opposite, swap 24 times or more, are at most once both high, were both low for 60 to
+  100 clocks (the end of a packet), and the unit is 38 to 42 clocks.
+* **Manchester:** the level that is not idle lasts 1 or 2 units, the idle one too except in pauses. And the order is right:
+  Manchester has an edge in the middle of every bit, and a 2-unit pulse goes from one middle to the next, so the number of
+  1-unit pulses between two 2-unit ones is always **even**. It must have been 2, 4, 6 ... at least 3 times and never odd. Noise
+  gives an odd number about every second time.
+* **PS/2:** every burst is 11 clock pulses.
+
+And for UARTs a **break**, as LIN and DMX512 send it: the line held low for **12 units or more**. A frame that is one long low
+from its start bit past its stop bit is judged when the low ends: a shorter one is a bad frame, a break is neither good nor bad.
+
+A low of 240 to 440 us rules 1-Wire out: it never has one, and a UART's runs of zeros do. It also needs a low under 15 us, which 1-Wire's bits have.
 
 ## 3. Signature format
 
@@ -107,17 +122,37 @@ host-writable ones could be added in front of them without changing anything els
 | 14 | `LINE_CODED` | the level that is **not** idle never lasts over 2 units (Manchester and the like) |
 | 15 | `NINE_BITS` | every burst is 9 clocks per byte (plus START and STOP) |
 
+Five of these bits mean nothing without a clock, or nothing with one. There they say something else, so the word stays at 16:
+
+| Bit | `CLOCKED` | Feature | Meaning |
+|----:|:---------:|---------|---------|
+| 2 | 0 | `PULSE_CELLS` | WS2812 cells |
+| 3 | 0 | `RUNS_1_2` | pulses of 1 and 2 units in the order Manchester has, and no frames |
+| 4 | 0 | `TWO_WIRE` | USB low-speed on the two wires |
+| 15 | 0 | `BREAK` | a break was seen while measuring |
+| 13 | 1 | `ELEVEN_BITS` | every burst is 11 clock pulses |
+
 | Signature | Must be 1 | Must be 0 | Loads |
 |-----------|-----------|-----------|-------|
 | NEC infrared | 8 | 0 | nothing (named only) |
-| 1-Wire | 9, 10 | 0, 5 | nothing (named only) |
+| 1-Wire | 9, 10 | 0, 2, 4, 5, 8 | nothing (named only) |
 | I2C | 0, 2, 3, 4, 15 | | `clocked_rx9` |
 | SPI mode 0 | 0, 4 | 2, 3, 15 | `clocked_rx` |
 | SPI mode 1 | 0, 3 | 2, 4, 15 | `clocked_rx`, falling edge |
-| SPI mode 2 | 0, 2, 3 | 4, 15 | `clocked_rx`, falling edge |
+| SPI mode 2 | 0, 2, 3 | 4, 13, 15 | `clocked_rx`, falling edge |
 | SPI mode 3 | 0, 2, 4 | 3, 15 | `clocked_rx` |
-| CAN | 1, 5, 11, 13 | 0, 7, 8, 14 | `can_frame_rx_var` |
+| CAN | 1, 5, 11, 13 | 0, 2, 4, 7, 8, 14 | `can_frame_rx_var` |
 | UART | 1, 5, 6, 7, 12 | 0, 8, 14 | `uart_rx`, or `uart_rx_parity` for frames of 11 |
+| PS/2 | 0, 2, 3, 13 | 4, 15 | nothing (named only) |
+| WS2812 | 2 | 0, 4, 7, 8 | nothing (named only) |
+| USB low-speed | 4 | 0, 7, 8 | nothing (named only) |
+| Manchester | 3, 5, 14 | 0, 2, 4, 7, 8 | nothing (named only) |
+
+**MIDI, LIN and DMX512 are a UART** on the wire, so the chip finds, receives and checks them as one. What sets them apart is the
+bit rate and the breaks, and the chip reports both; the host software turns them into a hint (`kind` in
+`sw/host/protoemu.py`, `full_name()` in the model): 31250 baud and no break is MIDI, 250000 with breaks DMX512, 20 kbit/s
+or less with breaks LIN. It is a hint because any other UART may do the same. A host is needed for it, and a break can come after the decision, so read the
+report again later.
 
 ## 4. Protocols nobody has defined
 
@@ -146,7 +181,7 @@ A protocol of somebody's own that obeys the same rules is, on the wire, the same
 
 | Protocol | A good frame | Known after |
 |----------|--------------|-------------|
-| UART | every pulse a whole number of bits, a good stop bit, and the byte the receiver delivered is the byte on the wire; with parity, the right parity bit | 15 in a row |
+| UART | every pulse a whole number of bits, a good stop bit, and the byte the receiver delivered is the byte on the wire; with parity, the right parity bit. Without parity a break is neither good nor bad | 15 in a row |
 | SPI | a burst between two gaps is a whole number of 8 clocks, and the data moved only in the half of the clock the mode allows | 4 in a row |
 | I2C | a burst is START, one or more groups of 9 clocks, STOP or repeated START, and data moved only while the clock was low | 4 in a row |
 | CAN | the receiver found the CRC right | 4 in a row |
@@ -171,7 +206,7 @@ any data). Clean means:
   receiver is switched on.
 
 Then the bit time is measured within 1/58, the frame length is 10, the signature is UART and no other, the receiver is loaded
-with the timing of the exact rate within 648 clocks, starts in the next pause, and **from its 16th frame on the
+with the timing of the exact rate within 650 clocks, starts in the next pause, and **from its 16th frame on the
 protocol is known and stays known**. The proofs join through some arithmetic (which rate a bit time belongs to, when the
 receiver samples), which `CleanUartTest` in `sw/tests/test_autodetect.py` checks for every bit time allowed.
 
@@ -190,7 +225,7 @@ settles nothing about meaning or replies, and nothing depends on it.
 
   | Address | Access | Content |
   |---------|--------|---------|
-  | `0x28` | RW | write bit 0: 1 start, 0 stop. Read: bit 0 on, 1 loaded, 2 known, 3 bytes lost, 4 transmit allowed, 5 matched, 6 the parity is odd |
+  | `0x28` | RW | write bit 0: 1 start, 0 stop. Read: bit 0 on, 1 loaded, 2 known, 3 bytes lost, 4 transmit allowed, 5 matched, 6 the parity is odd, 7 a break was seen |
   | `0x29` | R | matched signature, counted from 0 in the order of the table in section 3 |
   | `0x2A`, `0x2B` | R | the features, low byte first |
   | `0x2C` to `0x2E` | R | the bit time in clocks, low byte first (20 bits) |
@@ -220,8 +255,8 @@ Without all four, the chip is receive-only: the output enables are 0. The model 
 
 Only three signatures can ever send. **UART** (`uart_tx`), on the **second** pin: a UART sender drives its own wire both
 ways, so pulling that wire would fight it. **I2C** (`i2c_master_arb`) and **CAN** (`can_frame_tx`), on the shared wires.
-SPI is left out (the reply wire is not one of the two observed, and there is no matching role), and NEC and 1-Wire have no
-program.
+SPI is left out (the reply wire is not one of the two observed, and there is no matching role), and the protocols that are
+only named have no program.
 
 What this does **not** protect against:
 
@@ -242,9 +277,12 @@ What this does **not** protect against:
 * Frames of 11 units are received if the last data bit is a parity bit (8E1, 8O1). 9 data bits, and 12 units, are not.
 * An I2C master that holds the clock low for more than four half periods between bytes splits its bursts, and stays "unknown"
   or matched. So does an SPI master that pauses inside a byte.
-* NEC and 1-Wire are only named: the detector's ROM has no receiver for them. Both need pulse widths, not bit sampling
-  (`nec_tx` and `onewire_master` in `programs/` transmit).
-* USB, WS2812, Manchester and anything using more than two wires are not recognized.
+* NEC, 1-Wire, PS/2, WS2812, USB low-speed and Manchester are **only named**: the detector's ROM has no receiver for them, so
+  no byte comes out, and they are never "known", since no frames are checked. Programs for most of them are in `programs/`, for a host to load.
+* PS/2 needs about four bytes: after one to three the chip may guess SPI mode 2. Manchester of any kind gets the same name
+  (also an unknown one), and only WS2812-like timing (800 kHz) is named, not the 400 kHz of older LEDs.
+* DMX512 that never pauses for 10 bits is matched but its receiver does not start. LIN at a rate that is not in the UART table is inferred, without the hint.
+* Nothing that uses more than two wires is recognized.
 * **Spikes of 4 clocks or more** (67 ns) get through the filter, and about one such spike per 25 edges is enough for
   "unknown" on most traffic. A longer filter would cost the fastest signals.
 * **Edge jitter** of 5 % of a bit is harmless; at 15 % nothing is identified.
@@ -252,32 +290,36 @@ What this does **not** protect against:
 
 ## 7a. How often it is right
 
-`python sw/model/stress.py` makes 12,000 random cases (12 kinds of traffic, 10 conditions, 100 each; synthetic
+`python sw/model/stress.py` makes 18,000 random cases (18 kinds of traffic, 10 conditions, 100 each; synthetic
 waveforms) and scores each. **Right**: correct, with settings that would receive it. **Unknown**: nothing loaded, nothing
 claimed. **Guess**: wrong, but flagged inferred or only matched. **Wrong-known**: called known at any moment, and wrong. Like the chip, a case keeps
 making attempts, with the two filters in turn, for as long as its traffic lasts.
 
 | Condition | right | unknown | guess | wrong-known |
 |-----------|------:|--------:|------:|------------:|
-| clean | 99.6 | 0.4 | 0.0 | 0 |
-| jitter 5 % of a bit | 99.6 | 0.4 | 0.0 | 0 |
-| jitter 15 % | 48.9 | 51.1 | 0.0 | 0 |
-| listening starts mid-message | 95.5 | 4.4 | 0.1 | 0 |
-| spikes of 1 to 3 clocks | 99.7 | 0.3 | 0.0 | 0 |
-| spikes of 6 to 60 clocks | 81.2 | 15.3 | 3.4 | 0 |
-| sender stops after about 24 edges | 44.2 | 55.7 | 0.1 | 0 |
-| about 60 edges | 53.6 | 46.2 | 0.2 | 0 |
-| about 150 edges | 91.8 | 8.1 | 0.1 | 0 |
+| clean | 99.5 | 0.5 | 0.0 | 0 |
+| jitter 5 % of a bit | 97.4 | 2.5 | 0.1 | 0 |
+| jitter 15 % | 34.9 | 65.1 | 0.0 | 0 |
+| listening starts mid-message | 96.7 | 3.2 | 0.2 | 0 |
+| spikes of 1 to 3 clocks | 99.6 | 0.4 | 0.0 | 0 |
+| spikes of 6 to 60 clocks | 76.5 | 21.0 | 2.5 | 0 |
+| sender stops after about 24 edges | 23.9 | 70.4 | 5.6 | 0 |
+| about 60 edges | 47.6 | 50.3 | 2.1 | 0 |
+| about 150 edges | 93.4 | 6.4 | 0.2 | 0 |
 | sender never pauses | 99.8 | 0.2 | 0.0 | 0 |
-| **all** | **81.4** | **18.2** | **0.38** | **0** |
+| **all** | **76.9** | **22.0** | **1.07** | **0** |
 
-(Percent. Part of "right" is correctly saying nothing for noise and Manchester.) Without heavy jitter, long
-spikes and short captures (5 of the 10 conditions) 98.8 % are right.
+(Percent. Part of "right" is correctly saying nothing for noise.) Without heavy jitter, long spikes and short captures
+(5 of the 10 conditions) 98.6 % are right.
 
-**No answer was called known and wrong**, here or in the other sets (43,600 cases in all; [verification.md](verification.md),
-section 4a). Before the frames were checked it was 1 in 1,000. The price is about 2.5 points more "unknown", nearly all of it
-in short or very jittery captures. A sender that never pauses is recognised, but stays "matched": its receiver cannot
-start, so there are no frames to check.
+**No answer was called known and wrong**, here or in the other sets (55,600 cases in all; [verification.md](verification.md),
+section 4a). Before the frames were checked it was 1 in 1,000. A sender that never pauses is recognised, but stays "matched": its
+receiver cannot start, so there are no frames to check.
+
+Seven of the 18 kinds are the protocols added last. They are harder in short captures (WS2812 takes 20 cells, USB 24 changes, PS/2
+a few bytes), which is why these numbers are lower than an earlier version of this table. **The older kinds lost nothing that matters:** on
+the same 11 kinds the detector was right in 79.8 % before and 79.8 % now, with 0.40 % wrong guesses instead of 0.35 %, nearly all under
+long spikes.
 
 **On the Verilog.** `python sw/model/stress_rtl.py` lets `src/` decide the same cases in Icarus and compares each decision with
 the model's, field by field. It takes seconds a case, so only a sample is run. The checks after the decision are compared
@@ -285,8 +327,10 @@ by the random whole-chip test. A second, nastier set and what it found: [verific
 
 ## 8. Cost
 
-The detector's size has not been measured by itself in the hardened design. The whole chip, detector included, uses 66 % of
+The detector's size has not been measured by itself in the hardened design. The whole chip, detector included, used 66 % of
 the 8x4 core. It was 65 % before the checks of section 4a, the chip select and the ticks of half a clock were added.
+Recognising seven more protocols, and shorter slow paths, add 10 % to the cells of the chip before layout (26,891 generic cells
+against 24,356); not laid out yet.
 
 ## 9. What is proved
 

@@ -4,7 +4,7 @@
 // clock, pulses on the grid, at most 9 bits low, no NEC leader, 10 bits a frame, a bit time in the window of a standard
 // rate; and some low level had 3 bits or more (`line_coded` is 0). Proved, by induction:
 //   * it matches the signature "UART" and no other, and loads the UART receiver with 8 data bits and the timing of exactly
-//     that rate; 648 clocks after the measurement has ended this is done;
+//     that rate; 650 clocks after the measurement has ended this is done;
 //   * the receiver starts as soon as the line has rested for 10 bits, and not before;
 //   * from then on it runs, for as long as no 15 frames are found wrong (clean_watch_proof.v: none is) and the host does
 //     not stop it.
@@ -24,11 +24,14 @@ module detect_measure (                                        // stands in for 
     output wire [3:0]  frame_length,
     output wire        on_grid, low_le9, can_shape, line_coded,
     output wire [2:0]  lead,
-    output wire        short_low, parity_steady, parity_odd, good_enough, confirmed, failed
+    output wire        short_low, parity_steady, parity_odd, good_enough, confirmed, failed,
+    output wire        eleven_bits, runs_1_2, pulse_cells, two_wire, break_seen
 );
   (* anyseq *)   wire        any_decide, any_good, any_confirmed;
   (* anyconst *) wire [19:0] any_unit, any_half;
   (* anyconst *) wire [13:0] any;
+  (* anyconst *) wire [4:0]  more;
+  assign {eleven_bits, runs_1_2, pulse_cells, two_wire, break_seen} = more;
   assign decide = any_decide;  assign good_enough = any_good;  assign confirmed = any_confirmed;  assign failed = 1'b0;
   assign unit = any_unit;      assign clock_half = any_half;
   assign {clock_is_b, idle_a, idle_b, data_changes_high, data_changes_low, data_falling, data_edges_ge4, nine_bits,
@@ -84,23 +87,23 @@ module clean_load_proof (input wire clk);
 
   wire [8:0]  in_part = p_part == 0 ? {4'd0, p_step} : p_part == 1 ? 9'd2 + p_row * 4'd9 + p_step : 9'd290 + p_step;
   wire [9:0]  due = p_state == S_RATES  ? {5'd0, p_step} :
-                    p_state == S_MATCH  ? (p_step == 0 ? 10'd17 : 10'd18 + p_index) :
-                    p_state == S_CHOOSE ? 10'd27 :
-                    p_part == 3         ? 10'd646 + p_step : 10'd28 + (p_which ? 10'd309 : 10'd0) + in_part;
+                    p_state == S_MATCH  ? (p_step == 0 ? 10'd19 : 10'd20 + p_index) :
+                    p_state == S_CHOOSE ? 10'd29 :
+                    p_part == 3         ? 10'd648 + p_step : 10'd30 + (p_which ? 10'd309 : 10'd0) + in_part;
   always @* if (past) begin
     if (!ended) assert (p_state <= S_LISTEN);
     else begin
       // the claims
       assert (p_state >= S_RATES && p_state <= S_RUN);
-      if (age >= 10'd648) assert (p_state >= S_WAIT);
+      if (age >= 10'd650) assert (p_state >= S_WAIT);
       if (p_state >= S_LOAD) assert (matched && entry == 4'd8 && p_prog == 3'd4 && p_data_bits == 4'd8 && frame_length == 4'd10 &&
                                      p_period == period && p_half == half && !p_inverted && !p_falling);
-      if (p_state == S_WAIT && age >= 10'd650) assert (rest <= ten_bits);
+      if (p_state == S_WAIT && age >= 10'd652) assert (rest <= ten_bits);
       if (p_state == S_ENABLE && p_step == 0) assert (rest >= ten_bits);
       // what makes the induction go through
       if (p_state < S_WAIT) assert (age == due);
       if (p_state == S_RATES) begin
-        assert (p_step <= 5'd16);
+        assert (p_step <= 5'd18);
         if (p_step > rate) assert (p_uart_rate && ({p_standard_period, p_standard_half} == {period, half}));
       end
       if (p_state > S_RATES) assert (p_uart_rate && ({p_standard_period, p_standard_half} == {period, half}));
@@ -113,7 +116,7 @@ module clean_load_proof (input wire clk);
       if (p_state == S_LOAD) assert (p_part <= 3'd3 && p_step <= (p_part == 1 ? 5'd8 : p_part == 2 ? 5'd18 : 5'd1) &&
                                      (p_part != 3 || p_which));
       if (p_state == S_LOAD && p_part == 0) assert (p_row == 0 || p_which);
-      if (p_state >= S_WAIT) assert (age >= 10'd648 && p_needed == ten_bits);
+      if (p_state >= S_WAIT) assert (age >= 10'd650 && p_needed == ten_bits);
       if (p_state == S_WAIT) assert (p_quiet == rest);
       if (p_state == S_ENABLE) assert (p_step <= 5'd1);
     end

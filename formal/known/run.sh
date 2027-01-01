@@ -18,7 +18,7 @@ mutant() {                        # sed-expression
   grep -q "Assert failed" mutant.log || { echo "mutant run did not finish: $1"; exit 1; }
   echo "mutant rejected: $1"
 }
-mutant "s/ || (!pause \&\& remainder > (unit_r >> 2))//"                       # an edge off the grid
+mutant "s/ || (!pause \&\& !near)//"                       # an edge off the grid
 mutant "s/KNOWN_FRAMES = 5'd15/KNOWN_FRAMES = 5'd14/"
 mutant "s/KNOWN_BURSTS = 5'd4/KNOWN_BURSTS = 5'd3/"
 mutant "s/can_good  = got_r\[1:0\] == 2'b01/can_good  = got_r[0]/"                 # a stuffing error
@@ -29,4 +29,7 @@ mutant "s/(late \&\& !restarts)/(late \&\& restarts)/"                          
 mutant "s/(much_shorter\[ci\] || /(/"                                           # a short clock pulse
 mutant "s/ \&\& burst\[p\] != 5'd2;/;/"                                           # a lone clock pulse
 mutant "s/^      count <= 0;\$/      count <= count;/"                            # not taken back
+mutant "s/ || no_break//"                                                        # low past the stop bit, but not for 12 bits
+mutant "s/BREAK_UNITS = 7'd12/BREAK_UNITS = 7'd11/"
+mutant "s/ \&\& units == {3'd0, watch_frame} + 6'd6;/;/"                            # no stop bit after other bits
 rm -rf broken mutant mutant.sby mutant.log

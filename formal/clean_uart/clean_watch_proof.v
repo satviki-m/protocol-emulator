@@ -33,8 +33,9 @@ module clean_watch_proof (input wire clk);
   always @* if (!past) assume (line_idle);                     // measured before (clean_uart_proof.v)
 
   // internal signals, connected in the .sby script: only for the invariants
-  (* keep *) wire [19:0] p_sub, p_remainder;
-  (* keep *) wire [5:0]  p_units, p_in_frame;
+  (* keep *) wire [19:0] p_sub;
+  (* keep *) wire        p_near;
+  (* keep *) wire [5:0]  p_units, p_in_frame, p_held;
   (* keep *) wire [6:0]  p_rounded;
   (* keep *) wire [1:0]  p_level;
   (* keep *) wire [4:0]  p_count;
@@ -133,9 +134,9 @@ module clean_watch_proof (input wire clk);
                  (cells == p_units + 7'd1 && units_t + t == bits_t);
   assign g[17] = !timed || units_t == times(bits, t);
   assign g[18] = !timed || (close && bits == (p_units > 6'd13 ? 4'd13 : p_units[3:0]));
-  assign g[12] = !timed || !chg || (pause ? p_rounded >= 7'd11 : p_rounded == n && n != 0 && p_remainder <= unit >> 2);
-  assign g[13] = !known_edge || (at < 5'd10 ? p_in_frame[3] && p_bits == at && !p_stopped
-                                            : !p_in_frame[3] && a_q && p_stopped);
+  assign g[12] = !timed || !chg || (pause ? p_rounded >= 7'd11 : p_rounded == n && n != 0 && p_near);
+  assign g[13] = !p_held[3] && (!known_edge || (at < 5'd10 ? p_in_frame[3] && p_bits == at && !p_stopped
+                                            : !p_in_frame[3] && a_q && p_stopped));
   // the byte: not yet delivered, being handed over, or found the same
   assign g[14] = !known_edge || (due ? !p_same && !p_got_now : p_got_now ? p_got == p_byte && at >= 5'd9 && !p_same : p_same);
   assign g[16] = p_strikes <= {3'd0, known_edge};

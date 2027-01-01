@@ -5,7 +5,9 @@
 // wires into `good` (a frame ended that obeyed all rules) and `broken` (a rule was broken). `run` counts the good ones
 // since the last broken rule (the first of them may have begun before that). Proved, for every signal, every bit time and every setting:
 //   UART          known -> the latest 15 or more frames: 1 stop bit, right parity, every edge within a quarter bit of the
-//                 grid of the loaded bit time, and the byte the receiver delivered is the byte on the wire
+//                 grid of the loaded bit time, and the byte the receiver delivered is the byte on the wire.
+//                 Between two frames the line may be held at the other level for 12 bits or more (a break: LIN, DMX512),
+//                 which counts as neither good nor broken; held past the stop bit for less than that is broken
 //   SPI, clocked  known -> the latest 4 or more bursts: whole bytes, no clock pulse under 3/4 of the shortest, and the data
 //                 still in the half of the clock in which it is sampled
 //   I2C           known -> the same with 9 clocks per byte, and data moving while SCL is high only for START and STOP
@@ -50,9 +52,11 @@ module known_proof (input wire clk);
   // internal signals, connected in the .sby script: only for the invariants that make the induction go through
   (* keep *) wire [19:0] p_sub, p_width0, p_width1;
   (* keep *) wire [5:0]  p_units;
+  (* keep *) wire [1:0]  p_candidate;
+  (* keep *) wire [7:0]  p_edges0, p_edges1;
   (* keep *) wire [1:0]  p_level, p_pending, p_start;
-  (* keep *) wire [4:0]  p_count, p_burst0, p_burst1, p_burst18_0, p_burst18_1;
-  (* keep *) wire [5:0]  p_in_frame;
+  (* keep *) wire [4:0]  p_count, p_burst18_0, p_burst18_1;
+  (* keep *) wire [5:0]  p_in_frame, p_burst0, p_burst1, p_held;
   (* keep *) wire [3:0]  p_bits0, p_bits1, p_bits2, p_bits3, p_bits4;
   (* keep *) wire        p_bad, p_late, p_stopped, p_same, p_odd, p_got_now, p_status_now;
   (* keep *) wire [7:0]  p_byte, p_got;
@@ -85,10 +89,13 @@ module known_proof (input wire clk);
   reg  [3:0]  at;                                              // the bit whose middle comes next: 0 is the start bit
   reg  [7:0]  word;
   reg         ones, ended_well, agreed;
+  reg         solid;                                           // all bits sampled in this frame are one pulse
+  reg         overlong;                                        // ... nor by its stop bit, and none since: a break?
   wire [3:0]  stop_at = data_bits + (prog == PARITY ? 4'd2 : 4'd1);
   wire        begins  = chg_a && !framing && a != line_idle;
   wire        at_stop = framing && middle && at == stop_at;
   wire        stop_ok = a_q == line_idle && (prog != PARITY || ones == want_odd);
+  wire        may_break = prog == UART && solid && a_q != line_idle;
   reg         rx_now;                                          // the receiver delivered `rx` in the clock before
   reg  [7:0]  rx;
   wire [7:0]  mask = 8'hFF >> (4'd8 - data_bits);
@@ -97,7 +104,10 @@ module known_proof (input wire clk);
     if (got) rx <= got_byte;
     if (!began) begin
       phase <= 0;  cells <= 0;  framing <= 0;  at <= 0;  ended_well <= 0;  agreed <= 0;
+      solid <= 0;  overlong <= 0;
     end else begin
+      solid    <= begins || (solid && !(chg_a && at != 0));
+      overlong <= (at_stop && may_break) || (overlong && !chg_a);
       if (chg_a) begin phase <= 20'd1;  cells <= 0; end
       else if (phase + 20'd1 == unit) begin phase <= 0;  cells <= (cells == 6'd63) ? cells : cells + 6'd1; end
       else phase <= phase + 20'd1;
@@ -116,7 +126,8 @@ module known_proof (input wire clk);
     end
   end
   wire uart_good   = begins && ended_well && agreed && on_grid;
-  wire uart_broken = (chg_a && !on_grid) || (at_stop && !stop_ok) || (begins && ended_well && !agreed);
+  wire uart_broken = (chg_a && !on_grid) || (at_stop && !stop_ok && !may_break) ||
+                     (chg_a && overlong && whole < 12) || (begins && ended_well && !agreed);
 
   // ==== clocked: SPI and I2C ====
   wire        clk_in = clock_is_b ? b : a, dat_in = clock_is_b ? a : b;
@@ -186,9 +197,14 @@ module known_proof (input wire clk);
 
   // ---- what makes the induction go through: both sides have seen the same ----
   wire [3:0] p_bits = watch_frame == 0 ? p_bits0 : watch_frame == 1 ? p_bits1 : watch_frame == 2 ? p_bits2 : watch_frame == 3 ? p_bits3 : p_bits4;
-  wire [4:0] p_burst   = clock_is_b ? p_burst1 : p_burst0;
+  wire [5:0] p_burst   = clock_is_b ? p_burst1 : p_burst0;
   wire [4:0] p_burst18 = clock_is_b ? p_burst18_1 : p_burst18_0;
   wire [3:0] have = !framing || at > data_bits ? data_bits : at == 0 ? 4'd0 : at - 4'd1;      // data bits read so far
+  // Which input is the clock is kept in registers. They have settled when watching starts, as the measurement ended long
+  // before: src/detect_measure.v asserts that they are right one clock after the last edge was counted (`f_still`, proved in
+  // formal/detect_measure). Nothing is counted while watching, so they stay.
+  wire settled_clock = clocked == |p_candidate && clock_is_b == (p_candidate[1] && (!p_candidate[0] || p_edges1 > p_edges0));
+  always @* if (began) assert (settled_clock); else assume (settled_clock);
   always @* if (!began) begin
     // autodetect.v loads their programs only when it found a clock, not too fast: proved in formal/autodetect, like all
     // that is assumed here of the settings
@@ -206,6 +222,10 @@ module known_proof (input wire clk);
       assert (p_in_frame[watch_frame] == framing);
       if (framing) assert (p_bits == at && at <= stop_at);
       if (!framing) assert (p_bits == 0);
+      if (framing) assert (cells <= at && (cells + (phase >= (unit >> 1))) <= at);
+      if (framing) assert (solid == (cells + (phase >= (unit >> 1)) == at));
+      if (prog == UART) assert (p_held[watch_frame] == overlong); else assert (!overlong);
+      if (overlong) assert (!framing && !ended_well && a_q != line_idle);
       assert (p_stopped == ended_well && !(framing && ended_well));
       if (framing || ended_well) assert (p_same == agreed);          // else the byte is a leftover, and never used
       if (prog == PARITY && framing) assert (p_odd == ones);
@@ -216,7 +236,7 @@ module known_proof (input wire clk);
       assert (p_pending[!clock_is_b] == open_d && p_start[clock_is_b] == start);
       assert (p_bad == !whole_burst && p_late == moved && (!p_bad || p_count == 0));
       assert (p_burst[3:0] == edges8 && p_burst18 == edges9 && (p_burst != 0) == any);
-      assert (total == (p_burst > 5'd3 ? 5'd3 : p_burst) && (total == 2'd3 || edges9 == total));
+      assert (total == (p_burst > 6'd3 ? 6'd3 : p_burst) && (total == 2'd3 || edges9 == total));
       assert (edges9 < 5'd18 && (any || (edges8 == 0 && edges9 == 0 && !whole_burst)));
     end
   end

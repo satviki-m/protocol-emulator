@@ -32,7 +32,7 @@ module sram_fifo_proof #(
                  .mem_write(mem_write), .mem_read(mem_read), .mem_addr(mem_addr), .mem_wdata(mem_wdata), .mem_rdata(mem_rdata));
   // connected in the script: induction needs to see inside
   (* keep *) wire [AW:0] p_wr, p_rd, p_fetch, p_mark;
-  (* keep *) wire        p_arriving, p_kept;
+  (* keep *) wire        p_arriving, p_kept, p_front_empty;
   (* keep *) wire [3:0]  p_front_wr, p_front_rd;
   (* keep *) wire [7:0]  p_m0, p_m1, p_m2, p_m3, p_m4, p_m5, p_m6, p_m7;
   wire [63:0] front = {p_m7, p_m6, p_m5, p_m4, p_m3, p_m2, p_m1, p_m0};
@@ -86,6 +86,7 @@ module sram_fifo_proof #(
     assert (p_wr == in && p_rd == out && p_mark == from && p_kept == held && (held || from == out));
     assert (fetched <= 12'd8 && fetched <= count);
     assert (!p_arriving || fetched != 0);
+    assert (p_front_empty == (p_front_wr == p_front_rd));
     assert (p_front_wr - p_front_rd == fetched[3:0] - {3'd0, p_arriving});
     if (following) begin
       assert (behind < in - from);

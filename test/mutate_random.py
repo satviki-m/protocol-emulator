@@ -39,7 +39,12 @@ MUTANTS = [
     ("sram_fifo.v", "{3'd0, arriving} < 4'd8;", "4'd0 < 4'd8;", "a byte arrives with no room for it"),
     ("sram_fifo.v", "mark <= rd;", "mark <= rd_next;", "`rewind` misses the first byte of the message"),
     ("queue_sram.v", "16'hFF00 : 16'h00FF", "16'hFFFF : 16'h00FF", "a byte overwrites its neighbour in the SRAM"),
-    ("detect_measure.v", "= off_grid_w || (start_w", "= (start_w", "an edge off the bit grid is not held against the signal"),
+    ("detect_measure.v", "= off_grid_w || no_break", "= no_break", "an edge off the bit grid is not held against the signal"),
+    ("detect_measure.v", "burst[p] == 6'd22", "burst[p] == 6'd20", "PS/2 is looked for with 10 clocks"),
+    ("detect_measure.v", "high <= 7'd66;", "high <= 7'd47;", "a long WS2812 pulse makes a bad cell"),
+    ("detect_measure.v", "stable == 3'd4", "stable == 3'd0", "USB: the wires are looked at before both have changed"),
+    ("detect_measure.v", "some_1 && !odd_1 && good_2", "some_1 && odd_1 && good_2", "Manchester: odd numbers of short pulses count as good"),
+    ("detect_measure.v", "BREAK_UNITS = 7'd12", "BREAK_UNITS = 7'd15", "a break of 13 bits is held against the sender"),
     ("detect_measure.v", "&& count == 5'd31;", "&& count >= 5'd30;", "the gate trusts one frame too few"),
 ]
 

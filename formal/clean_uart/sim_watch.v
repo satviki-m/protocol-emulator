@@ -17,7 +17,7 @@ module sim;
     force top.a = line;  force top.t = T;  force top.d = D;  force top.u = U;  force top.e = U > T ? U - T : T - U;
     force top.got = got; force top.got_byte = top.p_byte;
     force top.p_sub = top.dut.sub;             force top.p_units = top.dut.units;       force top.p_level = top.dut.level;
-    force top.p_in_frame = top.dut.in_frame;   force top.p_rounded = top.dut.rounded;   force top.p_remainder = top.dut.remainder;
+    force top.p_in_frame = top.dut.in_frame;  force top.p_held = top.dut.held;   force top.p_rounded = top.dut.rounded;   force top.p_near = top.dut.near;
     force top.p_count = top.dut.count;         force top.p_strikes = top.dut.strikes;   force top.p_bits = bits3;
     force top.p_byte = top.dut.byte_r;         force top.p_got = top.dut.got_r;         force top.p_strobe = top.dut.strobe;
     force top.p_stopped = top.dut.stopped;     force top.p_same = top.dut.same;         force top.p_got_now = top.dut.got_now;

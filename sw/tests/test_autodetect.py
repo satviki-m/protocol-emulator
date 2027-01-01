@@ -10,6 +10,7 @@ for folder in (os.path.join(HERE, "..", "model"), os.path.join(HERE, "..", "comp
 
 import autodetect  # noqa: E402
 import can_frame  # noqa: E402
+import stress  # noqa: E402
 
 US = 1e-6
 CLOCK = 60000000
@@ -252,6 +253,36 @@ class KnownTest(unittest.TestCase):
         self.known(detect(nec(0x04, 0x45), "ir"), "NEC infrared")
 
 
+class MoreProtocolsTest(unittest.TestCase):
+    """The traffic of stress.py for the protocols that are only named, and for the three that are a special UART."""
+
+    def test_named(self):
+        for kind in ("PS/2", "WS2812", "USB low-speed", "Manchester"):
+            for condition in ("clean", "start mid-message"):
+                for seed in range(6):
+                    with self.subTest(kind=kind, condition=condition, seed=seed):
+                        result = stress.detect(stress.make_case(kind, condition, seed)[0])
+                        self.assertEqual((result["protocol"], result["matched"], result["program"]), (kind, True, None))
+
+    def test_special_uarts(self):
+        for kind in ("MIDI", "LIN", "DMX512"):
+            for seed in range(6):
+                with self.subTest(kind=kind, seed=seed):
+                    result = stress.detect(stress.make_case(kind, "clean", seed)[0])
+                    self.assertEqual((result["protocol"], result["program"]), ("UART", "uart_rx"))
+                    if kind != "DMX512":                       # which may never rest for the 10 bits the receiver waits for
+                        self.assertTrue(result["known"])
+                    self.assertEqual(autodetect.full_name(result), kind)
+
+    def test_others_are_not_taken_for_them(self):
+        new = {s["name"] for s in autodetect.SIGNATURES[9:]} | {"MIDI", "LIN", "DMX512"}
+        for kind in set(stress.TRAFFIC) - new:
+            for seed in range(4):
+                with self.subTest(kind=kind, seed=seed):
+                    result = stress.detect(stress.make_case(kind, "clean", seed)[0])
+                    self.assertNotIn(autodetect.full_name(result) if "break" in result else None, new)
+
+
 class MadeUpProtocolTest(unittest.TestCase):
     def test_asynchronous(self):
         for bit_us, data_bits, idle in ((37.0, 6, 1), (3.3, 8, 0), (250.0, 7, 0), (11.1, 5, 1)):
@@ -304,13 +335,7 @@ class MadeUpProtocolTest(unittest.TestCase):
         for _ in range(300):
             noise.wait(rng.uniform(2, 60) * US)
             noise.set(rx=1 - noise.now["rx"])
-        manchester = Wave(rx=1)
-        for byte in BYTES:
-            for i in range(8):
-                for half in (byte >> i & 1, 1 - (byte >> i & 1)):
-                    manchester.set(rx=half)
-                    manchester.wait(5 * US)
-        for name, wave in (("noise", noise), ("manchester", manchester), ("one byte", uart([0x41], 9600))):
+        for name, wave in (("noise", noise), ("one byte", uart([0x41], 9600))):
             with self.subTest(name):
                 result = detect(wave, "rx")
                 self.assertEqual((result["protocol"], result["matched"], result["program"]), ("unknown", False, None))
@@ -464,12 +489,23 @@ class CheckerTest(unittest.TestCase):
         low = Wave(rx=1)
         low.wait(1e-3)
         low.set(rx=0)
-        low.wait(12 / 115200)                                  # no stop bit
+        low.wait(10.5 / 115200)                                # no stop bit, and too short for a break
         low.set(rx=1)
         self.assertEqual(self.checked(good, ("rx",), low)[0], [True, False])
         frames = [(0x100 + i, [i, 0xA5]) for i in range(40)]
         wrong_rate = can(frames[:2], 250000)
         self.assertEqual(self.checked(can(frames, 500000), ("bus",), wrong_rate)[0], [True, False])
+
+    def test_a_break_is_not_held_against_it(self):
+        good, low = uart(BYTES, 115200, gap=1), Wave(rx=1)
+        for bits in (13, 30):
+            low.wait(1e-3)
+            low.set(rx=0)
+            low.wait(bits / 115200)
+            low.set(rx=1)
+        seen, checker = self.checked(good, ("rx",), low, good)
+        self.assertEqual((seen, checker.break_seen, checker.strikes), ([True, True, True], True, 0))
+        self.assertFalse(self.checked(good, ("rx",))[1].break_seen)
 
     def test_wrong_parity_withdraws_it(self):
         even, odd = (uart(BYTES * 2, 115200, parity=p, gap=1) for p in (0, 1))
@@ -587,7 +623,6 @@ class StressFindingsTest(unittest.TestCase):
         self.assertEqual(autodetect.mid_bits(0, 1000, 100), 10)
 
     def test_random_traffic_is_rarely_flagged_known_and_wrong(self):
-        import stress
         outcomes = [stress.score(stress.detect(runs), truth) for runs, truth in
                     (stress.make_case(kind, "clean", seed)
                      for kind in stress.TRAFFIC for seed in range(3))]

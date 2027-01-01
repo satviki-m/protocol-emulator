@@ -11,7 +11,7 @@ job() {  # name mode depth source_dir defines [address_bits]
     printf 'hierarchy -top sram_fifo_proof\nproc\nflatten\nmemory -nomap\nmemory_map\ncd sram_fifo_proof\n'
     printf 'connect -set p_wr dut.wr\nconnect -set p_rd dut.rd\nconnect -set p_fetch dut.fetch\nconnect -set p_arriving dut.arriving\n'
     printf 'connect -set p_mark dut.mark\nconnect -set p_kept dut.kept\n'
-    printf 'connect -set p_front_wr dut.front.wr\nconnect -set p_front_rd dut.front.rd\n'
+    printf 'connect -set p_front_wr dut.front.wr\nconnect -set p_front_rd dut.front.rd\nconnect -set p_front_empty dut.front.empty\n'
     for i in 0 1 2 3 4 5 6 7; do printf 'connect -set p_m%s dut.front.mem[%s]\n' $i $i; done
     printf 'cd ..\nprep -top sram_fifo_proof\n\n[files]\n../../src/byte_fifo.v\n%s/sram_fifo.v\nsram_fifo_proof.v\n' $4
   } > $1.sby

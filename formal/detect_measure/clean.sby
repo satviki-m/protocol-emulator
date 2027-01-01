@@ -6,7 +6,7 @@ depth 60
 smtbmc z3
 
 [script]
-read -formal detect_measure.v
+read -formal -DCLEAN detect_measure.v
 read -formal -DCLEAN detect_measure_proof.v
 hierarchy -top detect_measure_proof
 proc

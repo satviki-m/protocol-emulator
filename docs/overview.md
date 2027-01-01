@@ -44,7 +44,7 @@ receive a bit through the stream blocks), and which state comes next on which co
 | Helpers in hardware | bit stuffing, NRZI, CRC of 1 to 16 bits, receive resynchronisation, arbitration and open drain |
 | Queues | 2048 bytes to send in engine 0 (an SRAM block), 8 in engine 1; 16 received bytes in each |
 | Programs | 56 in `programs/`, many covering only part of their protocol ([programs.md](programs.md)) |
-| Detector | recognizes UART, SPI, I2C and CAN, checks every frame before it says so, or infers a simple receiver; only listens unless four safeguards hold |
+| Detector | recognizes UART (MIDI, LIN and DMX512 too), SPI, I2C and CAN, names PS/2, WS2812, USB low-speed, Manchester, NEC and 1-Wire; checks every frame before it says so, or infers a simple receiver; only listens unless four safeguards hold |
 | Host software | compiler, upload image builder, MicroPython library, a local web page |
 
 ## Why believe it works
