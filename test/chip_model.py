@@ -682,7 +682,7 @@ class Chip:
         mosi = self.mosi_s[1]
         self.wr = self.rd = 0
         if not rst_n or not active:
-            self.bit_count = self.load_pending = self.miso = self.is_write = 0
+            self.bit_count = self.load_pending = self.miso = self.is_write = self.out_shift = 0
         else:
             count, loading, shift_out, is_write = self.bit_count, self.load_pending, self.out_shift, self.is_write
             byte_in = ((self.in_shift << 1) | mosi) & 0xFF

@@ -4,9 +4,13 @@
 # 0 (write), the target pulls SDA low for the ACK clock; otherwise it goes back to idle and stays off the bus. Then each
 # data byte is received, pushed to the host and acknowledged, until STOP (SDA rises while SCL is high) or a repeated
 # START (SDA falls while SCL is high), which begins a new address byte.
-# Every state is dwell 0: the engine polls the pins once per tick, so a tick must be well under the shortest SCL high
-# or low time (e.g. 0.1 us for 400 kHz). Not handled: reads (it never ACKs R/W = 1), clock stretching, 10-bit addresses,
-# general call, a repeated START or STOP inside the address byte.
+# Every state is dwell 0: the engine polls the pins once per tick. Proved (formal/i2c_target) when, counted in ticks:
+# each SCL level lasts at least 4 ticks; SDA is steady on the tick SCL rises and the 2 ticks before; SCL stays high for
+# the tick after a START; and the bus is free (SDA high) for the 3 ticks before a START. The I2C minimum data setup
+# time sets the tick: under 50 ns at 400 kHz (setup 100 ns), under 125 ns at 100 kHz (250 ns), i.e. a tick period of 2
+# or 7 clocks at 60 MHz. A master that changes SDA soon after SCL falls allows up to a quarter of the shorter SCL level.
+# Not handled: reads (it never ACKs R/W = 1), clock stretching, 10-bit addresses, general call, a repeated START or STOP
+# inside the address byte or in the 9th clock.
 program i2c_target
   state IDLE  { dwell 0; pins line=1;
                 on in_high -> IH;  else -> IDLE }               # wait for SDA high

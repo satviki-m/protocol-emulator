@@ -113,7 +113,7 @@ PRESETS = {
     "i2c_target": _preset(
         "I2C target at address 0x42: receives the bytes a master writes and acknowledges them. Needs pull-up resistors.",
         {"pin_line": "SDA", "pin_in2": "SCL"}, _LISTEN, ticks=None,
-        settings={"period": 6, "open_drain": 1, "match": 0x42 << 1, "mask": 0xFE}, same={"pin_in": "pin_line"}),
+        settings={"period": 2, "open_drain": 1, "match": 0x42 << 1, "mask": 0xFE}, same={"pin_in": "pin_line"}),
     "can_frame_tx": _preset(
         "Send CAN frames, each as soon as the bus is free; one that loses arbitration is sent again. "
         "Needs a shared bus or a CAN transceiver.", {"pin_line": "CAN bus"},
