@@ -110,7 +110,7 @@ of a real waveform; that is tested only.
 
 ## 4. Simulation
 
-**Directed tests** (`test/test.py`, 65 tests, and `test/test_detect.py`, 2, in CI): each protocol against a Python model
+**Directed tests** (`test/test.py`, 66 tests, and `test/test_detect.py`, 2, in CI): each protocol against a Python model
 of the other side, the host interface, FIFO overflow flag from reset, interrupt level, two engines watching each other,
 clock skew for USB, error frames. The two detector tests go through the chip's pins only: a UART and a made-up protocol
 are found, reported on `P5`, and `P12` is pulled only when the safeguards hold. They are skipped on the gate netlist. No
