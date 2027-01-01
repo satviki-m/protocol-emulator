@@ -75,6 +75,8 @@ def i2c_events(texts):
         if m:
             kind = {"Address": "W" if m.group(2) == "write" else "R", "Data": "D:"}[m.group(1)]
             out.append(kind + m.group(3).upper())
+        elif t in ("Read", "Write"):                  # the R/W bit, already in the address annotation
+            continue
         elif t in ("Start", "Start repeat", "Stop", "ACK", "NACK"):
             out.append({"Start": "S", "Start repeat": "Sr", "Stop": "P", "ACK": "A", "NACK": "N"}[t])
         else:
@@ -151,7 +153,7 @@ async def test_sigrok_can_model(dut):
         _, wire = can_frame.frame(ident, data)
         levels += wire + [1, 0] + [1] * 8 + [1] * 3           # CRC delimiter, ACK slot (pulled), ACK delimiter, EOF, IFS
     samples = {"can": [b for b in levels for _ in range(16)]}
-    texts = sr.decode("can_model", samples, f"can:can_rx=can:bitrate={BAUD_16}", CAN_ANNOTATIONS)
+    texts = sr.decode("can_model", samples, f"can:can_rx=can:nominal_bitrate={BAUD_16}", CAN_ANNOTATIONS)
     frames, problems = can_fields(texts)
     assert not problems, f"decoder complaints: {problems}"
     assert [(f["id"], f["dlc"], f["data"], f["ack"]) for f in frames] == \
@@ -177,7 +179,7 @@ async def test_sigrok_can_tx(dut):
         await host.write(CTRL, CTRL_ENABLE | CTRL_STUFF | CTRL_OPEN_DRAIN)
         _, log = await watcher
         bus += log
-    texts = sr.decode("can_tx", {"can": bus}, f"can:can_rx=can:bitrate={BAUD_16}", CAN_ANNOTATIONS)
+    texts = sr.decode("can_tx", {"can": bus}, f"can:can_rx=can:nominal_bitrate={BAUD_16}", CAN_ANNOTATIONS)
     frames, problems = can_fields(texts)
     assert not problems, f"decoder complaints: {problems}"
     assert [(f["id"], f["dlc"], f["data"], f["ack"]) for f in frames] == \
